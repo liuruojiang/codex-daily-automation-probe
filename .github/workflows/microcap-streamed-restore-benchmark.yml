@@ -12,9 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Continue only the failed Release-input pair. The artifact-input pair
-        # keeps running on 5ec2087 with the identical restore implementation.
-        first: [baseline]
+        first: [baseline, streamed]
     env:
       TZ: Asia/Shanghai
       PYTHONDONTWRITEBYTECODE: '1'
@@ -92,7 +90,8 @@ jobs:
           for variant in "${variants[@]}"; do
             control=candidate
             if [[ "$variant" == "baseline" ]]; then control=baseline; fi
-            root="$RUNNER_TEMP/restore-benchmark-$variant"
+            parent="$(mktemp -d "$RUNNER_TEMP/restore-benchmark-$variant.XXXXXX")"
+            root="$parent/receiver"
             git -C strategy worktree add --detach "$root" "$RELEASE_SHA"
             TMPDIR="$RUNNER_TEMP" python -B "$control/scripts/benchmark_microcap_streamed_restore.py" \
               --root "$root" --zip "$RUNNER_TEMP/formal.zip" --out "$GITHUB_WORKSPACE/evidence/$variant" --variant "$variant"

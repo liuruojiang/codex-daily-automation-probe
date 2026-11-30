@@ -87,3 +87,21 @@ def test_bad_archive_preserves_receiver(archive_case, changes, reason):
         streamed.stage_payload(*args)
     assert (args[3] / REVIEW).read_bytes() == files[REVIEW]
     assert not (args[3] / PAYLOAD).exists() and not receipt
+
+
+def test_staged_ancestry_hides_receiver_cache(tmp_path, monkeypatch):
+    receiver = tmp_path / 'receiver'
+    (receiver / '.microcap_index_cache').mkdir(parents=True)
+    native = SimpleNamespace(delivery=SimpleNamespace(LOCK='outputs/top100_delivery.lock'),
+                             _validate_no_date_rollback=lambda *args: None)
+
+    def inspect_layout(native, bundle, stage, installed, *args):
+        assert installed == receiver
+        assert stage.parent.parent == receiver.parent
+        assert stage.parent != receiver.parent and list(stage.parent.iterdir()) == [stage]
+        raise ValueError('stop after checking staged isolation')
+
+    monkeypatch.setattr(streamed, 'stage_payload', inspect_layout)
+    with pytest.raises(ValueError, match='staged isolation'):
+        streamed.restore(native, receiver, tmp_path / 'archive.zip', '2026-11-26', REVIEW, '', {})
+    assert not (receiver / native.delivery.LOCK).exists()

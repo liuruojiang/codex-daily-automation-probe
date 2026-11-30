@@ -106,7 +106,10 @@ def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, rec
     try:
         native._validate_no_date_rollback(receiver, expected)
         with TemporaryDirectory(prefix='top100-streamed-', dir=receiver.parent) as scratch:
-            stage = Path(scratch)
+            # The native strategy discovers caches in siblings. Give the
+            # staged checkout its own parent while keeping it on this volume.
+            stage = Path(scratch) / 'workspace'
+            stage.mkdir()
             files, incoming, validation = stage_payload(
                 native, bundle, stage, receiver, reviewed_name, reviewed_sha, receipt)
             local = delivery.inspect_outputs(receiver, expected)
