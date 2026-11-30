@@ -2,7 +2,7 @@
 
 Successful main producers and strictly reconciled closed publications are discoverable. An explicitly
 hash-pinned release seed is used only after a complete, unambiguous artifact miss.
-All state validation and replacement stay in the original native restore.
+The receiver uses the native validators before and after installing verified data.
 """
 from __future__ import annotations
 
@@ -277,7 +277,7 @@ from pathlib import Path
 root=Path(sys.argv[1]).resolve();sys.path.insert(0,str(root))
 sys.path.insert(0,sys.argv[5])
 from microcap_native_staged_validation import restore_isolated
-report=restore_isolated(root,Path(sys.argv[2]),sys.argv[3],Path(sys.argv[4]).parent/'native-staged-validation')
+report=restore_isolated(root,Path(sys.argv[2]),sys.argv[3],Path(sys.argv[4]).parent/'native-staged-validation',streaming=True)
 if report.get('ok') is not True:raise ValueError('Native whole-state restore rejected its bundle')
 Path(sys.argv[4]).write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
 '''

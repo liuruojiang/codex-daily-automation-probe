@@ -1,0 +1,117 @@
+name: Isolated Microcap ZIP restore benchmark
+on:
+  push:
+    branches: [codex/microcap-restore-benchmark-20261130]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cold-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 155
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [baseline, streamed]
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: '1'
+      BASE: 1d1223755bea829aba861882b7729809677e1de7
+      RELEASE_SHA: c169efff1fc266d0b86e26e01a3257cbde382bb4
+      BUNDLE_SHA: e9ae47ee0c317f83c27aed7523ffb5060209f04f0c431e7de7f849f829b1b47f
+      BUNDLE_URL: https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261126-c169efff/microcap-whole-delivery-state-20261126-c169efff.zip
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: baseline
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: strategy
+          repository: liuruojiang/microcap
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Install the production archive reader dependencies
+        run: python -m pip install 'numpy==2.4.3' 'pandas==2.3.3' requests matplotlib 'akshare==1.18.46' 'baostock==0.9.1' pytest
+      - name: Test the streamed restore contracts
+        if: matrix.first == 'baseline'
+        working-directory: candidate
+        run: |
+          python -B -m pytest -q -p no:cacheprovider tests/test_microcap_streamed_native_restore.py \
+            tests/test_microcap_native_staged_validation.py tests/test_microcap_staged_validation_adversarial.py tests/test_scoped_whole_recovery.py
+      - name: Obtain the exact approved release bundle
+        if: matrix.first == 'baseline'
+        run: |
+          curl --fail --location --retry 2 --output "$RUNNER_TEMP/formal.zip" "$BUNDLE_URL"
+          echo "$BUNDLE_SHA  $RUNNER_TEMP/formal.zip" | sha256sum --check
+          df -h "$RUNNER_TEMP"
+      - name: Read the same original published artifact by exact ID
+        if: matrix.first == 'streamed'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          PYTHONPATH="$GITHUB_WORKSPACE/baseline/scripts" python -B - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from microcap_scoped_whole_recovery import download_artifact, fetch_pinned, file_sha
+          runner = Path(os.environ["RUNNER_TEMP"])
+          token = os.environ["GITHUB_TOKEN"]
+          item = fetch_pinned(token, os.environ["RELEASE_SHA"], 15173486306)
+          with TemporaryDirectory(dir=runner) as temporary:
+              inner, transport = download_artifact(item, token, temporary)
+              assert file_sha(inner) == os.environ["BUNDLE_SHA"]
+              inner.replace(runner / "formal.zip")
+          out = Path("evidence")
+          out.mkdir()
+          (out / "transport.json").write_text(json.dumps(dict(transport, artifact_id=item["id"],
+              source_run=item["workflow_run"]["id"], fallback_used=False), indent=2), encoding="utf8")
+          PY
+          df -h "$RUNNER_TEMP"
+      - name: Compare two fresh restores on this runner
+        env:
+          FIRST: ${{ matrix.first }}
+        run: |
+          cp candidate/scripts/benchmark_microcap_streamed_restore.py baseline/scripts/
+          if [[ "$FIRST" == "baseline" ]]; then
+            variants=(baseline streamed)
+          else
+            variants=(streamed baseline)
+          fi
+          for variant in "${variants[@]}"; do
+            control=candidate
+            if [[ "$variant" == "baseline" ]]; then control=baseline; fi
+            root="$RUNNER_TEMP/restore-benchmark-$variant"
+            git -C strategy worktree add --detach "$root" "$RELEASE_SHA"
+            TMPDIR="$RUNNER_TEMP" python -B "$control/scripts/benchmark_microcap_streamed_restore.py" \
+              --root "$root" --zip "$RUNNER_TEMP/formal.zip" --out "$GITHUB_WORKSPACE/evidence/$variant" --variant "$variant"
+            git -C strategy worktree remove --force "$root"
+          done
+      - name: Compare the 16 stream receipts
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root = Path("evidence")
+          before = json.loads((root/"baseline/timing.json").read_bytes())
+          after = json.loads((root/"streamed/timing.json").read_bytes())
+          assert before["streams"] == after["streams"] and len(before["streams"]) == 16
+          print(json.dumps({**{key: before[key]-after[key] for key in
+              ("restore_seconds", "check_seconds", "total_seconds")}, "matched_streams": 16}))
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: isolated-restore-benchmark-${{ matrix.first }}
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 14
