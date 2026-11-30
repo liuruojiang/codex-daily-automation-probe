@@ -278,7 +278,8 @@ root=Path(sys.argv[1]).resolve();sys.path.insert(0,str(root))
 sys.path.insert(0,sys.argv[5])
 from microcap_native_staged_validation import restore_isolated
 report=restore_isolated(root,Path(sys.argv[2]),sys.argv[3],Path(sys.argv[4]).parent/'native-staged-validation',
-                        streaming=True,verify_installed_files=sys.argv[6]=='sha256')
+                        streaming=True if len(sys.argv)>6 else False,
+                        verify_installed_files=len(sys.argv)>6 and sys.argv[6]=='sha256')
 if report.get('ok') is not True:raise ValueError('Native whole-state restore rejected its bundle')
 Path(sys.argv[4]).write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
 '''
