@@ -205,7 +205,12 @@ def test_bundle_identity_rejects_nonformal_future_or_ambiguous_state(tmp_path,fa
 
 
 @pytest.fixture
-def git_native(tmp_path):
+def git_native(tmp_path, monkeypatch):
+    # This fixture isolates release Git/provenance against a native transport
+    # stub. The real streaming transport is independently exercised with ZIP
+    # fixtures and the production archive in the cold-restore benchmark.
+    assert 'streaming=True' in recovery.RESTORE
+    monkeypatch.setattr(recovery, 'RESTORE', recovery.RESTORE.replace('streaming=True', 'streaming=False'))
     root=tmp_path/'native';(root/'scripts').mkdir(parents=True)
     def git(*args):
         return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.STDOUT).decode().strip()

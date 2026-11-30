@@ -12,7 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        first: [baseline, streamed]
+        # Continue only the failed Release-input pair. The artifact-input pair
+        # keeps running on 5ec2087 with the identical restore implementation.
+        first: [baseline]
     env:
       TZ: Asia/Shanghai
       PYTHONDONTWRITEBYTECODE: '1'
