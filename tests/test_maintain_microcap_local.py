@@ -237,3 +237,49 @@ def test_cold_metadata_refuses_an_uncovered_consumed_horizon(tmp_path, monkeypat
     result['horizons']['000001'] = '2026-11-12'
     assert local.scoped_cold_consumption(protected, baseline, tmp_path, cold) == cold
     assert json.loads((tmp_path / 'cold-metadata-consumption.json').read_bytes())['old_horizons'] == cold
+
+
+@pytest.mark.parametrize('conflict', [False, True])
+def test_restore_cold_ancestor_keeps_advanced_pointer(monkeypatch, tmp_path, conflict):
+    from types import SimpleNamespace
+
+    root, protected = tmp_path/'producer', tmp_path/'baseline'
+    root.mkdir()
+    protected.mkdir()
+    pointer = local.CACHE+'st_notice_archive_pointer.json'
+    original = local.CACHE+'origin/archive.json'
+    active = local.CACHE+'new/archive.json'
+    payload = local.CACHE+'objects/old.raw'
+    prefix = [{'date': '2026-11-26'}]
+    old = local.encode({'schema_version': 3, 'daily_increments': prefix})
+    new = local.encode({'schema_version': 3, 'daily_increments': prefix+[{'date': '2026-11-27'}]})
+    live = local.encode({'manifest_path':active, 'manifest_sha256':local.sha(new)})
+    previous = local.encode({'manifest_path':original, 'manifest_sha256':local.sha(old)})
+    local.atomic(root/active, new)
+    local.atomic(root/pointer, live)
+    local.atomic(protected/original, old)
+    local.atomic(protected/pointer, previous)
+    local.atomic(protected/payload, b'original')
+    if conflict:
+        local.atomic(root/payload, b'conflicting contents')
+
+    def resolve(source):
+        assert source == root
+        return active, local.sha(new)
+
+    def closure(source, name, digest):
+        assert (source, name, digest) == (protected, original, local.sha(old))
+        return {pointer: local.sha(previous), original: local.sha(old), payload: local.sha(b'original')}
+
+    monkeypatch.setitem(sys.modules, 'scripts.st_history_scope', SimpleNamespace(
+        POINTER_PATH=pointer, resolve_archive_reference=resolve, source_closure=closure))
+    if conflict:
+        with pytest.raises(ValueError, match='Preserve conflicting immutable metadata input'):
+            local.restore_cold_metadata_ancestors(root, protected, {(original, local.sha(old))})
+        assert (root/payload).read_bytes() == b'conflicting contents'
+    else:
+        local.restore_cold_metadata_ancestors(root, protected, {(original, local.sha(old))})
+        assert (root/original).read_bytes() == old
+        assert (root/payload).read_bytes() == b'original'
+    assert (root/pointer).read_bytes() == live
+    assert (protected/pointer).read_bytes() == previous

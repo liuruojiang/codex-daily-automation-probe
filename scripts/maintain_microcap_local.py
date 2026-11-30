@@ -455,7 +455,7 @@ print(json.dumps(dict(horizons=horizons,full_rebuild=full,checked_files=len(obse
 
 
 def restore_cold_metadata_ancestors(root, protected, references):
-    from scripts.st_history_scope import resolve_archive_reference, source_closure
+    from scripts.st_history_scope import POINTER_PATH, resolve_archive_reference, source_closure
 
     active = resolve_archive_reference(root)
     current = json.loads(bound(root, active[0]).read_bytes())
@@ -471,6 +471,9 @@ def restore_cold_metadata_ancestors(root, protected, references):
                 or any(old.get(k) != current.get(k) for k in (old.keys() | current.keys()) - {'daily_increments'})):
             raise ValueError('Cold metadata authority is not an exact prefix of the current authority')
         files = source_closure(protected, relative, digest)
+        # The verified source closure also identifies the protected root's
+        # live pointer. Only transport immutable ancestors into this root.
+        files.pop(POINTER_PATH, None)
         for name, expected in files.items():
             destination = bound(root, name)
             if destination.exists():
