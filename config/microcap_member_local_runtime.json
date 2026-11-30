@@ -1,10 +1,11 @@
 {
   "schema": "member_daily_local_runtime_v1",
-  "policy": "published_return_guard_reads_reviewed_notice_receiver_v1",
+  "policy": "published_return_guard_reads_reviewed_nov30_notice_receiver_v1",
   "execution_strategy_sha": "e1e014b9af50eadaa9b52d6f881e3e0855ac4846",
   "checkpoint_strategy_sha": "e1e014b9af50eadaa9b52d6f881e3e0855ac4846",
   "core_strategy_sha": "e1e014b9af50eadaa9b52d6f881e3e0855ac4846",
   "rebalance_producer_shas": [
-    "c169efff1fc266d0b86e26e01a3257cbde382bb4"
+    "c169efff1fc266d0b86e26e01a3257cbde382bb4",
+    "52b3df11d3e2eba5995ed61e53d2be921a10f566"
   ]
 }

@@ -270,3 +270,28 @@ def test_notice_receiver_keeps_original_execution_pin_and_requires_its_controlle
     policy.validate_checkpoint_payload(checkpoint, new)
     with pytest.raises(ValueError, match='lacks its proof'):
         handoff.validate_recovery_payload(checkpoint, {'period': json.dumps({}).encode()})
+
+def test_nov30_receiver_accepts_only_exact_producers_and_preserves_the_old_controller():
+    from member_checkpoint_policy import NOV30_NOTICE_RECEIVER_READ_POLICY, validate_checkpoint_payload, validate_read_policy
+    import microcap_recovery_handoff as handoff
+
+    updated = NOV30_NOTICE_RECEIVER_READ_POLICY
+    assert validate_read_policy(updated, policy.RETURN_GUARD_READ_POLICY['execution_strategy_sha']) == updated
+    assert updated['rebalance_producer_shas'] == [
+        handoff.NOTICE_RECEIVER_RUNTIME, handoff.NOV30_NOTICE_RECEIVER_RUNTIME
+    ]
+    old_identity = dict(revision=handoff.CONTROLLER, source_sha256=handoff.PRE_NOV30_NOTICE_RECEIVER_CONTROLLER)
+    checkpoint = dict(strategy_sha=handoff.NOTICE_RECEIVER_RUNTIME, handoff_mode=handoff.MODE,
+                      handoff_from='1' * 64, recovery_controller=old_identity)
+    validate_checkpoint_payload(checkpoint, updated)
+    checkpoint['strategy_sha'] = handoff.NOV30_NOTICE_RECEIVER_RUNTIME
+    with pytest.raises(ValueError, match='Unreviewed recovery controller'):
+        validate_checkpoint_payload(checkpoint, updated)
+    source_hash = digest(Path(handoff.__file__).read_bytes().replace(b'\r\n', b'\n'))
+    checkpoint['recovery_controller'] = dict(revision=handoff.CONTROLLER, source_sha256=source_hash)
+    validate_checkpoint_payload(checkpoint, updated)
+    with pytest.raises(ValueError, match='lacks its proof'):
+        handoff.validate_recovery_payload(checkpoint, {'period': b'{}'})
+    checkpoint['strategy_sha'] = '2' * 40
+    with pytest.raises(ValueError, match='reviewed producer differs'):
+        validate_checkpoint_payload(checkpoint, updated)
