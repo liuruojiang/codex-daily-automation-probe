@@ -2,7 +2,7 @@
 
 Successful main producers and strictly reconciled closed publications are discoverable. An explicitly
 hash-pinned release seed is used only after a complete, unambiguous artifact miss.
-All state validation and replacement stay in the original native restore.
+The receiver uses the native validators before and after installing verified data.
 """
 from __future__ import annotations
 
@@ -277,7 +277,8 @@ from pathlib import Path
 root=Path(sys.argv[1]).resolve();sys.path.insert(0,str(root))
 sys.path.insert(0,sys.argv[5])
 from microcap_native_staged_validation import restore_isolated
-report=restore_isolated(root,Path(sys.argv[2]),sys.argv[3],Path(sys.argv[4]).parent/'native-staged-validation')
+report=restore_isolated(root,Path(sys.argv[2]),sys.argv[3],Path(sys.argv[4]).parent/'native-staged-validation',
+                        streaming=True,verify_installed_files=sys.argv[6]=='sha256')
 if report.get('ok') is not True:raise ValueError('Native whole-state restore rejected its bundle')
 Path(sys.argv[4]).write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
 '''
@@ -289,13 +290,15 @@ def native_stage(label,code,args,work):
     if process.returncode:raise RecoveryError('native_'+label+'_failed')
 
 
-def restore_bundle(root,bundle,runtime_sha,not_after,work,*,expected=None):
+def restore_bundle(root,bundle,runtime_sha,not_after,work,*,expected=None,verify_installed_files=False):
     root,bundle,work=Path(root).resolve(),Path(bundle).resolve(),Path(work).resolve()
     identity=bundle_identity(bundle,runtime_sha,not_after)
     if expected is not None and (identity['bundle_sha256'],identity['seed_date'])!=expected:
         raise RecoveryError('pinned_inner_bundle_identity_invalid')
     native_stage('source-release',VERIFY,[root,runtime_sha,identity['source_manifest_release_sha']],work)
-    native_stage('whole-restore',RESTORE,[root,bundle,identity['seed_date'],work/'native-restore.json',Path(__file__).resolve().parent],work)
+    installed_mode='sha256' if verify_installed_files else 'native'
+    native_stage('whole-restore',RESTORE,
+                 [root,bundle,identity['seed_date'],work/'native-restore.json',Path(__file__).resolve().parent,installed_mode],work)
     restored=json.loads((root/MANIFEST).read_bytes())
     actual=restored.get('release_sha','')
     if re.fullmatch('[0-9a-f]{40}',str(actual)) is None:raise RecoveryError('restored_release_identity_invalid')
@@ -307,7 +310,8 @@ def restore_bundle(root,bundle,runtime_sha,not_after,work,*,expected=None):
 
 
 def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,fallback_sha256=None,
-            require_artifact=False,artifact_id=None,expected_bundle_sha256=None,expected_archive_date=None):
+            require_artifact=False,artifact_id=None,expected_bundle_sha256=None,expected_archive_date=None,
+            verify_installed_files=False):
     root,bundle,receipt=map(lambda p:Path(p).resolve(),(root,bundle,receipt))
     artifact_name(runtime_sha);date.fromisoformat(not_after)
     if fallback_url is not None or fallback_sha256 is not None:
@@ -348,6 +352,8 @@ def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,
         # Preserve the original bytes and manifest release identity. No repack.
         os.replace(downloaded,bundle)
         expected={'expected':(expected_bundle_sha256,expected_archive_date)} if pinned else {}
+        if verify_installed_files:
+            expected['verify_installed_files']=True
         result=dict(source,**transport,**restore_bundle(root,bundle,runtime_sha,not_after,work,**expected),
                     status='scoped_whole_restore_verified')
         atomic(receipt,encode(result))
@@ -365,6 +371,8 @@ def main():
     parser.add_argument('--fallback-url');parser.add_argument('--fallback-sha256');parser.add_argument('--require-artifact',action='store_true')
     parser.add_argument('--artifact-id',type=int)
     parser.add_argument('--expected-bundle-sha256');parser.add_argument('--expected-archive-date')
+    parser.add_argument('--verify-installed-files',action='store_true',
+                        help='Use installed file hashes only when the workflow runs the full archive check afterwards')
     args=parser.parse_args()
     if os.environ.get('GITHUB_REPOSITORY',REPOSITORY)!=REPOSITORY:
         parser.error('Scoped recovery is limited to its exact repository')
@@ -373,7 +381,8 @@ def main():
                        receipt=args.receipt,token=os.environ.get('GITHUB_TOKEN',''),fallback_url=args.fallback_url,
                        fallback_sha256=args.fallback_sha256,require_artifact=args.require_artifact,
                        artifact_id=args.artifact_id,expected_bundle_sha256=args.expected_bundle_sha256,
-                       expected_archive_date=args.expected_archive_date)
+                       expected_archive_date=args.expected_archive_date,
+                       verify_installed_files=args.verify_installed_files)
     except Exception as exc:
         print(json.dumps(dict(restored=False,error_code=str(exc) if isinstance(exc,RecoveryError) else type(exc).__name__)))
         return 1
