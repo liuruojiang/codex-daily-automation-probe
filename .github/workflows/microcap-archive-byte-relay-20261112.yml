@@ -1,105 +1,157 @@
-name: One-off exact Microcap archive byte relay
+name: Exact Top100 morning source reception archive relay
 on:
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
-  group: microcap-archive-byte-relay-20261112
+  group: microcap-morning-repair-archive-relay
   cancel-in-progress: false
 jobs:
-  transfer:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.ref == 'refs/heads/main'
+  relay:
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.ref == 'refs/heads/codex/top100-morning-repair-relay-20261130'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
-      REPOSITORY: liuruojiang/codex-daily-automation-probe
-      TAG: microcap-scoped-whole-20261110-1634a27c
+      REPO: liuruojiang/codex-daily-automation-probe
+      TAG: microcap-scoped-whole-20261127-3c5ed079
+      BASE_TAG: microcap-scoped-whole-20261126-c169efff
+      RECIPE_SHA: 481a0e53d9f07a820d87b6725715e2c06c7b391c61ea1575817835927e5dd287
+      ARCHIVE_SHA: 64b7972115a1e1943203bb821f9dc5ade59a25878fee8e5a7b2cc5716fb0287e
+      ARCHIVE_SIZE: '804187719'
+      ARCHIVE: microcap-whole-delivery-state-20261127-3c5ed079.zip
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
-      - name: Reconcile exact existing release before any write
+          python-version: '3.14'
+      - name: Reconcile the exact draft release
         run: |
-          gh api "repos/$REPOSITORY/releases/441957202" > release-before.json
+          gh release view "$TAG" --repo "$REPO" --json isDraft,tagName,assets > release-before.json
           python - <<'PY'
-          import json
-          v=json.load(open('release-before.json'))
-          assert v['id']==441957202 and v['tag_name']=='microcap-scoped-whole-20261110-1634a27c'
-          name='microcap-whole-delivery-state-archive-20261110-1634a27c.zip'
-          items=[x for x in v['assets'] if x['name']==name]
-          if items:
-              assert len(items)==1 and items[0]['state']=='uploaded'
-              assert items[0]['size']==673248922
-              assert items[0]['digest']=='sha256:3326bf3adec1cb073d72318991a49e94d2e4599426ef0adcf5025baf2e6aa5d1'
-          else:
-              assert v['draft'] is True
-          with open('asset-present.txt','w') as f:f.write(str(bool(items)).lower())
-          PY
-      - name: Download fixed original archive and exact literal transport
-        run: |
-          gh release download microcap-scoped-whole-20261110-872abe41 --repo "$REPOSITORY" --pattern microcap-whole-delivery-state-close-20261110.zip
-          gh release download "$TAG" --repo "$REPOSITORY" --pattern m5-archive-byte-relay-20261112.delta.gz
-      - name: Reconstruct and verify exact native-validated ZIP bytes
-        run: |
-          python -B scripts/microcap_archive_byte_relay_20261112.py \
-            --base microcap-whole-delivery-state-close-20261110.zip \
-            --delta m5-archive-byte-relay-20261112.delta.gz \
-            --output microcap-whole-delivery-state-archive-20261110-1634a27c.zip \
-            --receipt byte-relay.json
-      - name: Publish verified original bytes without replacing an asset
-        run: |
-          gh api "repos/$REPOSITORY/releases/441957202" > release-preupload.json
-          python - <<'PY'
-          import json,os,urllib.request
+          import json, os
           from pathlib import Path
-          v=json.load(open('release-preupload.json'))
-          assert v['id']==441957202 and v['tag_name']=='microcap-scoped-whole-20261110-1634a27c'
-          endpoint='https://uploads.github.com/repos/liuruojiang/codex-daily-automation-probe/releases/441957202/assets'
-          assert v['upload_url'].split('{',1)[0]==endpoint
-          name='microcap-whole-delivery-state-archive-20261110-1634a27c.zip'
-          items=[x for x in v['assets'] if x['name']==name]
-          if items:
-              assert len(items)==1 and items[0]['state']=='uploaded' and items[0]['size']==673248922
-              assert items[0]['digest']=='sha256:3326bf3adec1cb073d72318991a49e94d2e4599426ef0adcf5025baf2e6aa5d1'
+          current=json.load(open('release-before.json'))
+          assert current['tagName']==os.environ['TAG']
+          archive=[i for i in current['assets'] if i['name']==os.environ['ARCHIVE']]
+          if archive:
+              assert len(archive)==1 and archive[0]['state']=='uploaded'
+              assert archive[0]['digest']=='sha256:'+os.environ['ARCHIVE_SHA']
+              assert archive[0]['size']==int(os.environ['ARCHIVE_SIZE'])
           else:
-              assert v['draft'] is True
-              class NoRedirect(urllib.request.HTTPRedirectHandler):
-                  def redirect_request(self,*args,**kwargs):raise ValueError('Refuse upload redirect')
-              opener=urllib.request.build_opener(NoRedirect())
-              with Path(name).open('rb') as stream:
-                  request=urllib.request.Request(endpoint+'?name='+name,data=stream,method='POST',headers={
-                      'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Content-Type':'application/zip',
-                      'Content-Length':'673248922','Accept':'application/vnd.github+json'})
-                  with opener.open(request,timeout=180) as response:
-                      result=json.load(response)
-              Path('upload-response.json').write_text(json.dumps(result,indent=2)+'\n')
+              assert current['isDraft'] is True
+          Path('target-present').write_text(str(bool(archive)).lower())
           PY
-          gh api "repos/$REPOSITORY/releases/441957202" > release-uploaded.json
+      - name: Reconstruct byte-identical archive and publish it
+        run: |
+          if [[ "$(cat target-present)" == 'false' ]]; then
+            gh release download "$BASE_TAG" --repo "$REPO" --pattern 'microcap-whole-delivery-state-20261126-c169efff.zip'
+            gh release download "$TAG" --repo "$REPO" --pattern 'whole-morning-repair-literals.gz' --pattern 'whole-morning-repair-delta.json'
+            python -B scripts/microcap_archive_byte_relay_20261112.py
+            gh release upload "$TAG" "$ARCHIVE" --repo "$REPO"
+          fi
+      - name: Verify uploaded bytes and publish draft
+        run: |
+          gh release view "$TAG" --repo "$REPO" --json tagName,assets > release-uploaded.json
           python - <<'PY'
-          import json
-          v=json.load(open('release-uploaded.json'))
-          a=[x for x in v['assets'] if x['name']=='microcap-whole-delivery-state-archive-20261110-1634a27c.zip']
-          assert len(a)==1 and a[0]['state']=='uploaded' and a[0]['size']==673248922
-          assert a[0]['digest']=='sha256:3326bf3adec1cb073d72318991a49e94d2e4599426ef0adcf5025baf2e6aa5d1'
+          import json,os
+          current=json.load(open('release-uploaded.json'))
+          assert current['tagName']==os.environ['TAG']
+          archive=[i for i in current['assets'] if i['name']==os.environ['ARCHIVE']]
+          assert len(archive)==1 and archive[0]['state']=='uploaded'
+          assert archive[0]['digest']=='sha256:'+os.environ['ARCHIVE_SHA']
+          assert archive[0]['size']==int(os.environ['ARCHIVE_SIZE'])
           PY
-          gh api --method PATCH "repos/$REPOSITORY/releases/441957202" -F draft=false > release-publication-response.json
-          gh api "repos/$REPOSITORY/releases/441957202" > release-published.json
-          python -c "import json;v=json.load(open('release-published.json'));assert v['draft'] is False"
+          gh release edit "$TAG" --repo "$REPO" --draft=false
+          gh release view "$TAG" --repo "$REPO" --json isDraft,tagName,assets > release-published.json
+          python -c 'import json; assert json.load(open("release-published.json"))["isDraft"] is False'
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: microcap-exact-archive-byte-relay-20261112
+          name: exact-archive-relay-evidence
           path: |
-            byte-relay.json
+            relay-result.json
             release-before.json
             release-uploaded.json
-            release-preupload.json
-            upload-response.json
-            release-publication-response.json
             release-published.json
+          if-no-files-found: error
+          retention-days: 90
+  archived_readback:
+    needs: relay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: liuruojiang/codex-daily-automation-probe
+      TAG: microcap-scoped-whole-20261127-3c5ed079
+      STRATEGY_SHA: 3c5ed079246290c0ea15d03ec89710fc6aa9e393
+      ARCHIVE: microcap-whole-delivery-state-20261127-3c5ed079.zip
+      ARCHIVE_SHA: 64b7972115a1e1943203bb821f9dc5ade59a25878fee8e5a7b2cc5716fb0287e
+      ARCHIVE_SIZE: '804187719'
+      ARCHIVE_DATE: '2026-11-27'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: automation
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: 3c5ed079246290c0ea15d03ec89710fc6aa9e393
+          path: native
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Install exact native archive dependencies
+        run: python -m pip install 'numpy==2.4.3' 'pandas==2.3.3' requests matplotlib 'akshare==1.18.46' 'baostock==0.9.1' pytest
+      - name: Download the independently hosted exact release
+        run: |
+          mkdir -p evidence
+          git -C native fetch --no-tags origin main
+          git -C native merge-base --is-ancestor "$STRATEGY_SHA" FETCH_HEAD
+          gh release view "$TAG" --repo "$REPO" --json tagName,isDraft,assets > evidence/release-readback.json
+          gh release download "$TAG" --repo "$REPO" --pattern "$ARCHIVE" --dir "$RUNNER_TEMP"
+      - name: Restore and independently check the dated archive without sending
+        run: |
+          PYTHONPATH="$PWD/automation/scripts" python -B - <<'PY'
+          import json, os
+          from pathlib import Path
+          from microcap_scoped_whole_recovery import file_sha, restore_bundle
+          from check_microcap_scoped_archive import check
+
+          root = Path('native')
+          evidence = Path('evidence')
+          release = json.loads((evidence / 'release-readback.json').read_bytes())
+          bundle = Path(os.environ['RUNNER_TEMP']) / os.environ['ARCHIVE']
+          expected = (os.environ['ARCHIVE_SHA'], os.environ['ARCHIVE_DATE'])
+          assert release['isDraft'] is False and release['tagName'] == os.environ['TAG']
+          assets = [asset for asset in release['assets'] if asset['name'] == bundle.name]
+          assert len(assets) == 1 and assets[0]['digest'] == 'sha256:' + expected[0]
+          assert assets[0]['size'] == bundle.stat().st_size == int(os.environ['ARCHIVE_SIZE'])
+          assert file_sha(bundle) == expected[0]
+          receipt = restore_bundle(root, bundle, os.environ['STRATEGY_SHA'], expected[1],
+                                   evidence, expected=expected)
+          receipt.update(status='scoped_whole_restore_verified', source='exact_dated_release',
+                         asset_id=assets[0]['id'], source_url=assets[0]['url'],
+                         fallback_used=False, sending='skipped')
+          path = evidence / 'dated-restore.json'
+          path.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+          report = check(root, path, evidence / 'dated-independent-check.json')
+          assert report['ok'] and report['archive_date'] == expected[1] and len(report['streams']) == 16
+          assert report['current_signal_ready'] is False and report['sending'] == 'skipped'
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exact-dated-archive-readback-20261127
+          path: |
+            evidence/*.json
+            evidence/*.log
           if-no-files-found: error
           retention-days: 90
