@@ -160,7 +160,7 @@ def _release_source_transport(native, receiver, bundle, evidence, receipt):
             yield payload
 
 
-def restore_isolated(receiver, bundle, expected, evidence, *, streaming=False):
+def restore_isolated(receiver, bundle, expected, evidence, *, streaming=False, verify_installed_files=False):
     """Delegate the unchanged native restore, isolating only foreign roots."""
     from scripts import top100_cloud_delivery as native
     receiver = Path(receiver).resolve()
@@ -225,7 +225,8 @@ def restore_isolated(receiver, bundle, expected, evidence, *, streaming=False):
         if streaming:
             from microcap_streamed_native_restore import restore
             report = restore(native, receiver, Path(bundle), expected,
-                             REVIEWED_FORWARD_DELISTING, REVIEWED_FORWARD_DELISTING_SHA256, transport)
+                             REVIEWED_FORWARD_DELISTING, REVIEWED_FORWARD_DELISTING_SHA256, transport,
+                             verify_installed_files=verify_installed_files)
         else:
             with _release_source_transport(native, receiver, Path(bundle), evidence, transport) as payload:
                 report = native.restore(receiver, payload, expected)

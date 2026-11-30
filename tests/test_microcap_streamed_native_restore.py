@@ -105,3 +105,24 @@ def test_staged_ancestry_hides_receiver_cache(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='staged isolation'):
         streamed.restore(native, receiver, tmp_path / 'archive.zip', '2026-11-26', REVIEW, '', {})
     assert not (receiver / native.delivery.LOCK).exists()
+
+
+def test_installed_readback_checks_archive_and_trusted_source(tmp_path):
+    receiver = tmp_path.resolve()
+    contents = {PAYLOAD: b'installed archive body', REVIEW: b'checked-out release authority'}
+    for name, raw in contents.items():
+        path = receiver / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+    state = SimpleNamespace(_sha256=lambda path: sha256(path.read_bytes()).hexdigest())
+    expected = {name: sha256(raw).hexdigest() for name, raw in contents.items()}
+    streamed.verify_installed_bytes(state, receiver, expected)
+    for name, raw in contents.items():
+        path = receiver / name
+        path.write_bytes(raw + b' late change')
+        with pytest.raises(ValueError, match='Installed payload hash mismatch'):
+            streamed.verify_installed_bytes(state, receiver, expected)
+        path.write_bytes(raw)
+    (receiver / PAYLOAD).unlink()
+    with pytest.raises(ValueError, match='Installed payload hash mismatch'):
+        streamed.verify_installed_bytes(state, receiver, expected)

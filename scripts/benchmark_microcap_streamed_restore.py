@@ -21,7 +21,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for argument in ('root', 'zip', 'out'):
         parser.add_argument('--' + argument, required=True, type=Path)
-    parser.add_argument('--variant', required=True, choices=('baseline', 'streamed'))
+    parser.add_argument('--variant', required=True, choices=('baseline', 'file-hashes'))
     args = parser.parse_args()
     root, bundle, out = args.root.resolve(), args.zip.resolve(), args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -30,8 +30,9 @@ def main():
     if subprocess.check_output(['git', '-C', str(root), 'status', '--porcelain', '--untracked-files=normal']):
         raise ValueError('Benchmark receiver must start from a fresh checkout')
     start = perf_counter()
+    mode = {'verify_installed_files': True} if args.variant == 'file-hashes' else {}
     restored = restore_bundle(root, bundle, RUNTIME, ARCHIVE_DATE, out,
-                              expected=(BUNDLE_SHA, ARCHIVE_DATE))
+                              expected=(BUNDLE_SHA, ARCHIVE_DATE), **mode)
     end_restore = perf_counter()
     if restored['restored_manifest_release_sha'] != RUNTIME:
         raise ValueError('Restored archive identity differs')
@@ -46,8 +47,15 @@ def main():
             or accepted['streams'] != official_streams
             or accepted['sending'] != 'skipped' or accepted['orders_placed']):
         raise ValueError('Independent three-version archive gate did not pass')
-    if (args.variant == 'streamed') != bool(native.get('streamed_archive_files')):
-        raise ValueError('Benchmark ran the wrong restore implementation')
+    installed = native.get('installed_file_readback')
+    if not native.get('streamed_archive_files') or bool(installed) != bool(mode):
+        raise ValueError('Benchmark must use the same streamed transport and the declared installed check')
+    if installed and (installed['method'] != 'sha256'
+                      or installed['archive_files'] != native['streamed_archive_files']
+                      or installed['verified_count'] < installed['archive_files']
+                      or installed['source_files'] <= 0
+                      or installed['requires_independent_archive_check'] is not True):
+        raise ValueError('Installed file hash receipt is incomplete')
     cpuinfo = Path('/proc/cpuinfo')
     result = dict(
         variant=args.variant, package_sha256=BUNDLE_SHA, archive_date=ARCHIVE_DATE,
@@ -56,7 +64,8 @@ def main():
         python=sys.version, platform=platform.platform(),
         cpu=next((line.split(':', 1)[1].strip() for line in cpuinfo.read_text().splitlines()
                   if line.startswith('model name')), None) if cpuinfo.exists() else platform.processor(),
-        stream_count=len(accepted['streams']), streams=accepted['streams'], sending='skipped')
+        stream_count=len(accepted['streams']), streams=accepted['streams'],
+        installed_file_readback=installed, sending='skipped')
     (out/'timing.json').write_text(json.dumps(result, indent=2), encoding='utf8')
     print(json.dumps({key:value for key,value in result.items() if key!='streams'}), flush=True)
 

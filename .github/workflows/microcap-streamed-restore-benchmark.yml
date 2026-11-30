@@ -1,4 +1,4 @@
-name: Isolated Microcap ZIP restore benchmark
+name: Isolated Microcap installed-file readback benchmark
 on:
   push:
     branches: [codex/microcap-restore-benchmark-20261130]
@@ -12,11 +12,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        first: [baseline, streamed]
+        first: [baseline, file-hashes]
     env:
       TZ: Asia/Shanghai
       PYTHONDONTWRITEBYTECODE: '1'
-      BASE: 1d1223755bea829aba861882b7729809677e1de7
+      BASE: bad9cc5009f53d311d7fc7b1d04b70a0eb6a8d16
       RELEASE_SHA: c169efff1fc266d0b86e26e01a3257cbde382bb4
       BUNDLE_SHA: e9ae47ee0c317f83c27aed7523ffb5060209f04f0c431e7de7f849f829b1b47f
       BUNDLE_URL: https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261126-c169efff/microcap-whole-delivery-state-20261126-c169efff.zip
@@ -41,7 +41,7 @@ jobs:
           python-version: '3.14.4'
       - name: Install the production archive reader dependencies
         run: python -m pip install 'numpy==2.4.3' 'pandas==2.3.3' requests matplotlib 'akshare==1.18.46' 'baostock==0.9.1' pytest
-      - name: Test the streamed restore contracts
+      - name: Test installed hash and streamed restore contracts
         if: matrix.first == 'baseline'
         working-directory: candidate
         run: |
@@ -54,7 +54,7 @@ jobs:
           echo "$BUNDLE_SHA  $RUNNER_TEMP/formal.zip" | sha256sum --check
           df -h "$RUNNER_TEMP"
       - name: Read the same original published artifact by exact ID
-        if: matrix.first == 'streamed'
+        if: matrix.first == 'file-hashes'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -83,9 +83,9 @@ jobs:
         run: |
           cp candidate/scripts/benchmark_microcap_streamed_restore.py baseline/scripts/
           if [[ "$FIRST" == "baseline" ]]; then
-            variants=(baseline streamed)
+            variants=(baseline file-hashes)
           else
-            variants=(streamed baseline)
+            variants=(file-hashes baseline)
           fi
           for variant in "${variants[@]}"; do
             control=candidate
@@ -104,7 +104,7 @@ jobs:
           from pathlib import Path
           root = Path("evidence")
           before = json.loads((root/"baseline/timing.json").read_bytes())
-          after = json.loads((root/"streamed/timing.json").read_bytes())
+          after = json.loads((root/"file-hashes/timing.json").read_bytes())
           assert before["streams"] == after["streams"] and len(before["streams"]) == 16
           print(json.dumps({**{key: before[key]-after[key] for key in
               ("restore_seconds", "check_seconds", "total_seconds")}, "matched_streams": 16}))
@@ -112,7 +112,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: isolated-restore-benchmark-${{ matrix.first }}
+          name: isolated-hash-readback-${{ matrix.first }}
           path: evidence
           if-no-files-found: warn
           retention-days: 14

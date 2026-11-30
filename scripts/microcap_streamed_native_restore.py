@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from datetime import datetime, timezone
+from time import perf_counter
 from zipfile import ZipFile
 
 
@@ -95,7 +96,15 @@ def check_receiver_anchors(native, receiver, validation):
             raise ValueError('Refusing to roll back newer local state')
 
 
-def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, receipt):
+def verify_installed_bytes(state, receiver, expected):
+    for name, digest in expected.items():
+        installed = receiver / name
+        if installed.resolve() != installed or not installed.is_file() or state._sha256(installed) != digest:
+            raise ValueError(f'Installed payload hash mismatch: {name}')
+
+
+def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, receipt, *,
+            verify_installed_files=False):
     delivery = native.delivery
     native._validate_no_date_rollback(receiver, expected)
     lock = receiver / delivery.LOCK
@@ -132,6 +141,9 @@ def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, rec
             native.require_ok(delivery.validate_manifest(stage, delivery.inspect_outputs(stage, expected)))
             native.require_ok(native.state.validate_state(stage, max_anchor_age_days=None,
                                                           require_current_refresh_proof=False))
+            installed_sources = {
+                name: native.state._sha256(stage / name) for name in native.SOURCE_FILES
+            } if verify_installed_files else {}
             check_receiver_anchors(native, receiver, validation)
             for name, expected_sha in files.items():
                 obj = stage / name
@@ -157,8 +169,18 @@ def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, rec
                 target = receiver / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 (stage / name).replace(target)
-            native.require_ok(native.state.validate_state(receiver, max_anchor_age_days=None,
-                                                          require_current_refresh_proof=False))
+            installed_readback = {}
+            if verify_installed_files:
+                start_readback = perf_counter()
+                expected_files = {**installed_sources, **files}
+                verify_installed_bytes(native.state, receiver, expected_files)
+                installed_readback['installed_file_readback'] = dict(
+                    method='sha256', verified_count=len(expected_files), archive_files=len(files),
+                    source_files=len(installed_sources), seconds=perf_counter()-start_readback,
+                    requires_independent_archive_check=True)
+            else:
+                native.require_ok(native.state.validate_state(receiver, max_anchor_age_days=None,
+                                                              require_current_refresh_proof=False))
             report = delivery.inspect_outputs(receiver, expected)
             native.require_ok(report)
             saved = json.loads((receiver / delivery.MANIFEST).read_bytes())
@@ -167,6 +189,7 @@ def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, rec
                     raise RuntimeError(f'Restored delivery read-back mismatch: {key}')
             return dict(ok=True, expected_date=expected, backup=str(backup), signal_ready=False,
                         restore_source='verified_cloud_delivery', streamed_archive_files=len(files),
+                        **installed_readback,
                         next='same-day preflight then whole-delivery check')
     except BaseException as error:
         if backed_up:

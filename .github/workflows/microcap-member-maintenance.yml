@@ -278,6 +278,10 @@ jobs:
           ARCHIVE_DATE: ${{ inputs.archive_date }}
         run: |
           args=(--root scoped-consumer --runtime-sha "$RUNTIME_SHA" --not-after-date "$TARGET" --bundle "$RUNNER_TEMP/restored-scoped-whole.zip" --receipt scoped-restore.json)
+          installed_check=()
+          if [[ "$TASK" == 'scoped_acceptance' || "$TASK" == 'scoped_readback' ]]; then
+            installed_check=(--verify-installed-files)
+          fi
           if [[ "$TASK" == 'scoped_readback' ]]; then
             args+=(--require-artifact)
           else
@@ -289,9 +293,9 @@ jobs:
               exit 1
             fi
             args+=(--artifact-id "$ARTIFACT_ID" --expected-bundle-sha256 "$BUNDLE_SHA256" --expected-archive-date "$ARCHIVE_DATE")
-            python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}"
+            python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" "${installed_check[@]}"
           elif [[ "$RUNTIME_SHA" == '4608a82dd7a4b3828440523a28e19e0b8e4cbbca' || "$RUNTIME_SHA" == 'e1e014b9af50eadaa9b52d6f881e3e0855ac4846' || "$RUNTIME_SHA" == 'c169efff1fc266d0b86e26e01a3257cbde382bb4' || "$RUNTIME_SHA" == '52b3df11d3e2eba5995ed61e53d2be921a10f566' ]]; then
-            python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}"
+            python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" "${installed_check[@]}"
           else
             args+=(--review automation/config/microcap_exact_runtime_review_20261120.json --activation-receipt scoped-prepare/runtime-activation.json)
             if [[ "$TASK" == 'rebalance' || "$TASK" == 'rebalance_recovery' ]]; then args+=(--allow-activation); fi
