@@ -179,11 +179,15 @@ def test_exact_old_reader_admission_is_still_readable_by_current_code(tmp_path):
         m.reviewed_reader_context(encode(original),encode(rebound))
 
 
-def test_exact_pre_m12_closed_reader_pair_remains_readable(tmp_path):
+@pytest.mark.parametrize('stage, proof', [
+    (m.PRE_M12_STAGE_READER, m.PRE_M12_PROOF_READER),
+    (m.PRE_NOV30_RECEIVER_STAGE_READER, m.PRE_NOV30_RECEIVER_PROOF_READER),
+])
+def test_exact_predecessor_reader_pairs_remain_readable(tmp_path, stage, proof):
     _, _, original, current, _, _ = setup_case(tmp_path)
     predecessor = copy.deepcopy(current)
-    predecessor['controller_sources']['microcap_scoped_stage_resume.py'] = m.PRE_M12_STAGE_READER
-    predecessor['controller_sources']['microcap_recovery_handoff.py'] = m.PRE_M12_PROOF_READER
+    predecessor['controller_sources']['microcap_scoped_stage_resume.py'] = stage
+    predecessor['controller_sources']['microcap_recovery_handoff.py'] = proof
     admitted = m.reviewed_reader_context(encode(original), encode(predecessor))
     assert admitted['reader_controller_sources'] == predecessor['controller_sources']
     assert admitted['original_context_and_receipts_rewritten'] is False
