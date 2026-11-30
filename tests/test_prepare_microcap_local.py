@@ -122,3 +122,29 @@ def test_single_writer_lock_released_after_failure(tmp_path):
             raise RuntimeError('crashed stage')
     with prep.writer_lock(lock):
         pass
+
+
+def test_worker_status_replace_reuses_the_same_complete_temporary_file(monkeypatch, tmp_path):
+    import prepare_microcap_local as prepare
+
+    target = tmp_path / 'worker-0.json'
+    target.write_bytes(b'original')
+    real_replace = prepare.os.replace
+    attempts = []
+
+    def replace(source, destination):
+        attempts.append(source)
+        assert source.read_bytes() == b'new worker snapshot'
+        assert target.read_bytes() == b'original'
+        if len(attempts) == 1:
+            error = PermissionError('Windows status reader owns the destination briefly')
+            error.winerror = 5
+            raise error
+        real_replace(source, destination)
+
+    monkeypatch.setattr(prepare.os, 'replace', replace)
+    monkeypatch.setattr(prepare.time, 'sleep', lambda _: None)
+    prepare.atomic(target, b'new worker snapshot', retry_contention=True)
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert target.read_bytes() == b'new worker snapshot'
+    assert list(tmp_path.iterdir()) == [target]

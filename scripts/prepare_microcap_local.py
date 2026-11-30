@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import uuid
 
 URL = 'https://datacenter-web.eastmoney.com/api/data/v1/get'
@@ -33,12 +34,22 @@ def encode(value):
     return (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf8')
 
 
-def atomic(path, raw):
+def atomic(path, raw, *, retry_contention=False):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     temp.write_bytes(raw)
-    os.replace(temp, path)
+    attempts = 5 if retry_contention else 1
+    for attempt in range(attempts):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError as exc:
+            # A Windows reader may briefly hold this status file without
+            # delete sharing. Retry the same complete temporary file.
+            if getattr(exc, 'winerror', None) not in (5, 32) or attempt + 1 == attempts:
+                raise
+            time.sleep(0.05)
 
 
 @contextmanager

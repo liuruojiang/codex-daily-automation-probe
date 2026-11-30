@@ -86,15 +86,15 @@ def worker(root, state, slot, context_path):
             if missing: failures[symbol] = missing
             result = dict(status='running', context=context, dispatch_id=dispatch_id, total=len(symbols), processed=number,
                           complete=number-len(failures), failures=failures, reused_stages=journal.reused)
-            atomic(status_path, encode(result))
+            atomic(status_path, encode(result), retry_contention=True)
             stop = path.parent / ('stop-after-stage-' + dispatch_id + '.json')
             if (stop.exists() and json.loads(stop.read_bytes()).get('context_sha256') == sha(encode(context))
                     and json.loads(stop.read_bytes()).get('dispatch_id') == dispatch_id):
                 result.update(status='interrupted_after_symbol')
-                atomic(status_path, encode(result))
+                atomic(status_path, encode(result), retry_contention=True)
                 return 2
         result.update(status='complete', completed_at=datetime.now(timezone.utc).isoformat())
-        atomic(status_path, encode(result))
+        atomic(status_path, encode(result), retry_contention=True)
     return 0
 
 
