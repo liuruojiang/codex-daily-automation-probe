@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from scripts.microcap_dispatch_dates import daily_target, recovery_target
+from scripts.microcap_dispatch_dates import daily_target, recovery_request, recovery_target
 
 
 DAY = date(2026, 12, 1)
@@ -32,3 +32,8 @@ def test_dated_recovery_holds_request_date_and_regular_check_still_uses_latest()
         recovery_target('rebalance_recovery', RECOVERY_KEY, DAY.isoformat(), NEXT.isoformat())
     with pytest.raises(ValueError, match='differs from the dispatch key'):
         recovery_target('rebalance_recovery', RECOVERY_KEY, NEXT.isoformat(), NEXT.isoformat())
+
+
+def test_maintenance_cannot_borrow_reserved_recovery_key():
+    with pytest.raises(ValueError, match='matching recovery dispatch key'):
+        recovery_request('maintenance', RECOVERY_KEY, '')

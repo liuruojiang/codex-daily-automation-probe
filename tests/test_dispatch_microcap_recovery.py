@@ -2,10 +2,13 @@
 import base64
 from copy import deepcopy
 from datetime import datetime
+import hashlib
+import io
 import json
 from pathlib import Path
 import sys
 from urllib.parse import parse_qs, urlsplit
+import zipfile
 
 import pytest
 
@@ -32,6 +35,7 @@ class Github:
 
     def run(self, number, status='queued', conclusion=None, **change):
         value = dict(id=number, path='.github/workflows/' + m.WORKFLOW, head_sha=self.head,
+            run_attempt=1,
             status=status, conclusion=conclusion, head_branch='main', event='workflow_dispatch',
             created_at='2026-11-16T09:00:00Z', display_title='microcap-dispatch:' + m.REVISION + '-' + DAY)
         value.update(change); self.runs.append(value); return value
@@ -59,7 +63,8 @@ def call(tmp_path, github, **options):
     def probe(root, day, pin, calendar_hash):
         assert day == DAY and pin == PIN and calendar_hash == 'd' * 64
     return m.dispatch(tmp_path / 'source-readonly', DAY, tmp_path / 'receipts', api=github,
-                      probe=options.pop('probe', probe), now=lambda: NOW, **options)
+                      probe=options.pop('probe', probe), now=lambda: NOW,
+                      verify_receipt=options.pop('verify_receipt', lambda *args: {'artifact_id': 101}), **options)
 
 
 def test_09_and_11_share_exact_slot_and_never_queue_twice(tmp_path):
@@ -103,10 +108,47 @@ def test_unknown_write_does_not_borrow_success_with_different_runtime_contract(t
 
 def test_legacy_success_keeps_original_run_without_creating_a_dispatch(tmp_path):
     api = Github(); api.run(31, status='completed', conclusion='success')
-    assert call(tmp_path, api)['status'] == 'completion_unverified'
+    assert call(tmp_path, api, verify_receipt=lambda *args: None)['status'] == 'completion_unverified'
     api.runs.clear(); api.head = 'e' * 40
     assert call(tmp_path, api)['status'] == 'completion_unverified'
     assert api.posts == []
+
+
+def test_post_timeout_followed_by_same_title_green_without_receipt(tmp_path):
+    api = Github()
+    api.on_post = lambda _: (_ for _ in ()).throw(TimeoutError())
+    assert call(tmp_path, api)['status'] == 'unknown_pending'
+    api.run(133, status='completed', conclusion='success')
+    assert call(tmp_path, api, verify_receipt=lambda *args: None)['status'] == 'completion_unverified'
+    assert len(api.posts) == 1
+    assert call(tmp_path, api, reconcile_only=True)['status'] == 'already_succeeded'
+    assert len(api.posts) == 1
+
+
+@pytest.mark.parametrize('mutation', [None, 'wrong_day', 'wrong_attempt', 'wrong_digest', 'missing'])
+def test_dated_artifact_binds_run_key_date_digest_and_attempt(mutation):
+    run = Github().run(101)
+    key = m.REVISION + '-' + DAY
+    receipt = dict(schema='microcap_dated_recovery_receipt_v1', task='rebalance_recovery', dispatch_key=key,
+                   requested_date=DAY, actual_date=DAY, run_id=101, run_attempt=1, head_sha=HEAD,
+                   plan_sha256='a' * 64)
+    if mutation == 'wrong_day':
+        receipt['actual_date'] = '2026-11-16'
+    if mutation == 'wrong_attempt':
+        receipt['run_attempt'] = 2
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as f:
+        f.writestr('dated-recovery-receipt.json', json.dumps(receipt))
+    data = buf.getvalue()
+    artefact = dict(id=88, name='microcap-dated-recovery-receipt-1', expired=False, size_in_bytes=len(data),
+                    workflow_run=dict(id=101, head_sha=HEAD), digest='sha256:' + hashlib.sha256(data).hexdigest(),
+                    archive_download_url=f'https://api.github.com/repos/{m.REPO}/actions/artifacts/88/zip')
+    if mutation == 'wrong_digest':
+        artefact['digest'] = 'sha256:' + '0' * 64
+    artifacts = [] if mutation == 'missing' else [artefact]
+    verify = m.verify_recovery_receipt(lambda *_: dict(artifacts=artifacts, total_count=len(artifacts)),
+                                       m.REPO, run, key, DAY, read_bytes=lambda _: data)
+    assert bool(verify) == (mutation is None)
 
 
 def test_historical_reconciliation_does_not_require_today_or_dispatch(tmp_path):

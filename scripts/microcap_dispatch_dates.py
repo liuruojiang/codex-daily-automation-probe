@@ -15,15 +15,22 @@ def daily_target(key, today, latest_completed, *, external, mode, is_trading):
     return original
 
 
-def recovery_target(task, key, requested, latest_completed):
+def recovery_request(task, key, requested):
     prefix = 'microcap-recovery-v1-'
     if not requested and not key.startswith(prefix):
-        return latest_completed
+        return None
     if task != 'rebalance_recovery' or not key.startswith(prefix):
         raise ValueError('A requested recovery session requires its matching recovery dispatch key')
     bound = requested or key.removeprefix(prefix)
     if date.fromisoformat(bound).isoformat() != bound or key != prefix + bound:
         raise ValueError('Requested recovery session differs from the dispatch key')
+    return bound
+
+
+def recovery_target(task, key, requested, latest_completed):
+    bound = recovery_request(task, key, requested)
+    if bound is None:
+        return latest_completed
     if latest_completed != bound:
         raise ValueError(f'Recovery session {bound} is outside its collection window ({latest_completed})')
     return bound

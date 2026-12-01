@@ -7,12 +7,17 @@ from __future__ import annotations
 import argparse
 import base64
 from datetime import datetime, timezone
+import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 from urllib.parse import urlencode
+import urllib.request
+import zipfile
 
 from prepare_microcap_local import atomic, encode, writer_lock
 
@@ -21,6 +26,7 @@ WORKFLOW = 'microcap-member-maintenance.yml'
 REVISION = 'microcap-recovery-v1'
 ACTIVE = ('queued', 'in_progress', 'waiting', 'pending', 'requested')
 FAILED = ('failure', 'cancelled', 'timed_out')
+RECEIPT_LIMIT = 8192
 
 
 class ReadFailure(RuntimeError):
@@ -56,6 +62,57 @@ def gh_api(method, path, payload=None):
         return json.loads(result.stdout)
     except (ValueError, UnicodeError) as exc:
         raise ReadFailure('github_invalid_json_response') from exc
+
+
+def read_receipt_bytes(url):
+    from restore_ic_im_v1_4_ledger import StripCrossOriginAuthRedirectHandler, api_request
+    token = os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
+    if not token:
+        token = subprocess.check_output(['gh', 'auth', 'token'], text=True, stderr=subprocess.DEVNULL, timeout=15).strip()
+    opener = urllib.request.build_opener(StripCrossOriginAuthRedirectHandler())
+    with opener.open(api_request(url, token), timeout=30) as response:
+        return response.read(RECEIPT_LIMIT + 1)
+
+
+def verify_recovery_receipt(api, repository, run, key, day, *, read_bytes=read_receipt_bytes):
+    attempt = run.get('run_attempt')
+    if type(attempt) is not int or attempt < 1:
+        return None
+    base = f'repos/{repository}/actions'
+    name = f'microcap-dated-recovery-receipt-{attempt}'
+    query = urlencode(dict(name=name, per_page=100))
+    payload = api('GET', f"{base}/runs/{run['id']}/artifacts?{query}")
+    rows = payload.get('artifacts')
+    if not isinstance(rows, list) or payload.get('total_count') != len(rows) or len(rows) != 1:
+        return None
+    item = rows[0]
+    number, size = item.get('id'), item.get('size_in_bytes')
+    if (type(number) is not int or number < 1 or item.get('name') != name or item.get('expired') is not False
+            or type(size) is not int or not 0 < size <= RECEIPT_LIMIT
+            or (item.get('workflow_run') or {}).get('id') != run['id']
+            or (item.get('workflow_run') or {}).get('head_sha') != run['head_sha']):
+        return None
+    url = f'https://api.github.com/{base}/artifacts/{number}/zip'
+    if item.get('archive_download_url') != url:
+        return None
+    raw = read_bytes(url)
+    digest = hashlib.sha256(raw).hexdigest()
+    if len(raw) != size or item.get('digest') != 'sha256:' + digest:
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            entries = archive.infolist()
+            if len(entries) != 1 or entries[0].filename != 'dated-recovery-receipt.json' or entries[0].file_size > RECEIPT_LIMIT:
+                return None
+            receipt = json.loads(archive.read(entries[0]))
+    except (ValueError, RuntimeError, zipfile.BadZipFile):
+        return None
+    expected = dict(schema='microcap_dated_recovery_receipt_v1', task='rebalance_recovery', dispatch_key=key,
+                    requested_date=day, actual_date=day, run_id=run['id'], run_attempt=attempt, head_sha=run['head_sha'])
+    if (not isinstance(receipt, dict) or any(receipt.get(k) != v for k, v in expected.items())
+            or not re.fullmatch('[0-9a-f]{64}', str(receipt.get('plan_sha256', '')))):
+        return None
+    return dict(receipt, artifact_id=number, archive_sha256=digest)
 
 
 def source_probe(root, day, pin, calendar_hash):
@@ -138,7 +195,7 @@ def _runs(api, repository, *, workflow=WORKFLOW, **query):
 
 
 def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source_probe, now=None,
-             reconcile_only=False):
+             reconcile_only=False, verify_receipt=verify_recovery_receipt):
     if datetime.fromisoformat(day).date().isoformat() != day or not re.fullmatch(r'[\w.-]+/[\w.-]+', repository):
         raise ValueError('Canonical target/repository required')
     state_root = Path(state_root).resolve(); state_root.mkdir(parents=True, exist_ok=True)
@@ -153,7 +210,7 @@ def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source
         if record and record.get('status') not in ('intent', 'unknown_pending', 'accepted_pending',
                 'already_succeeded', 'failed', 'rejected', 'completion_unverified'):
             raise ReadFailure('preserve_unknown_dispatch_journal_state')
-        if record and record['status'] in ('already_succeeded', 'completion_unverified'):
+        if record and record['status'] == 'already_succeeded' and record.get('completion_proof'):
             return record
         if reconcile_only and record is None:
             raise ReadFailure('no_original_dispatch_journal')
@@ -161,6 +218,18 @@ def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source
             atomic(path, encode(value)); return value
         slots = [r for r in _runs(api, repository, branch='main', event='workflow_dispatch', created='>=' + day)
                  if r.get('display_title') == title]
+        def confirm(journal, run):
+            proof = verify_receipt(api, repository, run, key, day)
+            return save(dict(journal, status='already_succeeded' if proof else 'completion_unverified',
+                             run_id=run['id'], conclusion=run['conclusion'], completion_proof=proof))
+
+        if record and record['status'] in ('already_succeeded', 'completion_unverified'):
+            same = [r for r in slots if r['id'] == record.get('run_id') and r['status'] == 'completed'
+                    and r.get('conclusion') == 'success']
+            if same:
+                return confirm(record, same[0])
+            return save(dict(record, status='completion_unverified'))
+
         def reconcile(journal):
             matches = [r for r in slots if r['id'] > journal['after_run_id']
                        and r.get('created_at', '') >= journal['created_after']]
@@ -184,11 +253,9 @@ def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source
                 return save(dict(journal, status='accepted_pending', run_id=run['id']))
             if run.get('conclusion') not in (*FAILED, 'success'):
                 raise ReadFailure('dispatch_run_terminal_state_unknown')
-            status = 'failed'
             if run['conclusion'] == 'success':
-                status = ('already_succeeded' if journal.get('requested_recovery_date') == day
-                          else 'completion_unverified')
-            return save(dict(journal, status=status, run_id=run['id'], conclusion=run['conclusion']))
+                return confirm(journal, run)
+            return save(dict(journal, status='failed', run_id=run['id'], conclusion=run['conclusion']))
         if record and record.get('status') in ('intent', 'unknown_pending', 'accepted_pending'):
             record = reconcile(record)
             if record['status'] != 'failed':
@@ -199,8 +266,10 @@ def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source
         probe(Path(root).resolve(), day, runtime_contract['producer_sha'], runtime_contract['calendar_sha256'])
         successes = [r for r in slots if r['status'] == 'completed' and r.get('conclusion') == 'success']
         if successes:
-            return save(dict(schema=REVISION, target=day, repository=repository, key=key, status='completion_unverified',
-                             run_id=max(r['id'] for r in successes), history=[record] if record else []))
+            if len(successes) != 1:
+                raise ReadFailure('multiple_successes_for_one_dispatch_key')
+            return confirm(dict(schema=REVISION, target=day, repository=repository, key=key,
+                                history=[record] if record else []), successes[0])
         for status in ACTIVE:
             active = _runs(api, repository, status=status)
             if any(r['status'] != 'completed' for r in active):

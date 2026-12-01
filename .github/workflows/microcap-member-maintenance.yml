@@ -45,6 +45,15 @@ jobs:
       - uses: actions/checkout@v6
         with:
           path: automation
+      - name: Validate reserved recovery key before selecting jobs
+        if: inputs.requested_recovery_date != '' || startsWith(inputs.dispatch_key, 'microcap-recovery-v1-')
+        working-directory: automation/scripts
+        env:
+          TASK: ${{ inputs.task }}
+          DISPATCH_KEY: ${{ inputs.dispatch_key }}
+          REQUESTED: ${{ inputs.requested_recovery_date }}
+        run: |
+          python -B -c 'import os; from microcap_dispatch_dates import recovery_request; recovery_request(os.environ["TASK"], os.environ["DISPATCH_KEY"], os.environ["REQUESTED"])'
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
@@ -531,6 +540,30 @@ jobs:
           test -s scoped-schedule.json
           test -s scoped-recovery-plan.json
           test -n "$DIAGNOSTICS"
+          python - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          schedule=json.loads(Path('scoped-schedule.json').read_bytes())
+          raw=Path('scoped-recovery-plan.json').read_bytes()
+          plan=json.loads(raw)
+          day=schedule['actual_target']
+          if plan['target'] != day or plan['latest_completed_session'] != day or plan['scheduled_task'] != 'rebalance_recovery':
+              raise ValueError('The published recovery plan differs from the bound request')
+          receipt=dict(schema='microcap_dated_recovery_receipt_v1', task='rebalance_recovery',
+              dispatch_key=schedule['dispatch_key'], requested_date=schedule['requested_recovery_date'] or day,
+              actual_date=day, plan_sha256=hashlib.sha256(raw).hexdigest(),
+              run_id=int(os.environ['GITHUB_RUN_ID']), run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
+              head_sha=os.environ['GITHUB_SHA'])
+          Path('dated-recovery-receipt.json').write_text(json.dumps(receipt)+'\n', encoding='utf-8')
+          PY
+      - name: Publish dated recovery receipt
+        if: ${{ success() && (inputs.requested_recovery_date != '' || startsWith(inputs.dispatch_key, 'microcap-recovery-v1-')) }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-dated-recovery-receipt-${{ github.run_attempt }}
+          path: dated-recovery-receipt.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Preserve resumable scoped recovery state
         # Later diagnostic upload failures can leave a failed run that requires recovery.
         if: >-
