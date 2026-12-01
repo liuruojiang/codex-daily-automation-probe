@@ -67,7 +67,8 @@ def test_09_and_11_share_exact_slot_and_never_queue_twice(tmp_path):
     first = call(tmp_path, api); second = call(tmp_path, api)
     assert first['status'] == second['status'] == 'accepted_pending'
     assert len(api.posts) == 1
-    assert api.posts[0][1] == dict(ref='main', inputs=dict(task='rebalance_recovery', dispatch_key=m.REVISION + '-' + DAY))
+    assert api.posts[0][1] == dict(ref='main', inputs=dict(task='rebalance_recovery',
+        dispatch_key=m.REVISION + '-' + DAY, requested_recovery_date=DAY))
     assert first['key'] == second['key'] and first['run_id'] == 10
 
 
@@ -100,11 +101,29 @@ def test_unknown_write_does_not_borrow_success_with_different_runtime_contract(t
     assert len(api.posts) == 1
 
 
-def test_confirmed_success_remains_noop_after_run_metadata_disappears(tmp_path):
+def test_legacy_success_keeps_original_run_without_creating_a_dispatch(tmp_path):
     api = Github(); api.run(31, status='completed', conclusion='success')
-    assert call(tmp_path, api)['status'] == 'already_succeeded'
+    assert call(tmp_path, api)['status'] == 'completion_unverified'
     api.runs.clear(); api.head = 'e' * 40
-    assert call(tmp_path, api)['status'] == 'already_succeeded'
+    assert call(tmp_path, api)['status'] == 'completion_unverified'
+    assert api.posts == []
+
+
+def test_historical_reconciliation_does_not_require_today_or_dispatch(tmp_path):
+    api = Github(); api.on_post = lambda gh: gh.run(32)
+    assert call(tmp_path, api)['status'] == 'accepted_pending'
+    api.runs[0].update(status='completed', conclusion='success')
+    def no_probe(*_):
+        pytest.fail('Historical reconciliation probed the current trading date')
+    receipt = call(tmp_path, api, probe=no_probe, reconcile_only=True)
+    assert receipt['status'] == 'already_succeeded' and receipt['run_id'] == 32
+    assert len(api.posts) == 1
+
+
+def test_historical_reconciliation_without_journal_cannot_dispatch(tmp_path):
+    api = Github()
+    with pytest.raises(m.ReadFailure, match='no_original_dispatch_journal'):
+        call(tmp_path, api, reconcile_only=True)
     assert api.posts == []
 
 

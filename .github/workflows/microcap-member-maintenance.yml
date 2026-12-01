@@ -11,6 +11,10 @@ on:
         type: choice
         options: [maintenance, rebalance, rebalance_recovery, scoped_acceptance, scoped_readback]
         default: maintenance
+      requested_recovery_date:
+        description: 'Exact completed trading session for the local recovery dispatch'
+        type: string
+        default: ''
       artifact_id:
         description: 'scoped_readback only. Existing artifact ID from the successful publication'
         type: string
@@ -197,6 +201,11 @@ jobs:
         env:
           TASK: ${{ inputs.task == 'rebalance_recovery' && 'rebalance' || inputs.task }}
         run: python -B automation/scripts/microcap_scoped_settings.py --config automation/config/microcap_scoped_rebalance.json --task "$TASK" >> "$GITHUB_OUTPUT"
+      - name: Require active recovery contract for a dated dispatch
+        if: inputs.requested_recovery_date != '' || startsWith(inputs.dispatch_key, 'microcap-recovery-v1-')
+        env:
+          ENABLED: ${{ steps.config.outputs.run }}
+        run: test "$ENABLED" = true
       - uses: actions/checkout@v6
         if: steps.config.outputs.run == 'true'
         with:
@@ -217,6 +226,8 @@ jobs:
         id: schedule
         env:
           TASK: ${{ inputs.task }}
+          DISPATCH_KEY: ${{ inputs.dispatch_key }}
+          REQUESTED: ${{ inputs.requested_recovery_date }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import os,sys,json
@@ -224,8 +235,13 @@ jobs:
           sys.path.insert(0,str(Path('scoped-consumer').resolve()))
           from scripts.exchange_calendar import latest_completed_session
           from scripts.member_period_handoff import schedule
-          target=latest_completed_session().isoformat()
+          sys.path.insert(0,str(Path('automation/scripts').resolve()))
+          from microcap_dispatch_dates import recovery_target
+          target=recovery_target(os.environ['TASK'],os.environ['DISPATCH_KEY'],
+              os.environ['REQUESTED'],latest_completed_session().isoformat())
           value=schedule(Path('scoped-consumer').resolve(),target)
+          value.update(requested_recovery_date=os.environ['REQUESTED'], actual_target=target,
+                       dispatch_key=os.environ['DISPATCH_KEY'])
           # Small-state recovery planning decides whether expensive work is needed.
           run=True
           print('run='+str(run).lower());print('date='+target)
@@ -468,6 +484,7 @@ jobs:
           fi
           echo 'ready=true' >> "$GITHUB_OUTPUT"
       - name: Preserve scoped maintenance evidence
+        id: diagnostics
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -504,6 +521,16 @@ jobs:
             ${{ steps.sealed.outputs.ready == 'true' && '!scoped-delivery/formal-state.zip' || '' }}
           if-no-files-found: warn
           retention-days: 90
+      - name: Require a published dated recovery plan
+        if: ${{ success() && (inputs.requested_recovery_date != '' || startsWith(inputs.dispatch_key, 'microcap-recovery-v1-')) }}
+        env:
+          PLAN: ${{ steps.plan.outcome }}
+          DIAGNOSTICS: ${{ steps.diagnostics.outputs.artifact-id }}
+        run: |
+          test "$PLAN" = success
+          test -s scoped-schedule.json
+          test -s scoped-recovery-plan.json
+          test -n "$DIAGNOSTICS"
       - name: Preserve resumable scoped recovery state
         # Later diagnostic upload failures can leave a failed run that requires recovery.
         if: >-

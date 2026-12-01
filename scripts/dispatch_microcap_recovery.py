@@ -137,7 +137,8 @@ def _runs(api, repository, *, workflow=WORKFLOW, **query):
     raise ReadFailure('workflow_run_read_budget_exhausted')
 
 
-def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source_probe, now=None):
+def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source_probe, now=None,
+             reconcile_only=False):
     if datetime.fromisoformat(day).date().isoformat() != day or not re.fullmatch(r'[\w.-]+/[\w.-]+', repository):
         raise ValueError('Canonical target/repository required')
     state_root = Path(state_root).resolve(); state_root.mkdir(parents=True, exist_ok=True)
@@ -145,16 +146,17 @@ def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source
     key = REVISION + '-' + day; title = 'microcap-dispatch:' + key
     clock = now or (lambda: datetime.now(timezone.utc))
     with writer_lock(state_root / 'dispatch.lock'):
-        head, runtime_contract = _config(api, repository)
-        probe(Path(root).resolve(), day, runtime_contract['producer_sha'], runtime_contract['calendar_sha256'])
         record = json.loads(path.read_bytes()) if path.exists() else None
         if record and (record.get('schema') != REVISION or record.get('target') != day
                        or record.get('repository') != repository or record.get('key') != key):
             raise ReadFailure('preserve_unrecognized_dispatch_journal')
-        if record and record.get('status') not in ('intent', 'unknown_pending', 'accepted_pending', 'already_succeeded', 'failed', 'rejected'):
+        if record and record.get('status') not in ('intent', 'unknown_pending', 'accepted_pending',
+                'already_succeeded', 'failed', 'rejected', 'completion_unverified'):
             raise ReadFailure('preserve_unknown_dispatch_journal_state')
-        if record and record.get('status') == 'already_succeeded':
+        if record and record['status'] in ('already_succeeded', 'completion_unverified'):
             return record
+        if reconcile_only and record is None:
+            raise ReadFailure('no_original_dispatch_journal')
         def save(value):
             atomic(path, encode(value)); return value
         slots = [r for r in _runs(api, repository, branch='main', event='workflow_dispatch', created='>=' + day)
@@ -167,6 +169,8 @@ def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source
             if not matches:
                 return save(dict(journal, status='accepted_pending' if journal['status'].startswith('accepted') else 'unknown_pending'))
             run = matches[0]
+            if journal.get('run_id') not in (None, run['id']):
+                raise ReadFailure('dispatched_run_id_differs')
             if run['head_sha'] != journal['expected_head']:
                 frozen = journal.get('runtime_contract')
                 if not isinstance(frozen, dict):
@@ -180,15 +184,22 @@ def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source
                 return save(dict(journal, status='accepted_pending', run_id=run['id']))
             if run.get('conclusion') not in (*FAILED, 'success'):
                 raise ReadFailure('dispatch_run_terminal_state_unknown')
-            return save(dict(journal, status='failed' if run['conclusion'] in FAILED else 'already_succeeded',
-                             run_id=run['id'], conclusion=run['conclusion']))
+            status = 'failed'
+            if run['conclusion'] == 'success':
+                status = ('already_succeeded' if journal.get('requested_recovery_date') == day
+                          else 'completion_unverified')
+            return save(dict(journal, status=status, run_id=run['id'], conclusion=run['conclusion']))
         if record and record.get('status') in ('intent', 'unknown_pending', 'accepted_pending'):
             record = reconcile(record)
             if record['status'] != 'failed':
                 return record
+        if reconcile_only:
+            return record
+        head, runtime_contract = _config(api, repository)
+        probe(Path(root).resolve(), day, runtime_contract['producer_sha'], runtime_contract['calendar_sha256'])
         successes = [r for r in slots if r['status'] == 'completed' and r.get('conclusion') == 'success']
         if successes:
-            return save(dict(schema=REVISION, target=day, repository=repository, key=key, status='already_succeeded',
+            return save(dict(schema=REVISION, target=day, repository=repository, key=key, status='completion_unverified',
                              run_id=max(r['id'] for r in successes), history=[record] if record else []))
         for status in ACTIVE:
             active = _runs(api, repository, status=status)
@@ -196,13 +207,14 @@ def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source
                 return dict(schema=REVISION, target=day, repository=repository, key=key, status='await_existing_workflow', run_ids=[r['id'] for r in active])
         stamp = clock().astimezone(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
         journal = dict(schema=REVISION, target=day, repository=repository, key=key, status='intent',
+            requested_recovery_date=day,
             expected_head=head, runtime_contract=runtime_contract, created_after=stamp,
             after_run_id=max([r['id'] for r in slots] or [0]),
             history=[record] if record else [])
         save(journal)
         try:
             api('POST', f'repos/{repository}/actions/workflows/{WORKFLOW}/dispatches',
-                dict(ref='main', inputs=dict(task='rebalance_recovery', dispatch_key=key)))
+                dict(ref='main', inputs=dict(task='rebalance_recovery', dispatch_key=key, requested_recovery_date=day)))
             journal['status'] = 'accepted_pending'
         except Rejected as exc:
             return save(dict(journal, status='rejected', http_status=exc.status))
@@ -218,13 +230,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, required=True); parser.add_argument('--date', required=True)
     parser.add_argument('--state-root', type=Path, required=True); parser.add_argument('--repository', default=REPO)
+    parser.add_argument('--reconcile-only', action='store_true', help='Read the original transaction without dispatching')
     args = parser.parse_args(argv)
     try:
-        value = dispatch(args.root, args.date, args.state_root, args.repository)
+        value = dispatch(args.root, args.date, args.state_root, args.repository, reconcile_only=args.reconcile_only)
     except Exception as exc:
         print(json.dumps(dict(status='blocked', reason=type(exc).__name__ + ':' + str(exc)), ensure_ascii=False)); return 1
     print(json.dumps(value, ensure_ascii=False))
-    return 1 if value['status'] == 'rejected' else 0
+    return int(value['status'] in ('failed', 'rejected', 'completion_unverified'))
 
 
 if __name__ == '__main__':
