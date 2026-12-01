@@ -6,6 +6,7 @@ import json
 import re
 import smtplib
 import sys
+import zipfile
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -87,6 +88,23 @@ def test_different_accepted_messages_have_different_message_ids(smtp_fixture):
     first = mail_utils.send_mail("fixture", "fixture")
     second = mail_utils.send_mail("fixture", "fixture")
     assert first != second
+
+
+@pytest.mark.parametrize("filename,media_type", [("member-daily-details.zip", "application/zip"),
+                                                  ("ic_im_close_signal.md", "text/markdown")])
+def test_attachment_keeps_original_bytes_and_media_type(tmp_path, smtp_fixture, filename, media_type):
+    smtp, _ = smtp_fixture
+    path = tmp_path / filename
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("members.csv", "symbol\n")
+    else:
+        path.write_text("# Report\n", encoding="utf-8")
+    mail_utils.send_mail("Fixture", "Fixture report", attachment=path)
+    part, = smtp.send_message.call_args.args[0].iter_attachments()
+    assert part.get_content_type() == media_type
+    assert part.get_filename() == filename
+    assert part.get_payload(decode=True) == path.read_bytes()
 
 
 @pytest.mark.parametrize("tls", ["ssl", "starttls"])

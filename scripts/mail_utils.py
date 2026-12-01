@@ -57,10 +57,11 @@ def send_mail(
 
     if attachment:
         path = Path(attachment)
+        maintype, subtype = ("application", "zip") if path.suffix.lower() == ".zip" else ("text", "markdown")
         message.add_attachment(
             path.read_bytes(),
-            maintype="text",
-            subtype="markdown",
+            maintype=maintype,
+            subtype=subtype,
             filename=path.name,
         )
 
