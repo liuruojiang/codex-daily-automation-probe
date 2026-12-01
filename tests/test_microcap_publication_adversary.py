@@ -257,9 +257,13 @@ def test_plan_false_orphan_workflow_preserves_upload_gate_and_skips_new_signal_w
         config=dict(run='true'))
     def enabled(step):
         expression = step.get('if', 'true')
+        if expression.startswith('${{'):
+            expression = expression[3:-2].strip()
         expression = re.sub(r'steps\.([\w_]+)\.outputs\.([\w_]+)',
             lambda match: repr(outputs.get(match[1], {}).get(match[2], '')), expression)
         expression = expression.replace('inputs.task', repr('rebalance_recovery'))
+        expression = expression.replace('inputs.requested_recovery_date', repr(''))
+        expression = expression.replace("startsWith(inputs.dispatch_key, 'microcap-recovery-v1-')", 'False')
         expression = expression.replace('success()', 'True').replace('always()', 'True')
         expression = expression.replace('failure()', 'False').replace('cancelled()', 'False')
         expression = expression.replace('&&', ' and ').replace('||', ' or ')
