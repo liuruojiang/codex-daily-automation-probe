@@ -406,6 +406,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Publish verified member checkpoint
+        id: checkpoint_upload
         if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery') && steps.checkpoint_publication.outputs.should_publish == 'true' && success()
         uses: actions/upload-artifact@v7
         with:
@@ -444,6 +445,7 @@ jobs:
         if: steps.schedule.outputs.run == 'true' && inputs.task == 'scoped_acceptance'
         run: cp "$RUNNER_TEMP/restored-scoped-whole.zip" "$RUNNER_TEMP/microcap-whole-delivery-state.zip"
       - name: Publish verified scoped whole state
+        id: whole_upload
         if: steps.schedule.outputs.run == 'true' && (inputs.task == 'scoped_acceptance' || steps.whole_publication.outputs.should_publish == 'true' || steps.orphan.outputs.should_publish == 'true') && inputs.task != 'scoped_readback' && success()
         uses: actions/upload-artifact@v7
         with:
@@ -465,33 +467,6 @@ jobs:
             echo 'include_consumer=true' >> "$GITHUB_OUTPUT"
           fi
           echo 'ready=true' >> "$GITHUB_OUTPUT"
-      - name: Preserve resumable scoped recovery state
-        if: always() && steps.sealed.outputs.ready == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: microcap-scoped-resume-v1-${{ steps.config.outputs.runtime_sha }}
-          path: |
-            scoped-recovery-manifest.json
-            scoped-recovery-plan.json
-            scoped-schedule.json
-            scoped-restore.json
-            scoped-latest-restore.json
-            scoped-parent-restore.json
-            scoped-latest
-            scoped-previous
-            scoped-prepare
-            scoped-delivery
-            scoped-source-state/runs
-            scoped-source-state/bootstrap.json
-            scoped-source-state/reference-proxy.csv
-            scoped-source-state/runtime/.microcap_index_cache
-            ${{ steps.sealed.outputs.include_consumer == 'true' && 'scoped-consumer/.microcap_index_cache' || '' }}
-            ${{ steps.sealed.outputs.include_consumer == 'true' && 'scoped-consumer/outputs' || '' }}
-            !**/*.lock
-            !scoped-delivery/publication-readback/**
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 90
       - name: Preserve scoped maintenance evidence
         if: always()
         uses: actions/upload-artifact@v7
@@ -528,6 +503,37 @@ jobs:
             scoped-delivery
             ${{ steps.sealed.outputs.ready == 'true' && '!scoped-delivery/formal-state.zip' || '' }}
           if-no-files-found: warn
+          retention-days: 90
+      - name: Preserve resumable scoped recovery state
+        # Later diagnostic upload failures can leave a failed run that requires recovery.
+        if: >-
+          always() && steps.sealed.outputs.ready == 'true' &&
+          (failure() || cancelled() ||
+          steps.checkpoint_upload.outcome != 'success' || steps.whole_upload.outcome != 'success')
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-scoped-resume-v1-${{ steps.config.outputs.runtime_sha }}
+          path: |
+            scoped-recovery-manifest.json
+            scoped-recovery-plan.json
+            scoped-schedule.json
+            scoped-restore.json
+            scoped-latest-restore.json
+            scoped-parent-restore.json
+            scoped-latest
+            scoped-previous
+            scoped-prepare
+            scoped-delivery
+            scoped-source-state/runs
+            scoped-source-state/bootstrap.json
+            scoped-source-state/reference-proxy.csv
+            scoped-source-state/runtime/.microcap_index_cache
+            ${{ steps.sealed.outputs.include_consumer == 'true' && 'scoped-consumer/.microcap_index_cache' || '' }}
+            ${{ steps.sealed.outputs.include_consumer == 'true' && 'scoped-consumer/outputs' || '' }}
+            !**/*.lock
+            !scoped-delivery/publication-readback/**
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 90
       - name: Preserve failed scoped producer sources
         if: (failure() || cancelled()) && steps.sealed.outputs.ready != 'true'

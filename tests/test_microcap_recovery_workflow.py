@@ -22,10 +22,11 @@ def state(task='rebalance_recovery',run='true'):
             'steps.orphan.outputs.should_publish':'false'}
 
 
-def enters(step, values, *, success=True, failed=False):
+def enters(step, values, *, success=True, failed=False, cancelled=False):
     expression=step.get('if','true')
     expression=expression.replace('success()','true' if success else 'false')
-    expression=expression.replace('failure()','true' if failed else 'false').replace('cancelled()','false')
+    expression=expression.replace('failure()','true' if failed else 'false')
+    expression=expression.replace('cancelled()','true' if cancelled else 'false')
     return condition(expression,values)
 
 
@@ -123,6 +124,23 @@ def test_seal_failure_keeps_legacy_failed_sources_as_independent_fallback():
     values=state()
     assert enters(named('Preserve failed scoped producer sources'),values,success=False,failed=True)
     assert not enters(named('Preserve resumable scoped recovery state'),values,success=False,failed=True)
+
+
+def test_back_up_sealed_state_until_both_formal_uploads_and_diagnostics_succeed():
+    reserve = named('Preserve resumable scoped recovery state')
+    names = [step.get('name') for step in steps()]
+    assert names.index('Preserve scoped maintenance evidence') < names.index(reserve['name'])
+    values = state()
+    values.update({
+        'steps.sealed.outputs.ready': 'true',
+        'steps.checkpoint_upload.outcome': 'success',
+        'steps.whole_upload.outcome': 'success',
+    })
+    assert not enters(reserve, values)
+    assert enters(reserve, values, success=False, failed=True)
+    assert enters(reserve, values, success=False, cancelled=True)
+    for publication in ('checkpoint_upload', 'whole_upload'):
+        assert enters(reserve, {**values, f'steps.{publication}.outcome': 'skipped'})
 
 
 @pytest.mark.parametrize('task',['scoped_acceptance','scoped_readback'])
