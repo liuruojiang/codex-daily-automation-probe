@@ -13,6 +13,7 @@ import check_microcap_scheduled_delivery as scheduled
 DAY = date(2026, 11, 26)
 SLOT = 'microcap-dispatch:microcap-daily-20261126T080000772Z'
 RUN = 45779506447
+PLAN_ACTION = 'obtain_original_native_plan'
 
 
 @pytest.fixture
@@ -74,7 +75,7 @@ def test_green_no_send_run_without_original_scheduled_slot_is_a_gap(evidence):
     assert value['delivery'] == 'no_confirmed_delivery'
     assert value['slot']['status'] == 'missing'
     assert {action['action'] for action in value['follow_up']} == {
-        'diagnose_original_scheduled_slot', 'check_original_dated_report_before_manual_recovery'}
+        'diagnose_original_scheduled_slot', 'check_original_dated_report_before_manual_recovery', PLAN_ACTION}
 
 
 def test_confirmed_normal_delivery_is_attributed_to_original_slot(evidence):
@@ -84,7 +85,7 @@ def test_confirmed_normal_delivery_is_attributed_to_original_slot(evidence):
     value = check()
     assert value['delivery'] == 'full_delivered'
     assert value['slot']['confirmed_delivery_from_slot']
-    assert value['follow_up'] == []
+    assert [action['action'] for action in value['follow_up']] == [PLAN_ACTION]
     assert verified == [2]
 
 
@@ -104,7 +105,7 @@ def test_unconfirmed_intent_requires_original_reconciliation_never_send(evidence
     _, put, check, recover, _ = evidence
     put('-partial-information-send-intent', 8)
     value = check()
-    assert value['follow_up'] == [dict(owner='microcap_16_00_delivery', action='reconcile_original_smtp_and_inbox')]
+    assert [action['action'] for action in value['follow_up']] == ['reconcile_original_smtp_and_inbox', PLAN_ACTION]
     with pytest.raises(ValueError, match='no unique, exact verified'):
         recover('partial', 8)
 
@@ -121,7 +122,7 @@ def test_original_verified_receipt_repairs_only_its_marker_and_is_idempotent(evi
     assert recovered['smtp_receipt']['body_sha256'] == '1'*64
     put(suffix, 5)
     assert not recover(phase, 4)['write_marker']
-    assert not check()['follow_up']
+    assert [action['action'] for action in check()['follow_up']] == [PLAN_ACTION]
     with pytest.raises(ValueError, match='no unique, exact verified'):
         recover(phase, 99)
 
@@ -170,6 +171,22 @@ def test_local_consumer_must_prove_same_checkpoint_bytes_after_rebalance(evidenc
     result = check(plan=plan, local_preparation=install)
     assert result['delivery'] == 'full_delivered'
     assert result['handoff']['status'] == 'native_handoff_evidence_unconfirmed'
+
+    # On an ordinary day the same proof is required when explicitly requested.
+    anchor = '2026-11-12'
+    period = write('period.json', dict(anchor_day=anchor, effective_from='2026-11-13'))
+    cp = json.loads(checkpoint.read_bytes())
+    cp['period']['sha256'] = scheduled.sha(period.read_bytes())
+    write('checkpoint.json', cp)
+    changed = json.loads(plan.read_bytes())
+    changed.update(sessions=[anchor, DAY.isoformat(), '2026-11-27'], rebalance_dates=[anchor],
+                   latest_checkpoint_period_anchor=anchor, latest_checkpoint_period_sha256=cp['period']['sha256'],
+                   latest_checkpoint_sha256=scheduled.sha(checkpoint.read_bytes()))
+    write('plan.json', changed)
+    assert check(plan=plan)['handoff']['status'] == 'current_period_confirmed'
+    missing = check(plan=plan, require_local=True)
+    assert missing['handoff']['status'] == 'local_consumer_has_not_read_current_handoff'
+    assert {action['action'] for action in missing['follow_up']} == {'verify_current_checkpoint_on_next_local_attempt'}
 
 
 def test_workflow_marker_job_is_disjoint_from_the_smtp_job():

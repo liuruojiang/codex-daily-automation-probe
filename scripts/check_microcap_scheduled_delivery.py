@@ -135,10 +135,10 @@ def _handoff(day, plan_path, local_preparation, require_local):
         return dict(result, status='rebalance_handoff_pending', owner='existing_09_00_11_00_recovery')
     if cp['as_of_date'] < key:
         return dict(result, status='daily_checkpoint_pending', owner='existing_09_00_11_00_recovery')
-    if required != key:
+    if required != key and not require_local and local_preparation is None:
         return dict(result, status='current_period_confirmed')
     next_session = min(session for session in plan['sessions'] if session > key)
-    if period.get('effective_from') != next_session:
+    if required == key and period.get('effective_from') != next_session:
         raise ValueError('Current rebalance is not effective on the independently planned next session')
     result['next_consumer_session'] = next_session
     if local_preparation is not None and Path(local_preparation).is_file():
@@ -201,6 +201,8 @@ def check(day, *, plan=None, local_preparation=None, require_local=False, api=gh
         handoff = dict(status='native_handoff_evidence_unconfirmed', reason=str(exc),
                        owner='existing_09_00_11_00_recovery')
         follow_up.append(dict(owner=handoff['owner'], action='verify_original_native_checkpoint'))
+    if handoff['status'] == 'awaiting_native_plan':
+        follow_up.append(dict(owner=handoff['owner'], action='obtain_original_native_plan'))
     if handoff.get('rebalance_date') == day.isoformat():
         rebalance = _slot(api, day, repository, clock=time(15, 10), task='rebalance', workflow=MAINTENANCE_WORKFLOW)
         handoff['original_rebalance_slot'] = rebalance
