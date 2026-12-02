@@ -325,11 +325,7 @@ jobs:
                   "$RUNTIME_SHA" == '1af499bbcce60eba035a4b932f74cd7c501d350a' ]]; then
             python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" "${installed_check[@]}"
           else
-            review=automation/config/microcap_exact_runtime_review_20261120.json
-            if [[ "$RUNTIME_SHA" == '4dc958a70002ef2f03c2408a390d53005c89fc9c' ]]; then
-              review=automation/config/microcap_scoped_refresh_reader_review_20261202.json
-            fi
-            args+=(--review "$review" --activation-receipt scoped-prepare/runtime-activation.json)
+            args+=(--review automation/config/microcap_exact_runtime_review_20261120.json --activation-receipt scoped-prepare/runtime-activation.json)
             if [[ "$TASK" == 'rebalance' || "$TASK" == 'rebalance_recovery' ]]; then args+=(--allow-activation); fi
             python -B automation/scripts/microcap_reviewed_runtime_recovery.py "${args[@]}"
           fi
