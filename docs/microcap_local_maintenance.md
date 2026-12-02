@@ -150,6 +150,10 @@ C:\Python314\python.exe -B -X utf8 D:\Codex\workspaces\auto-maintenance-20261109
 
 ### 正式链路按失败阶段续跑
 
+收盘后三版刷新需要消费已验收的当日候选资料时，受控 `prepare` 会将原生接收配置登记在该接收器已验收的来源包目录。已有同日资料、当日无需调仓或旧接收器缺登记时，使用
+`run_microcap_scoped_rebalance.py register --consumer <接收目录> --date <目标交易日> --config <原生接收配置> --sha256 <已核来源ZIP哈希>`。
+该命令读取原生 staging 清单、逐文件内容和生产者回执，保留原观察时间。登记完成后仍须通过原生 `refresh-all` 和独立 `check`。
+
 继续使用原日历、同一恢复入口和原已封存的阶段回执。完整 `refresh-all` 已验收且
 代码、日期、来源和原始输出仍一致时，只重跑失败的 `check`。已验收 ZIP 已存在时
 沿用其原始字节和身份。若正式工件已发布、独立读回失败，使用现有

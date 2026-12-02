@@ -44,8 +44,10 @@ def prepared(tmp_path,monkeypatch):
         elif label in ('stage','stage-resumed-sources'):
             receipt=consumer/'.microcap_index_cache/local_input_imports'/('c'*64)/'receipt.json'
             receipt.parent.mkdir(parents=True,exist_ok=True)
+            receipt.with_name('manifest.json').write_bytes(encode(manifest))
             receipt.write_bytes(encode(dict(status='native_sources_staged',target=target,source_bundle_sha256='c'*64,
-                files={},production_pointers_changed=stage_fault['enabled'],native_late_adoption_required=True)))
+                files={},production_pointers_changed=stage_fault['enabled'],native_late_adoption_required=True,
+                final_strategy_delivery=False)))
         elif label=='handoff':
             checkpoint=Path(argv[-1])/'checkpoint.json';checkpoint.parent.mkdir(parents=True)
             checkpoint.write_bytes(b'software checkpoint fixture')
@@ -74,6 +76,8 @@ def test_prepare_uses_only_verified_300_and_earns_bound_config(prepared):
     assert result['issuer_count']==300 and not result['formal_release_verified']
     value,config=runner.validate_prepared(args['out']/'prepared.json',args['consumer'],args['target'],args['consumer_sha'])
     actual=json.loads(config.read_bytes())
+    stage=args['consumer']/'.microcap_index_cache/local_input_imports'/actual['bundle_sha256']
+    assert (stage/'consumer-config.json').read_bytes()==config.read_bytes()
     assert actual['source_root']==str(args['producer'])
     assert actual['boundary_snapshots'].keys()=={'2026-10-29'}
     assert not value['email_sent'] and not value['orders_placed']
@@ -99,6 +103,101 @@ def test_completed_preparation_reuses_bound_source_package_without_recollection(
     calls.clear()
     assert runner.prepare(**args)==first
     assert [c[0] for c in calls]==['preflight']
+
+
+def test_resume_registers_an_older_preparation_using_admitted_paths(prepared,monkeypatch):
+    args,calls,*_=prepared
+    runner.prepare(**args)
+    stage=args['consumer']/'.microcap_index_cache/local_input_imports'/('c'*64)
+    registration=stage/'consumer-config.json'
+    registration.unlink()  # Old preparations did not generate a local route hint.
+    original=args['out']
+    args['out']=original.rename(original.with_name('restored'))
+    admission=dict(path_admission={str(original):str(args['out'])},manifest_sha256='d'*64)
+    monkeypatch.setattr(runner,'admission_record',lambda *_:admission)
+    original_bytes=(args['out']/'consumer-config.json').read_bytes()
+    calls.clear()
+    runner.prepare(**args)
+    registered=json.loads(registration.read_bytes())
+    assert Path(registered['bundle'])==args['out']/'sources.zip'
+    assert Path(registered['boundary_snapshots'][args['target']]['source_root'])==args['out']
+    assert (args['out']/'consumer-config.json').read_bytes()==original_bytes
+    assert [name for name,_ in calls]==['preflight']
+
+
+@pytest.mark.parametrize('file,field,bad',[
+    ('manifest.json','target','2026-10-28'),
+    ('manifest.json','symbols',['999999']),
+    ('receipt.json','target','2026-10-28'),
+    ('receipt.json','source_bundle_sha256','f'*64),
+    ('receipt.json','status','partial'),
+    ('receipt.json','final_strategy_delivery',True),
+])
+def test_resume_rejects_unbound_local_registry_entry(prepared,file,field,bad):
+    args,calls,*_=prepared
+    runner.prepare(**args)
+    stage=args['consumer']/'.microcap_index_cache/local_input_imports'/('c'*64)
+    registration=stage/'consumer-config.json'
+    registration.unlink()
+    value=json.loads((stage/file).read_bytes())
+    value[field]=bad
+    (stage/file).write_bytes(encode(value))
+    calls.clear()
+    with pytest.raises(ValueError,match='staging closure'):
+        runner.prepare(**args)
+    assert not registration.exists()
+    assert [name for name,_ in calls]==['preflight']
+
+
+def test_register_cannot_replace_a_conflicting_or_busy_receiver(prepared):
+    args,*_=prepared
+    runner.prepare(**args)
+    cache=args['consumer']/'.microcap_index_cache'
+    registration=cache/'local_input_imports'/('c'*64)/'consumer-config.json'
+    registration.write_bytes(b'conflicting configuration')
+    with pytest.raises(ValueError,match='Preserved preparation object differs'):
+        runner.prepare(**args)
+    with runner.writer_lock(cache/'local_input_import.lock'):
+        with pytest.raises(OSError):
+            runner.prepare(**args)
+    assert registration.read_bytes()==b'conflicting configuration'
+
+
+@pytest.mark.parametrize('fault',[None,'wrong-date','wrong-sha','producer-rejected','file-changed'])
+def test_register_existing_stage_without_a_rebalance_or_recollection(prepared,monkeypatch,fault):
+    import microcap_scoped_context
+    from types import SimpleNamespace
+    args,calls,_,_,manifest=prepared
+    runner.prepare(**args)
+    config=args['out']/'consumer-config.json'
+    stage=args['consumer']/'.microcap_index_cache/local_input_imports'/('c'*64)
+    registration=stage/'consumer-config.json'
+    registration.unlink()
+    calls.clear()
+    checked=[]
+    def verify(source,value,original):
+        assert source==args['producer'] and value==json.loads(config.read_bytes()) and original==manifest
+        checked.append('producer')
+        if fault=='producer-rejected':raise ValueError('original metadata receipt rejected')
+    native=SimpleNamespace(checked_producer=verify,sources=SimpleNamespace(
+        validate_source_contract=lambda receiver,m:checked.append('source-contract')))
+    monkeypatch.setattr(microcap_scoped_context,'load_reader',lambda r:native)
+    if fault=='file-changed':
+        (stage/'root').mkdir()
+        (stage/'root'/'input.csv').write_bytes(b'changed')
+        manifest['files']['input.csv']=sha(b'original')
+    argv=['scoped','register','--consumer',str(args['consumer']),'--date',
+          '2026-10-30' if fault=='wrong-date' else args['target'],'--config',str(config),
+          '--sha256',('f' if fault=='wrong-sha' else 'c')*64]
+    monkeypatch.setattr(sys,'argv',argv)
+    if fault:
+        with pytest.raises(ValueError):
+            runner.main()
+        assert not registration.exists()
+    else:
+        runner.main()
+        assert registration.read_bytes()==config.read_bytes() and checked==['source-contract','producer']
+    assert not calls
 
 
 def test_completed_preparation_restages_only_the_missing_receiver_without_collecting(prepared):

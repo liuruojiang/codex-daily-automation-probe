@@ -15,7 +15,7 @@ import sys
 import uuid
 
 from prepare_microcap_local import atomic, encode, fetch_snapshot, sha, writer_lock
-from maintain_microcap_local import load_pool, validate_runtime, hashes
+from maintain_microcap_local import bound, load_pool, validate_runtime, hashes
 from microcap_scoped_inputs import read_bundle
 from microcap_local_due import completed
 from microcap_handoff_witness import build as build_precision_witness
@@ -300,18 +300,61 @@ def ensure_resumed_receiver_stage(consumer,target,out,value,symbols,run):
     manifest,_,identity=read_bundle(bundle,target,value['files']['sources.zip'])
     if manifest['target']!=target or manifest['symbols']!=symbols:
         raise ValueError('Resumed source staging differs from the prepared date/roster')
-    directory=consumer/'.microcap_index_cache/local_input_imports'/identity
+    directory=bound(consumer,'.microcap_index_cache/local_input_imports/'+identity)
     receipt=directory/'receipt.json'
     if not receipt.exists():
         run('stage-resumed-sources',[sys.executable,'-B',SCRIPTS/'microcap_scoped_inputs.py','import',
             '--root',consumer,'--date',target,'--bundle',bundle,'--sha256',identity])
-    staged=json.loads(receipt.read_bytes())
-    if (staged.get('status')!='native_sources_staged' or staged.get('target')!=target
-            or staged.get('source_bundle_sha256')!=identity or staged.get('files')!=manifest['files']
-            or staged.get('production_pointers_changed') is not False
-            or staged.get('native_late_adoption_required') is not True
-            or hashes(directory/'root',manifest['files'])!=manifest['files']):
+    if hashes(directory/'root',manifest['files'])!=manifest['files']:
         raise ValueError('Resumed consumer has no unchanged native source staging closure')
+    return manifest, identity
+
+
+def register_consumer_config(consumer, target, manifest, bundle_sha, config_raw):
+    """Publish a routing hint only for this independently staged bundle."""
+    if (len(bundle_sha) != 64 or any(ch not in '0123456789abcdef' for ch in bundle_sha)
+            or json.loads(config_raw)['bundle_sha256'] != bundle_sha or manifest['target'] != target):
+        raise ValueError('Prepared consumer configuration does not identify the staged source bundle')
+    cache = bound(consumer, '.microcap_index_cache')
+    directory = cache / 'local_input_imports' / bundle_sha
+    destination = directory / 'consumer-config.json'
+    with writer_lock(cache / 'local_input_import.lock'):
+        for path in (destination, directory / 'receipt.json', directory / 'manifest.json'):
+            if path.resolve() != path:
+                raise ValueError('Linked scoped source staging path: ' + str(path))
+        staged = json.loads((directory / 'receipt.json').read_bytes())
+        if (json.loads((directory / 'manifest.json').read_bytes()) != manifest
+                or staged.get('status') != 'native_sources_staged' or staged.get('target') != target
+                or staged.get('source_bundle_sha256') != bundle_sha or staged.get('files') != manifest['files']
+                or staged.get('production_pointers_changed') is not False
+                or staged.get('native_late_adoption_required') is not True
+                or staged.get('final_strategy_delivery') is not False):
+            raise ValueError('Consumer has no unchanged native source staging closure for configuration')
+        save_once(destination, config_raw)
+
+
+def register_staged(consumer, target, config_path, expected_sha):
+    """Bind existing same-session native sources without running rebalance preparation."""
+    from microcap_scoped_context import load_reader
+    consumer = Path(consumer).resolve()
+    raw = Path(config_path).read_bytes()
+    config = json.loads(raw)
+    source = Path(config['source_root']).resolve()
+    if (source == consumer or config.get('schema') != 'microcap_native_scoped_consumer_v1'
+            or config.get('bundle_sha256') != expected_sha):
+        raise ValueError('Independent native source configuration and original bundle SHA are required')
+    manifest, _, identity = read_bundle(config['bundle'],target,expected_sha)
+    if manifest['target'] != target:
+        raise ValueError('Registration requires the exact requested source session')
+    native = load_reader(consumer)
+    native.sources.validate_source_contract(consumer, manifest)
+    native.checked_producer(source, config, manifest)
+    stage = bound(consumer, '.microcap_index_cache/local_input_imports/' + identity)
+    if hashes(stage / 'root',manifest['files']) != manifest['files']:
+        raise ValueError('Existing receiver source staging closure differs from the bundle')
+    register_consumer_config(consumer,target,manifest,identity,raw)
+    return dict(status='registered_staged_consumer_config',target=target,bundle_sha256=identity,
+                config_sha256=sha(raw),final_strategy_delivery=False)
 
 
 def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resume_notice_generation=None, warm_source_config=None, warm_notice_prefix_config=None, recovery_plan=None, resume_state=None, run=None):
@@ -378,12 +421,13 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
             return result
         saved = out/'prepared.json'
         if saved.exists():
-            value, _ = validate_prepared(saved,consumer,target,consumer_sha,admission)
+            value, config_path = validate_prepared(saved,consumer,target,consumer_sha,admission)
             if value['scope_sha256'] != scope_sha or mapped_path(value['producer_root'],admission) != producer:
                 raise ValueError('Preserved preparation has another roster/producer')
-            ensure_resumed_receiver_stage(consumer,target,out,value,symbols,run)
+            manifest, bundle_sha = ensure_resumed_receiver_stage(consumer,target,out,value,symbols,run)
             warm_notice_prefix()
             select_notice_forward_checkpoint()
+            register_consumer_config(consumer,target,manifest,bundle_sha,config_path.read_bytes())
             return value
         # Boundary pages are real dated historical queries. Preserve them before
         # any expensive stock request, retaining their original observation time.
@@ -439,11 +483,6 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
             raise ValueError('Source ZIP differs from current complete native source bytes')
         run('stage',[sys.executable,'-B',SCRIPTS/'microcap_scoped_inputs.py','import','--root',consumer,
                      '--date',target,'--bundle',bundle,'--sha256',bundle_sha])
-        staged=json.loads((consumer/'.microcap_index_cache/local_input_imports'/bundle_sha/'receipt.json').read_bytes())
-        if (staged.get('status')!='native_sources_staged' or staged.get('source_bundle_sha256')!=bundle_sha
-                or staged.get('files')!=manifest['files'] or staged.get('production_pointers_changed') is not False
-                or staged.get('native_late_adoption_required') is not True):
-            raise ValueError('Scoped source staging did not earn its independent native readback receipt')
         metadata_raw = (directory/'metadata.json').read_bytes()
         metadata = out/'receipts'/('metadata-'+sha(metadata_raw)+'.json')
         save_once(metadata,metadata_raw)
@@ -463,6 +502,7 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
                      original_preflight=native,formal_release_verified=False,email_sent=False,orders_placed=False)
         if recovery_plan is not None:
             value['recovery_plan_sha256']=sha(Path(recovery_plan).read_bytes())
+        register_consumer_config(consumer,target,manifest,bundle_sha,encode(config))
         save_once(saved,encode(value))
         return value
 
@@ -560,14 +600,21 @@ def deliver_recovery(*,consumer,target,consumer_sha,preparation,config,current_c
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=('boundary','prepare','deliver'))
-    for name in ('consumer','out'):
-        parser.add_argument('--'+name,type=Path,required=True)
-    for name in ('date','consumer-sha'):
-        parser.add_argument('--'+name,required=True)
+    parser.add_argument('action',choices=('boundary','prepare','deliver','register'))
+    parser.add_argument('--consumer',type=Path,required=True)
+    parser.add_argument('--date',required=True)
+    parser.add_argument('--out',type=Path)
+    parser.add_argument('--consumer-sha')
+    parser.add_argument('--config',type=Path)
+    parser.add_argument('--sha256')
     for name in ('producer','state','pool','prepared','current-checkpoint','resume-notice-generation','warm-source-config','warm-notice-prefix-config','recovery-plan','resume-state','delivery-out'):
         parser.add_argument('--'+name,type=Path)
     args=parser.parse_args()
+    if args.action=='register':
+        if args.config is None or not args.sha256:parser.error('register requires --config --sha256')
+        print(json.dumps(register_staged(args.consumer,args.date,args.config,args.sha256)))
+        return
+    if args.out is None or not args.consumer_sha:parser.error(args.action+' requires --out --consumer-sha')
     common=dict(consumer=args.consumer,target=args.date,consumer_sha=args.consumer_sha,out=args.out,recovery_plan=args.recovery_plan)
     if args.action=='boundary':
         result=boundary(**common,resume_state=args.resume_state,producer=args.producer,state=args.state,delivery_out=args.delivery_out)
