@@ -1,20 +1,21 @@
-name: One-off exact Microcap archive byte relay
+name: Exact December 1 Microcap archive byte relay
 on:
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
-  group: microcap-archive-byte-relay-20261112
+  group: microcap-archive-byte-relay-20261201
   cancel-in-progress: false
 jobs:
   transfer:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.ref == 'refs/heads/main'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.ref == 'refs/heads/codex/microcap-dec01-archive-byte-relay'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
       REPOSITORY: liuruojiang/codex-daily-automation-probe
-      TAG: microcap-scoped-whole-20261110-1634a27c
+      RELEASE_ID: '466017730'
+      RELEASE_TAG: microcap-scoped-whole-20261201-1af499bb
     steps:
       - uses: actions/checkout@v6
         with:
@@ -22,83 +23,90 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - name: Reconcile exact existing release before any write
+      - name: Identify only the original exact release and relay asset
         run: |
-          gh api "repos/$REPOSITORY/releases/441957202" > release-before.json
-          python - <<'PY'
-          import json
-          v=json.load(open('release-before.json'))
-          assert v['id']==441957202 and v['tag_name']=='microcap-scoped-whole-20261110-1634a27c'
-          name='microcap-whole-delivery-state-archive-20261110-1634a27c.zip'
-          items=[x for x in v['assets'] if x['name']==name]
-          if items:
-              assert len(items)==1 and items[0]['state']=='uploaded'
-              assert items[0]['size']==673248922
-              assert items[0]['digest']=='sha256:3326bf3adec1cb073d72318991a49e94d2e4599426ef0adcf5025baf2e6aa5d1'
+          gh api "repos/$REPOSITORY/releases/$RELEASE_ID" > release-before.json
+          python -B - <<'PY' >> "$GITHUB_ENV"
+          import json, os
+          from scripts.microcap_archive_byte_relay_20261201 import IDENTITY
+          v=json.load(open("release-before.json"))
+          assert v["id"]==int(os.environ["RELEASE_ID"]) and v["tag_name"]==os.environ["RELEASE_TAG"]
+          assert v["target_commitish"]=="8f42cf508b4f92d60edaaaa5ed5711ef826d8de5"
+          assert v["upload_url"].split("{", 1)[0]=="https://uploads.github.com/repos/liuruojiang/codex-daily-automation-probe/releases/466017730/assets"
+          delta=[a for a in v["assets"] if a["name"]=="dec01-archive-byte-relay-v1.delta.gz"]
+          current=[a for a in v["assets"] if a["name"]=="microcap-whole-delivery-state-20261201-1af499bb.zip"]
+          assert len(delta)==1 and delta[0]["state"]=="uploaded" and delta[0]["size"]==IDENTITY["delta_bytes"]
+          assert delta[0]["digest"]=="sha256:"+IDENTITY["delta_sha256"]
+          if current:
+              assert len(current)==1 and current[0]["state"]=="uploaded" and current[0]["size"]==IDENTITY["target_bytes"]
+              assert current[0]["digest"]=="sha256:"+IDENTITY["target_sha256"]
           else:
-              assert v['draft'] is True
-          with open('asset-present.txt','w') as f:f.write(str(bool(items)).lower())
+              assert v["draft"] is True
+          print("DELTA_ASSET_ID="+str(delta[0]["id"]))
           PY
-      - name: Download fixed original archive and exact literal transport
+      - name: Download the verified baseline and exact delta
         run: |
-          gh release download microcap-scoped-whole-20261110-872abe41 --repo "$REPOSITORY" --pattern microcap-whole-delivery-state-close-20261110.zip
-          gh release download "$TAG" --repo "$REPOSITORY" --pattern m5-archive-byte-relay-20261112.delta.gz
-      - name: Reconstruct and verify exact native-validated ZIP bytes
+          gh release download microcap-scoped-whole-20261126-c169efff --repo "$REPOSITORY" --pattern microcap-whole-delivery-state-20261126-c169efff.zip
+          gh api -H 'Accept: application/octet-stream' "repos/$REPOSITORY/releases/assets/$DELTA_ASSET_ID" > dec01-archive-byte-relay-v1.delta.gz
+      - name: Reconstruct the exact previously accepted ZIP
         run: |
-          python -B scripts/microcap_archive_byte_relay_20261112.py \
-            --base microcap-whole-delivery-state-close-20261110.zip \
-            --delta m5-archive-byte-relay-20261112.delta.gz \
-            --output microcap-whole-delivery-state-archive-20261110-1634a27c.zip \
-            --receipt byte-relay.json
-      - name: Publish verified original bytes without replacing an asset
+          python -B scripts/microcap_archive_byte_relay_20261201.py             --base microcap-whole-delivery-state-20261126-c169efff.zip --delta dec01-archive-byte-relay-v1.delta.gz             --output microcap-whole-delivery-state-20261201-1af499bb.zip --receipt byte-relay.json
+      - name: Publish only the verified archive in the original release
         run: |
-          gh api "repos/$REPOSITORY/releases/441957202" > release-preupload.json
-          python - <<'PY'
-          import json,os,urllib.request
+          gh api "repos/$REPOSITORY/releases/$RELEASE_ID" > release-preupload.json
+          python -B - <<'PY'
+          import json
+          import os
           from pathlib import Path
-          v=json.load(open('release-preupload.json'))
-          assert v['id']==441957202 and v['tag_name']=='microcap-scoped-whole-20261110-1634a27c'
-          endpoint='https://uploads.github.com/repos/liuruojiang/codex-daily-automation-probe/releases/441957202/assets'
-          assert v['upload_url'].split('{',1)[0]==endpoint
-          name='microcap-whole-delivery-state-archive-20261110-1634a27c.zip'
-          items=[x for x in v['assets'] if x['name']==name]
-          if items:
-              assert len(items)==1 and items[0]['state']=='uploaded' and items[0]['size']==673248922
-              assert items[0]['digest']=='sha256:3326bf3adec1cb073d72318991a49e94d2e4599426ef0adcf5025baf2e6aa5d1'
+          import urllib.request
+          from scripts.microcap_archive_byte_relay_20261201 import IDENTITY
+
+          before=json.loads(Path("release-before.json").read_bytes())
+          actual=json.loads(Path("release-preupload.json").read_bytes())
+          for key in ("id","tag_name","target_commitish","upload_url"):
+              assert before[key]==actual[key]
+          endpoint="https://uploads.github.com/repos/liuruojiang/codex-daily-automation-probe/releases/466017730/assets"
+          name="microcap-whole-delivery-state-20261201-1af499bb.zip"
+          current=[a for a in actual["assets"] if a["name"]==name]
+          if current:
+              assert len(current)==1 and current[0]["state"]=="uploaded" and current[0]["size"]==IDENTITY["target_bytes"]
+              assert current[0]["digest"]=="sha256:"+IDENTITY["target_sha256"]
           else:
-              assert v['draft'] is True
+              assert actual["draft"] is True and actual["upload_url"].split("{",1)[0]==endpoint
               class NoRedirect(urllib.request.HTTPRedirectHandler):
-                  def redirect_request(self,*args,**kwargs):raise ValueError('Refuse upload redirect')
-              opener=urllib.request.build_opener(NoRedirect())
-              with Path(name).open('rb') as stream:
-                  request=urllib.request.Request(endpoint+'?name='+name,data=stream,method='POST',headers={
-                      'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Content-Type':'application/zip',
-                      'Content-Length':'673248922','Accept':'application/vnd.github+json'})
-                  with opener.open(request,timeout=180) as response:
-                      result=json.load(response)
-              Path('upload-response.json').write_text(json.dumps(result,indent=2)+'\n')
+                  def redirect_request(self,*args,**kwargs):
+                      raise ValueError("The archive upload endpoint redirected")
+              with Path(name).open("rb") as data:
+                  request=urllib.request.Request(endpoint+"?name="+name,data=data,method="POST",headers={
+                      "Authorization":"Bearer "+os.environ["GH_TOKEN"],"Content-Type":"application/zip",
+                      "Content-Length":str(IDENTITY["target_bytes"]),"Accept":"application/vnd.github+json"})
+                  with urllib.request.build_opener(NoRedirect()).open(request,timeout=180) as reply:
+                      result=json.load(reply)
+              Path("upload-response.json").write_text(json.dumps(result,indent=2)+"\n")
           PY
-          gh api "repos/$REPOSITORY/releases/441957202" > release-uploaded.json
-          python - <<'PY'
+          gh api "repos/$REPOSITORY/releases/$RELEASE_ID" > release-uploaded.json
+          python -B - <<'PY'
           import json
-          v=json.load(open('release-uploaded.json'))
-          a=[x for x in v['assets'] if x['name']=='microcap-whole-delivery-state-archive-20261110-1634a27c.zip']
-          assert len(a)==1 and a[0]['state']=='uploaded' and a[0]['size']==673248922
-          assert a[0]['digest']=='sha256:3326bf3adec1cb073d72318991a49e94d2e4599426ef0adcf5025baf2e6aa5d1'
+          from scripts.microcap_archive_byte_relay_20261201 import IDENTITY
+          v=json.load(open("release-uploaded.json"))
+          assert v["id"]==466017730 and v["tag_name"]=="microcap-scoped-whole-20261201-1af499bb"
+          name="microcap-whole-delivery-state-20261201-1af499bb.zip"
+          a=[item for item in v["assets"] if item["name"]==name]
+          assert len(a)==1 and a[0]["state"]=="uploaded" and a[0]["size"]==IDENTITY["target_bytes"]
+          assert a[0]["digest"]=="sha256:"+IDENTITY["target_sha256"]
           PY
-          gh api --method PATCH "repos/$REPOSITORY/releases/441957202" -F draft=false > release-publication-response.json
-          gh api "repos/$REPOSITORY/releases/441957202" > release-published.json
-          python -c "import json;v=json.load(open('release-published.json'));assert v['draft'] is False"
+          gh api --method PATCH "repos/$REPOSITORY/releases/$RELEASE_ID" -F draft=false -F make_latest=false > release-publication-response.json
+          gh api "repos/$REPOSITORY/releases/$RELEASE_ID" > release-published.json
+          python -B -c 'import json; assert json.load(open("release-published.json"))["draft"] is False'
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: microcap-exact-archive-byte-relay-20261112
+          name: microcap-exact-archive-byte-relay-20261201
           path: |
             byte-relay.json
             release-before.json
-            release-uploaded.json
             release-preupload.json
-            upload-response.json
+            release-uploaded.json
             release-publication-response.json
             release-published.json
           if-no-files-found: error
