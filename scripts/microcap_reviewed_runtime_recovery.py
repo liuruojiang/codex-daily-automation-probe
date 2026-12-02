@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from datetime import date, datetime, timezone
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,37 @@ from prepare_microcap_local import writer_lock, atomic, encode
 
 def git(root, *args, input=None):
     return subprocess.check_output(['git', '-C', str(root), *args], input=input)
+
+
+def read_archive_acceptance(path, expected_sha256):
+    """Read the two original witnesses from a pinned cloud diagnostic artifact."""
+    limit = 32 * 1024 * 1024
+    if not re.fullmatch('[0-9a-f]{64}', expected_sha256):
+        raise RecoveryError('invalid_archive_acceptance_artifact_digest')
+    with Path(path).open('rb') as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit or hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise RecoveryError('archive_acceptance_artifact_differs')
+    with ZipFile(BytesIO(raw)) as archive:
+        def read_witness(name):
+            matches = [item for item in archive.infolist() if item.filename.rsplit('/', 1)[-1] == name]
+            if len(matches) != 1 or matches[0].file_size > 1024 * 1024:
+                raise RecoveryError('archive_acceptance_witness_missing_or_ambiguous')
+            return json.loads(archive.read(matches[0]))
+        restored = read_witness('scoped-restore.json')
+        accepted = read_witness('scoped-archive-acceptance.json')
+    if (restored.get('repository') != REPOSITORY or restored.get('status') != 'scoped_whole_restore_verified'
+            or restored.get('restored') is not True or restored.get('native_restore', {}).get('ok') is not True
+            or accepted.get('ok') is not True or accepted.get('scope') != 'whole_workspace_archive_recovery_acceptance'
+            or accepted.get('reader_runtime') != restored['runtime_sha'] or accepted.get('archive_date') != restored['seed_date']
+            or accepted.get('source_manifest_release_sha') != restored['source_manifest_release_sha']
+            or accepted.get('restored_manifest_release_sha') != restored['restored_manifest_release_sha']
+            or accepted.get('current_signal_ready') is not False or accepted.get('sending') != 'skipped'
+            or accepted.get('orders_placed') is not False or not isinstance(accepted.get('streams'), dict)
+            or len(accepted['streams']) != 16):
+        raise RecoveryError('archive_acceptance_witnesses_differ')
+    return dict(proof_sha256=expected_sha256, streams=accepted['streams'], **{key: restored[key] for key in
+                ('runtime_sha', 'seed_date', 'source_manifest_release_sha', 'source_manifest_sha256', 'bundle_sha256')})
 
 
 def source_review(root, config, runtime_sha, *, baseline=False, fetch=True):
@@ -184,16 +216,19 @@ def expected_activation(value, review_raw, receipt_raw, restored, root, bundle):
 
 def recover_reviewed(*, root, runtime_sha, not_after, bundle, receipt, token,
                      review, activation_receipt, fallback_url=None, fallback_sha256=None,
-                     require_artifact=False, allow_activation=False):
+                     require_artifact=False, allow_activation=False, accepted_archive_proof=None):
     root, bundle, receipt, review, activation_receipt = map(lambda p: Path(p).resolve(),
         (root, bundle, receipt, review, activation_receipt))
     intent = activation_receipt.with_name(activation_receipt.name + '.intent.json')
+    options = {}
+    if accepted_archive_proof:
+        options['prior_acceptance'] = read_archive_acceptance(*accepted_archive_proof)
     # A new runtime's real published archive always wins.  The old reader is
     # used only after a complete artifact miss, before a new formal refresh.
     current = None if intent.exists() and allow_activation and not require_artifact else fetch_latest(token, runtime_sha)
     if current is not None or require_artifact or not allow_activation:
         return recover(root=root, runtime_sha=runtime_sha, not_after=not_after,
-                       bundle=bundle, receipt=receipt, token=token, require_artifact=True)
+                       bundle=bundle, receipt=receipt, token=token, require_artifact=True, **options)
     if not fallback_url or not fallback_sha256:
         raise RecoveryError('reviewed_restore_original_seed_required')
     if date.fromisoformat(not_after).isoformat() != not_after:
@@ -221,6 +256,8 @@ def recover_reviewed(*, root, runtime_sha, not_after, bundle, receipt, token,
             review_sha256=hashlib.sha256(original_review).hexdigest(),
             activation_receipt=str(activation_receipt), seed_url=fallback_url, seed_sha256=fallback_sha256,
             checkout_owner=owner_raw.decode())
+        if options:
+            binding['prior_archive_acceptance_sha256'] = options['prior_acceptance']['proof_sha256']
         resumed = intent.exists()
         if resumed:
             journal_raw = intent.read_bytes(); journal = json.loads(journal_raw)
@@ -278,7 +315,7 @@ def recover_reviewed(*, root, runtime_sha, not_after, bundle, receipt, token,
                             raise RecoveryError('reviewed_restore_unclosed_bundle_is_not_pinned_seed')
                         work = activation_receipt.parent / (activation_receipt.name + f'.native-recheck-{number}')
                         work.mkdir()
-                        restored = dict(restore_bundle(root,bundle,old,not_after,work), repository=REPOSITORY,
+                        restored = dict(restore_bundle(root,bundle,old,not_after,work,**options), repository=REPOSITORY,
                             status='scoped_whole_restore_verified', source='reused_exact_original_seed',
                             seed_url=fallback_url, seed_sha256=fallback_sha256,
                             recovery_reason='original_attempt_preserved_native_restore_rechecked')
@@ -286,7 +323,7 @@ def recover_reviewed(*, root, runtime_sha, not_after, bundle, receipt, token,
                     else:
                         restored = recover(root=root,runtime_sha=old,not_after=not_after,
                             bundle=bundle,receipt=attempt_receipt,token=token,
-                            fallback_url=fallback_url,fallback_sha256=fallback_sha256)
+                            fallback_url=fallback_url,fallback_sha256=fallback_sha256,**options)
                     raw = attempt_receipt.read_bytes()
                     if (json.loads(raw) != restored or restored.get('restored') is not True
                             or restored.get('runtime_sha') != old):
@@ -366,13 +403,15 @@ def main():
     parser.add_argument('--fallback-sha256')
     parser.add_argument('--require-artifact', action='store_true')
     parser.add_argument('--allow-activation', action='store_true')
+    parser.add_argument('--accepted-archive-proof', nargs=2, metavar=('ARTIFACT_ZIP', 'GITHUB_SHA256'),
+                        help='Reuse an independent archive check only for its exact receiver and original archive bytes')
     args = parser.parse_args()
     report = recover_reviewed(root=args.root, runtime_sha=args.runtime_sha,
         not_after=args.not_after_date, bundle=args.bundle, receipt=args.receipt,
         token=os.environ.get('GITHUB_TOKEN', ''), review=args.review,
         activation_receipt=args.activation_receipt, fallback_url=args.fallback_url,
         fallback_sha256=args.fallback_sha256, require_artifact=args.require_artifact,
-        allow_activation=args.allow_activation)
+        allow_activation=args.allow_activation, accepted_archive_proof=args.accepted_archive_proof)
     print(json.dumps(report))
 
 
