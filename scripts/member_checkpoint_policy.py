@@ -53,10 +53,18 @@ DEC01_RECEIVER_READ_POLICY = {
                                'f0debc2fd3c9d36cdd25a0677b6b753bba6fae6c'],
 }
 
+DEC01_ARCHIVE_READ_POLICY = {
+    **DEC01_RECEIVER_READ_POLICY,
+    'policy': 'published_return_guard_reads_dec01_archive_receiver_v1',
+    'rebalance_producer_shas': [*DEC01_RECEIVER_READ_POLICY['rebalance_producer_shas'],
+                               '1af499bbcce60eba035a4b932f74cd7c501d350a'],
+}
+
 
 def validate_read_policy(value, execution_sha=None):
     # Only an exact reviewed reader contract may resolve a namespace.
-    if value not in (LOCAL_READ_POLICY, MIGRATION_READ_POLICY, RETURN_GUARD_READ_POLICY, NOTICE_RECEIVER_READ_POLICY, DEC01_RECEIVER_READ_POLICY) or (execution_sha is not None
+    if value not in (LOCAL_READ_POLICY, MIGRATION_READ_POLICY, RETURN_GUARD_READ_POLICY, NOTICE_RECEIVER_READ_POLICY,
+                     DEC01_RECEIVER_READ_POLICY, DEC01_ARCHIVE_READ_POLICY) or (execution_sha is not None
             and execution_sha != value['execution_strategy_sha']):
         raise ValueError('Unreviewed member checkpoint reader relationship')
     return dict(value)
