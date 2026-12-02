@@ -178,6 +178,49 @@ def test_full_pinned_seed_after_failed_restore_uses_native_recheck_without_secon
     assert failed[0][0].read_bytes()==failed[0][1] and b.history.read_bytes()==b.original
 
 
+@pytest.mark.parametrize('installed_changed', [False, True])
+def test_completed_original_restore_can_close_after_missing_inventory_journal(boundary, monkeypatch, installed_changed):
+    b = boundary
+    history = 'outputs/history.csv'
+    digest = hashlib.sha256(b.original).hexdigest()
+    with zipfile.ZipFile(b.seed, 'a') as archive:
+        archive.writestr('top100_realtime_state_manifest.json', json.dumps({'files': [{'path': history, 'sha256': digest}]}))
+    b.args['fallback_sha256'] = hashlib.sha256(b.seed.read_bytes()).hexdigest()
+
+    def fail_after_download(**kw):
+        b.complete(kw)
+        raise m.RecoveryError('software_original_restore_failed')
+
+    monkeypatch.setattr(m, 'recover', fail_after_download)
+    with pytest.raises(m.RecoveryError, match='software_original_restore_failed'):
+        m.recover_reviewed(**b.args)
+
+    def software_native(root, bundle, runtime, target, work):
+        return b.complete(dict(bundle=bundle, receipt=work/'software-proof.json', runtime_sha=runtime))
+
+    inventory = m.data_identity
+    monkeypatch.setattr(m, 'restore_bundle', software_native)
+    def interrupted_inventory(root):
+        raise Interrupted()
+    monkeypatch.setattr(m, 'data_identity', interrupted_inventory)
+    with pytest.raises(Interrupted):
+        m.recover_reviewed(**b.args)
+    attempt = b.args['activation_receipt'].with_name(b.args['activation_receipt'].name + '.restore-2.json')
+    raw = attempt.read_bytes()
+    monkeypatch.setattr(m, 'data_identity', inventory)
+    monkeypatch.setattr(m, 'restore_bundle', lambda *args: pytest.fail('The recorded restore must not run again'))
+    if installed_changed:
+        b.history.write_bytes(b.original + b'late change')
+        with pytest.raises(m.RecoveryError, match='reviewed_completed_seed_attempt_installed_file_differs'):
+            m.recover_reviewed(**b.args)
+        assert b.git('rev-parse', 'HEAD') == b.old
+    else:
+        result = m.recover_reviewed(**b.args)
+        assert result['source_activation']['activated'] is True
+        assert b.git('rev-parse', 'HEAD') == b.new
+    assert attempt.read_bytes() == raw
+
+
 @pytest.mark.parametrize('fault',['old_head_without_intent','unowned_bundle','unowned_receipt','api_unknown'])
 def test_unowned_state_or_unknown_artifact_discovery_never_enters_fallback(boundary,monkeypatch,fault):
     b=boundary

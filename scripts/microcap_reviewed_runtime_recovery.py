@@ -15,10 +15,11 @@ from pathlib import Path
 import re
 import subprocess
 import uuid
+from zipfile import ZipFile
 
 from activate_microcap_scoped_runtime import activate, checked_path, DATA_PREFIXES
 from microcap_scoped_whole_recovery import (recover, fetch_latest, RecoveryError,
-    restore_bundle, file_sha, validate_seed, REPOSITORY, MANIFEST)
+    restore_bundle, bundle_identity, file_sha, validate_seed, REPOSITORY, MANIFEST)
 from prepare_microcap_local import writer_lock, atomic, encode
 
 
@@ -100,12 +101,14 @@ def data_identity(root):
         checked_path(root, prefix.rstrip('/'))
         if not directory.is_dir():
             raise RecoveryError('reviewed_restore_data_is_not_directory')
-        for parent, dirs, files in os.walk(directory, followlinks=False, onerror=unreadable):
+        walk_root = Path('\\\\?\\' + str(directory)) if os.name == 'nt' else directory
+        for parent, dirs, files in os.walk(walk_root, followlinks=False, onerror=unreadable):
             dirs.sort()
+            relative_parent = Path(prefix.rstrip('/')) / Path(parent).relative_to(walk_root)
             for name in dirs:
-                checked_path(root, (Path(parent) / name).relative_to(root).as_posix())
+                checked_path(root, (relative_parent / name).as_posix())
             for name in sorted(files):
-                relative = (Path(parent) / name).relative_to(root).as_posix()
+                relative = (relative_parent / name).as_posix()
                 path = checked_path(root, relative)
                 if not path.is_file():
                     raise RecoveryError('reviewed_restore_data_is_not_regular')
@@ -115,6 +118,31 @@ def data_identity(root):
                 if count > 1000000:
                     raise RecoveryError('reviewed_restore_data_inventory_exceeds_limit')
     return dict(files=count, bytes=size, sha256=digest.hexdigest())
+
+
+def readback_completed_seed_attempt(root, bundle, raw, baseline, target, seed_url, seed_sha256):
+    """Finish a journal write only after the original native restore is verified."""
+    restored = json.loads(raw)
+    identity = bundle_identity(bundle, baseline, target)
+    if (restored.get('status') != 'scoped_whole_restore_verified'
+            or restored.get('source') != 'reused_exact_original_seed'
+            or restored.get('repository') != REPOSITORY
+            or restored.get('seed_url') != seed_url
+            or restored.get('seed_sha256') != seed_sha256
+            or identity['bundle_sha256'] != seed_sha256
+            or any(restored.get(key) != value for key, value in identity.items())
+            or restored.get('restored') is not True
+            or restored.get('historical_release_files_equivalent') is not True
+            or restored.get('native_restore', {}).get('ok') is not True
+            or restored.get('restored_manifest_release_sha') != identity['source_manifest_release_sha']):
+        raise RecoveryError('reviewed_completed_seed_attempt_identity_differs')
+    with ZipFile(bundle) as archive:
+        manifest = json.loads(archive.read('top100_realtime_state_manifest.json'))
+    for entry in manifest['files']:
+        path = checked_path(root, entry['path'])
+        if not path.is_file() or file_sha(path) != entry['sha256']:
+            raise RecoveryError('reviewed_completed_seed_attempt_installed_file_differs')
+    return restored
 
 
 def changed_data(root):
@@ -230,41 +258,44 @@ def recover_reviewed(*, root, runtime_sha, not_after, bundle, receipt, token,
                 raise RecoveryError('reviewed_restore_unknown_partial_state')
             if head == runtime_sha:
                 subprocess.run(['git','-C',str(root),'checkout','--detach',old],check=True)
-            if len(journal['attempts']) >= 2:
-                raise RecoveryError('reviewed_restore_attempt_budget_exhausted')
-            number = len(journal['attempts']) + 1
-            attempt_receipt = activation_receipt.with_name(activation_receipt.name + f'.restore-{number}.json')
-            if attempt_receipt.exists():
-                raise RecoveryError('reviewed_restore_unknown_attempt_evidence')
-            attempt = dict(receipt=str(attempt_receipt), started_at=datetime.now(timezone.utc).isoformat())
-            journal['attempts'].append(attempt); save()
-            try:
-                if bundle.exists():
-                    # Only the explicitly pinned original seed can be adopted
-                    # after an unclosed download/restore. Never guess an
-                    # unjournaled artifact identity or replace unknown bytes.
-                    if file_sha(bundle) != fallback_sha256:
-                        raise RecoveryError('reviewed_restore_unclosed_bundle_is_not_pinned_seed')
-                    work = activation_receipt.parent / (activation_receipt.name + f'.native-recheck-{number}')
-                    work.mkdir()
-                    restored = dict(restore_bundle(root,bundle,old,not_after,work), repository=REPOSITORY,
-                        status='scoped_whole_restore_verified', source='reused_exact_original_seed',
-                        seed_url=fallback_url, seed_sha256=fallback_sha256,
-                        recovery_reason='original_attempt_preserved_native_restore_rechecked')
-                    immutable(attempt_receipt, encode(restored))
-                else:
-                    restored = recover(root=root,runtime_sha=old,not_after=not_after,
-                        bundle=bundle,receipt=attempt_receipt,token=token,
-                        fallback_url=fallback_url,fallback_sha256=fallback_sha256)
+            attempt = journal['attempts'][-1] if journal['attempts'] else None
+            if attempt and 'state' not in attempt and Path(attempt['receipt']).is_file():
+                attempt_receipt = Path(attempt['receipt'])
                 raw = attempt_receipt.read_bytes()
-                if (json.loads(raw) != restored or restored.get('restored') is not True
-                        or restored.get('runtime_sha') != old):
-                    raise RecoveryError('reviewed_restore_baseline_delegate_identity_differs')
-            except Exception:
+                restored = readback_completed_seed_attempt(root,bundle,raw,old,not_after,fallback_url,fallback_sha256)
+            else:
+                if len(journal['attempts']) >= 2:
+                    raise RecoveryError('reviewed_restore_attempt_budget_exhausted')
+                number = len(journal['attempts']) + 1
+                attempt_receipt = activation_receipt.with_name(activation_receipt.name + f'.restore-{number}.json')
                 if attempt_receipt.exists():
-                    attempt['receipt_sha256'] = file_sha(attempt_receipt)
-                attempt['state'] = 'failed'; save()
-                raise
+                    raise RecoveryError('reviewed_restore_unknown_attempt_evidence')
+                attempt = dict(receipt=str(attempt_receipt), started_at=datetime.now(timezone.utc).isoformat())
+                journal['attempts'].append(attempt); save()
+                try:
+                    if bundle.exists():
+                        if file_sha(bundle) != fallback_sha256:
+                            raise RecoveryError('reviewed_restore_unclosed_bundle_is_not_pinned_seed')
+                        work = activation_receipt.parent / (activation_receipt.name + f'.native-recheck-{number}')
+                        work.mkdir()
+                        restored = dict(restore_bundle(root,bundle,old,not_after,work), repository=REPOSITORY,
+                            status='scoped_whole_restore_verified', source='reused_exact_original_seed',
+                            seed_url=fallback_url, seed_sha256=fallback_sha256,
+                            recovery_reason='original_attempt_preserved_native_restore_rechecked')
+                        immutable(attempt_receipt, encode(restored))
+                    else:
+                        restored = recover(root=root,runtime_sha=old,not_after=not_after,
+                            bundle=bundle,receipt=attempt_receipt,token=token,
+                            fallback_url=fallback_url,fallback_sha256=fallback_sha256)
+                    raw = attempt_receipt.read_bytes()
+                    if (json.loads(raw) != restored or restored.get('restored') is not True
+                            or restored.get('runtime_sha') != old):
+                        raise RecoveryError('reviewed_restore_baseline_delegate_identity_differs')
+                except Exception:
+                    if attempt_receipt.exists():
+                        attempt['receipt_sha256'] = file_sha(attempt_receipt)
+                    attempt['state'] = 'failed'; save()
+                    raise
             attempt.update(state='verified', receipt_sha256=hashlib.sha256(raw).hexdigest())
             journal['baseline'] = dict(source_receipt=str(attempt_receipt), receipt_sha256=attempt['receipt_sha256'],
                 bundle_sha256=file_sha(bundle), data=data_identity(root))

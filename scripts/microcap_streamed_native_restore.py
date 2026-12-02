@@ -4,7 +4,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from shutil import rmtree
+from tempfile import mkdtemp
 from datetime import datetime, timezone
 from time import perf_counter
 from zipfile import ZipFile
@@ -15,6 +16,16 @@ def file_path(path):
     if os.name != 'nt' or str(path).startswith('\\\\?\\') or len(str(path)) < 248:
         return path
     return Path('\\\\?\\' + str(path.absolute()))
+
+
+@contextmanager
+def staging_directory(parent):
+    directory = Path(mkdtemp(prefix='top100-streamed-', dir=parent))
+    try:
+        yield directory
+    finally:
+        walk_root = Path('\\\\?\\' + str(directory)) if os.name == 'nt' else directory
+        rmtree(walk_root)
 
 
 class StagingArchive:
@@ -122,7 +133,7 @@ def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, rec
     backed_up = False
     try:
         native._validate_no_date_rollback(receiver, expected)
-        with TemporaryDirectory(prefix='top100-streamed-', dir=receiver.parent) as scratch:
+        with staging_directory(receiver.parent) as scratch:
             # The native strategy discovers caches in siblings. Give the
             # staged checkout its own parent while keeping it on this volume.
             stage = Path(scratch) / 'workspace'
