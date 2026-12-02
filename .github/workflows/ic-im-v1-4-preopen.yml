@@ -1,0 +1,132 @@
+name: IC IM pre-open pending-close confirmation
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  slot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      eligible: ${{ steps.plan.outputs.eligible }}
+      execution_day: ${{ steps.plan.outputs.execution_day }}
+      target_day: ${{ steps.plan.outputs.target_day }}
+      strategy_sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DISPATCH_KEY: ${{ github.event.inputs.dispatch_key }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
+        run: python scripts/plan_icim_preopen.py
+      - id: pin
+        if: steps.plan.outputs.eligible == 'true'
+        run: |
+          python - <<'PY'
+          import os, pathlib, re
+          text = pathlib.Path(".github/workflows/ic-im-v1-4-daily-digest.yml").read_text()
+          pins = set(re.findall(r'repository: liuruojiang/ic-im-rolling-arbitrage\s+ref: ([0-9a-f]{40})\b', text))
+          if len(pins) != 1: raise RuntimeError("expected one immutable production strategy pin")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as stream: print("sha=" + pins.pop(), file=stream)
+          PY
+  regression:
+    needs: slot
+    if: needs.slot.outputs.eligible == 'true'
+    uses: ./.github/workflows/delivery-regression.yml
+    with:
+      family: icim
+  confirm:
+    needs: [slot, regression]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TZ: Asia/Shanghai
+      TARGET_DAY: ${{ needs.slot.outputs.target_day }}
+      EXECUTION_DAY: ${{ needs.slot.outputs.execution_day }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: automation
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/ic-im-rolling-arbitrage
+          ref: ${{ needs.slot.outputs.strategy_sha }}
+          path: strategy
+      - name: Verify the same immutable execution source as the close
+        env:
+          PIN: ${{ needs.slot.outputs.strategy_sha }}
+        run: python automation/scripts/verify_icim_source_release.py --strategy-root strategy --expected-strategy-sha "$PIN" --output program-source.json
+      - name: Install strategy dependencies
+        run: python -m pip install -r strategy/requirements-poe-v1.4-server.txt
+      - name: Restore the official chain and original pending input
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python automation/scripts/restore_ic_im_v1_4_ledger.py --state-dir state --artifact-name ic-im-v1-4-r1-ledger --required
+          python automation/scripts/icim_pending_fear_artifact.py --state-dir state --target-day "$TARGET_DAY"
+      - name: Confirm only the pending session before its next opening
+        id: resume
+        env:
+          ICIM_REQUIRE_MIGRATION: "1"
+          ICIM_STATE_DIR: state
+          PYTHONPATH: ${{ github.workspace }}/strategy
+        run: python -B automation/scripts/verify_icim_preopen_recovery.py
+      - name: Preserve recovery receipt and source identity
+        uses: actions/upload-artifact@v7
+        with:
+          name: ic-im-v1-4-r1-preopen-${{ needs.slot.outputs.execution_day }}
+          path: |
+            preopen-receipt.json
+            program-source.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Verify that the confirmation receipt was published before the open
+        if: steps.resume.outputs.promote == 'true'
+        run: |
+          python - <<'PY'
+          import os
+          from datetime import datetime,time,date
+          from zoneinfo import ZoneInfo
+          now = datetime.now(ZoneInfo("Asia/Shanghai"))
+          if now.date() != date.fromisoformat(os.environ["EXECUTION_DAY"]) or now.time() >= time(9,30):
+              raise RuntimeError("local confirmation did not reach cloud receipt publication before the opening")
+          PY
+      - name: Upload verified pre-open ledger
+        id: official_ledger
+        if: steps.resume.outputs.promote == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ic-im-v1-4-r1-ledger
+          path: |
+            state/latest.json
+            state/journal/
+            state/migration_record.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Check GitHub recorded the official ledger before the opening
+        if: steps.resume.outputs.promote == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LEDGER_ID: ${{ steps.official_ledger.outputs.artifact-id }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          from datetime import date
+          sys.path.insert(0, "automation/scripts")
+          from plan_icim_preopen import verify_uploaded_ledger
+          from resolve_ic_im_v1_4_scheduled_slot import read_actions_json
+          a = os.environ
+          url = f"{a['GITHUB_API_URL']}/repos/{a['GITHUB_REPOSITORY']}/actions/artifacts/{int(a['LEDGER_ID'])}"
+          verify_uploaded_ledger(read_actions_json(url, a["GITHUB_TOKEN"]), int(a["LEDGER_ID"]),
+                                 int(a["GITHUB_RUN_ID"]), date.fromisoformat(a["EXECUTION_DAY"]))
+          PY

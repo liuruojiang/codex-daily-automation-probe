@@ -73,10 +73,10 @@ def read_run_created_at(*, repository, token, api_url, run_id, event, head_sha):
     return created
 
 
-def read_actions_json(url, token):
+def read_actions_json(url, token, *, max_bytes=128_000):
     with urllib.request.urlopen(api_request(url, token), timeout=20) as response:
-        raw = response.read(128_001)
-    if len(raw) > 128_000:
+        raw = response.read(max_bytes + 1)
+    if len(raw) > max_bytes:
         raise ValueError("ICIM workflow run metadata exceeds the response budget")
     return json.loads(raw)
 

@@ -7,6 +7,6 @@
   "triggers": {
     "crons": ["0 8 * * MON-FRI", "0 12 * * MON-FRI", "30 21 * * *", "0 1 * * *", "10 7 * * MON-FRI"]
   },
-  "vars": { "MEMBER_DAILY_ENABLED": "true" },
+  "vars": { "MEMBER_DAILY_ENABLED": "true", "ICIM_PREOPEN_ENABLED": "true" },
   "observability": { "enabled": true }
 }
