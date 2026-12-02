@@ -195,7 +195,7 @@ def _runs(api, repository, *, workflow=WORKFLOW, **query):
 
 
 def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source_probe, now=None,
-             reconcile_only=False, verify_receipt=verify_recovery_receipt):
+             reconcile_only=False, verify_receipt=verify_recovery_receipt, original_coverage=None):
     if datetime.fromisoformat(day).date().isoformat() != day or not re.fullmatch(r'[\w.-]+/[\w.-]+', repository):
         raise ValueError('Canonical target/repository required')
     state_root = Path(state_root).resolve(); state_root.mkdir(parents=True, exist_ok=True)
@@ -270,6 +270,11 @@ def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source
                 raise ReadFailure('multiple_successes_for_one_dispatch_key')
             return confirm(dict(schema=REVISION, target=day, repository=repository, key=key,
                                 history=[record] if record else []), successes[0])
+        if original_coverage is not None and not slots and record is None:
+            proof = original_coverage(day, repository, api)
+            if proof:
+                return dict(schema=REVISION, target=day, repository=repository, key=key,
+                            status='covered_by_original_slots', original_handoff=proof)
         for status in ACTIVE:
             active = _runs(api, repository, status=status)
             if any(r['status'] != 'completed' for r in active):
@@ -295,6 +300,18 @@ def dispatch(root, day, state_root, repository=REPO, *, api=gh_api, probe=source
         return reconcile(journal)
 
 
+def ordinary_close_coverage(day, repository, api):
+    from check_microcap_scheduled_delivery import check
+    try:
+        result = check(datetime.fromisoformat(day).date(), api=api, repository=repository, original_handoff=True)
+    except (RuntimeError, OSError, ValueError, IndexError, TypeError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile):
+        return None
+    if (result['delivery'] == 'full_delivered' and not result['follow_up']
+            and result['handoff']['status'] == 'current_period_confirmed'):
+        return result['handoff']
+    return None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, required=True); parser.add_argument('--date', required=True)
@@ -302,7 +319,8 @@ def main(argv=None):
     parser.add_argument('--reconcile-only', action='store_true', help='Read the original transaction without dispatching')
     args = parser.parse_args(argv)
     try:
-        value = dispatch(args.root, args.date, args.state_root, args.repository, reconcile_only=args.reconcile_only)
+        value = dispatch(args.root, args.date, args.state_root, args.repository, reconcile_only=args.reconcile_only,
+                         original_coverage=ordinary_close_coverage)
     except Exception as exc:
         print(json.dumps(dict(status='blocked', reason=type(exc).__name__ + ':' + str(exc)), ensure_ascii=False)); return 1
     print(json.dumps(value, ensure_ascii=False))

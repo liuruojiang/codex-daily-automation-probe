@@ -160,7 +160,7 @@ def _handoff(day, plan_path, local_preparation, require_local):
 
 
 def check(day, *, plan=None, local_preparation=None, require_local=False, api=gh_api, repository=REPO,
-          verify_receipt=_verify_live_receipt):
+          verify_receipt=_verify_live_receipt, original_handoff=False):
     slot = _slot(api, day, repository)
     normal = _transaction(api, repository, delivery_marker_name(day, MODE), day, verify_receipt)
     accepted = {'smtp_accepted', 'multiple_smtp_receipts'}
@@ -195,16 +195,23 @@ def check(day, *, plan=None, local_preparation=None, require_local=False, api=gh
             and all(r['status'] == 'completed' for r in slot['runs'])):
         follow_up.append(dict(owner='microcap_16_00_delivery',
                               action='check_original_dated_report_before_manual_recovery'))
+    rebalance = None
     try:
-        handoff = _handoff(day, plan, local_preparation, require_local)
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        if original_handoff:
+            from microcap_original_handoff import verify
+            rebalance = _slot(api, day, repository, clock=time(15, 10), task='rebalance', workflow=MAINTENANCE_WORKFLOW)
+            handoff = verify(day, api, repository, rebalance, slot, normal, local_preparation, require_local)
+        else:
+            handoff = _handoff(day, plan, local_preparation, require_local)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, IndexError, BadZipFile, subprocess.SubprocessError) as exc:
         handoff = dict(status='native_handoff_evidence_unconfirmed', reason=str(exc),
                        owner='existing_09_00_11_00_recovery')
         follow_up.append(dict(owner=handoff['owner'], action='verify_original_native_checkpoint'))
     if handoff['status'] == 'awaiting_native_plan':
         follow_up.append(dict(owner=handoff['owner'], action='obtain_original_native_plan'))
-    if handoff.get('rebalance_date') == day.isoformat():
-        rebalance = _slot(api, day, repository, clock=time(15, 10), task='rebalance', workflow=MAINTENANCE_WORKFLOW)
+    if rebalance is not None or handoff.get('rebalance_date') == day.isoformat():
+        if rebalance is None:
+            rebalance = _slot(api, day, repository, clock=time(15, 10), task='rebalance', workflow=MAINTENANCE_WORKFLOW)
         handoff['original_rebalance_slot'] = rebalance
         if rebalance['status'] != 'found':
             follow_up.append(dict(owner='microcap_15_10_trigger', action='diagnose_original_scheduled_slot',
@@ -246,12 +253,15 @@ def main():
     parser.add_argument('--root', type=Path)
     parser.add_argument('--date')
     parser.add_argument('--plan', type=Path)
+    parser.add_argument('--original-handoff', action='store_true', help='Check ordinary-day coverage directly from the original 15:10 and 16:00 runs')
     parser.add_argument('--local-preparation', type=Path)
     parser.add_argument('--require-local-consumer', action='store_true')
     parser.add_argument('--marker-only', choices=('normal', 'partial'))
     parser.add_argument('--receipt-id', type=int)
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
+    if args.original_handoff and (args.plan or args.marker_only):
+        parser.error('Original ordinary-day handoff is separate from an explicit plan or marker repair')
     if args.marker_only:
         if not args.date or args.receipt_id is None or args.date != date.fromisoformat(args.date).isoformat():
             parser.error('Marker recovery requires the original dated receipt ID')
@@ -271,7 +281,7 @@ def main():
                 parser.error('An independently verified completed market session is required')
             try:
                 result = check(day, plan=args.plan, local_preparation=args.local_preparation,
-                               require_local=args.require_local_consumer)
+                               require_local=args.require_local_consumer, original_handoff=args.original_handoff)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, BadZipFile) as exc:
                 result = dict(status='evidence_unconfirmed', date=target, reason=str(exc),
                               follow_up=[dict(owner='local_microcap_09_00_11_00',

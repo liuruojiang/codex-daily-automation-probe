@@ -95,6 +95,18 @@ def test_restart_with_unknown_result_is_read_only_even_after_head_moves(tmp_path
     assert len(api.posts) == 1
 
 
+def test_original_ordinary_slot_coverage_skips_new_post_and_keeps_unknown_transaction(tmp_path):
+    api = Github()
+    coverage = lambda *_: {'status': 'current_period_confirmed'}
+    assert call(tmp_path, api, original_coverage=coverage)['status'] == 'covered_by_original_slots'
+    assert api.posts == []
+    assert not (tmp_path / 'receipts' / ('recovery-' + DAY + '.json')).exists()
+    api.on_post = lambda _: (_ for _ in ()).throw(TimeoutError())
+    assert call(tmp_path, api, original_coverage=lambda *_: None)['status'] == 'unknown_pending'
+    assert call(tmp_path, api, original_coverage=coverage)['status'] == 'unknown_pending'
+    assert len(api.posts) == 1
+
+
 def test_unknown_write_does_not_borrow_success_with_different_runtime_contract(tmp_path):
     api = Github(); api.on_post = lambda _: (_ for _ in ()).throw(TimeoutError())
     call(tmp_path, api)
