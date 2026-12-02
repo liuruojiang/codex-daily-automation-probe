@@ -24,10 +24,12 @@ import uuid
 from prepare_microcap_local import atomic, encode, sha, writer_lock
 
 LEGACY_P11 = '106e2046e81f8963db2ecd9fc063b5e193d775ff'
-RUNTIME = '163f208187f5e84232b05c9f54f84fed95d88e38'
+RUNTIME = 'ff18aa5e1284d2a7148e18e2d962bd8f1fd50532'
+NOV27_SOURCE_RUNTIME = '163f208187f5e84232b05c9f54f84fed95d88e38'
+NOV30_SOURCE_RUNTIME = '69189be6aa72d68c8ae9bb71eb28f5fa5b57778f'
 NOV26_SOURCE_RUNTIME = '0051d4c185e3c695494c7fc9486934fc4d987805'
 LEGACY_P2 = '3fe2e15ee9e3f2ee7e25bbc328479f1fd9910d36'
-SOURCE_RUNTIMES = frozenset({RUNTIME,NOV26_SOURCE_RUNTIME,LEGACY_P11,'39c08829b43c8399bd6793d715de42cc67cd0d63','d09b53af78767370a7ecb2bf4ebe6e3527d2eacc','52214f002a8b83ab602a90fd40cc48336a7ce51a','f2ded1092aa11a1061b52aaf468ebcd5d2ce17a5','e3c855f980e503372fd9fc4268aeea2aa4b5aeeb','ae439a1eec4dae5729483f43356473bcb9b1dff1','3344e403ff01e17ef45b745a704a240e0917720b',LEGACY_P2,'f6970d665d5c7a39b37c866cf13dc3d4cb8fdcc5','be89e87a0da728b27be0308d7c4c9e57a212b815','a016ce27ea86fca1fa0b5199f802b198c0ed99de',
+SOURCE_RUNTIMES = frozenset({RUNTIME,NOV27_SOURCE_RUNTIME,NOV30_SOURCE_RUNTIME,NOV26_SOURCE_RUNTIME,LEGACY_P11,'39c08829b43c8399bd6793d715de42cc67cd0d63','d09b53af78767370a7ecb2bf4ebe6e3527d2eacc','52214f002a8b83ab602a90fd40cc48336a7ce51a','f2ded1092aa11a1061b52aaf468ebcd5d2ce17a5','e3c855f980e503372fd9fc4268aeea2aa4b5aeeb','ae439a1eec4dae5729483f43356473bcb9b1dff1','3344e403ff01e17ef45b745a704a240e0917720b',LEGACY_P2,'f6970d665d5c7a39b37c866cf13dc3d4cb8fdcc5','be89e87a0da728b27be0308d7c4c9e57a212b815','a016ce27ea86fca1fa0b5199f802b198c0ed99de',
     '706af7ea9186bdb9b3948738deb5a5afda7a331e','63c7b16d77600c4aa9dadf58b86d31e034477e44'})
 BOOTSTRAP_RUNTIMES = {*SOURCE_RUNTIMES, '140b9c192e65a2b36a6b02106496e89f1143a4a6',
                       '24a41867408ebee570349de46d3ae37bcff2a6d4',
@@ -454,7 +456,7 @@ print(json.dumps(dict(horizons=horizons,full_rebuild=full,checked_files=len(obse
 
 
 def restore_cold_metadata_ancestors(root, protected, references):
-    from scripts.st_history_scope import resolve_archive_reference, source_closure
+    from scripts.st_history_scope import POINTER_PATH, resolve_archive_reference, source_closure
 
     active = resolve_archive_reference(root)
     current = json.loads(bound(root, active[0]).read_bytes())
@@ -470,6 +472,8 @@ def restore_cold_metadata_ancestors(root, protected, references):
                 or any(old.get(k) != current.get(k) for k in (old.keys() | current.keys()) - {'daily_increments'})):
             raise ValueError('Cold metadata authority is not an exact prefix of the current authority')
         files = source_closure(protected, relative, digest)
+        # Only immutable ancestors are transported. The candidate owns its active pointer.
+        files.pop(POINTER_PATH, None)
         for name, expected in files.items():
             destination = bound(root, name)
             if destination.exists():

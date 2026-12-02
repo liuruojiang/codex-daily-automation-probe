@@ -75,6 +75,24 @@ def test_zip_payload_is_decoded_once_and_source_remains_external(archive_case, m
     assert receipt['original_archive_preserved'] is True
 
 
+def test_native_zip_with_long_nested_payload(archive_case):
+    create, files, receipt, args = archive_case
+    name = 'outputs/' + '/'.join(['compatibility_generation_' + 'a' * 48] * 4) + '/costed.csv'
+    raw = b'date,return_net\n2026-11-26,0\n'
+    files[name] = raw
+    create()
+
+    with streamed.staging_directory(args[2].parent) as scratch:
+        stage = scratch / 'workspace'
+        stage.mkdir()
+        staged, _, _ = streamed.stage_payload(*args[:2], stage, *args[3:])
+        target = stage / name
+        assert len(str(target)) > 260
+        assert staged[name] == sha256(raw).hexdigest()
+        assert streamed.file_path(target).read_bytes() == raw
+    assert not scratch.exists()
+
+
 @pytest.mark.parametrize(('changes', 'reason'), [
     ({REVIEW: b'unreviewed'}, 'exact release authority'),
     ({PAYLOAD: b'changed data'}, 'native digest mismatch'),

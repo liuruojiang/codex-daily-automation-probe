@@ -4,10 +4,28 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from shutil import rmtree
+from tempfile import mkdtemp
 from datetime import datetime, timezone
 from time import perf_counter
 from zipfile import ZipFile
+
+
+def file_path(path):
+    """Keep the checked path identity while allowing long Windows I/O paths."""
+    if os.name != 'nt' or str(path).startswith('\\\\?\\') or len(str(path)) < 248:
+        return path
+    return Path('\\\\?\\' + str(path.absolute()))
+
+
+@contextmanager
+def staging_directory(parent):
+    directory = Path(mkdtemp(prefix='top100-streamed-', dir=parent))
+    try:
+        yield directory
+    finally:
+        walk_root = Path('\\\\?\\' + str(directory)) if os.name == 'nt' else directory
+        rmtree(walk_root)
 
 
 class StagingArchive:
@@ -35,7 +53,7 @@ class StagingArchive:
             if info.filename == self.trusted_source:
                 yield source
             else:
-                target = self.stage / info.filename
+                target = file_path(self.stage / info.filename)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with target.open('xb') as output:
                     yield StagedMember(source, output)
@@ -67,7 +85,7 @@ def stage_payload(native, bundle, stage, receiver, reviewed_name, reviewed_sha, 
                     or ':' in name or '\\' in name or name.startswith('/')):
                 raise ValueError(f'Unexpected delivery payload path: {name}')
         if reviewed:
-            authority = (receiver / reviewed).read_bytes()
+            authority = file_path(receiver / reviewed).read_bytes()
             digest = hashlib.sha256(authority).hexdigest()
             if digest != reviewed_sha or archive.read(reviewed) != authority:
                 raise ValueError('Embedded reviewed issuer notice differs from the exact release authority')
@@ -99,7 +117,8 @@ def check_receiver_anchors(native, receiver, validation):
 def verify_installed_bytes(state, receiver, expected):
     for name, digest in expected.items():
         installed = receiver / name
-        if installed.resolve() != installed or not installed.is_file() or state._sha256(installed) != digest:
+        if (installed.resolve() != installed or not file_path(installed).is_file()
+                or state._sha256(file_path(installed)) != digest):
             raise ValueError(f'Installed payload hash mismatch: {name}')
 
 
@@ -114,7 +133,7 @@ def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, rec
     backed_up = False
     try:
         native._validate_no_date_rollback(receiver, expected)
-        with TemporaryDirectory(prefix='top100-streamed-', dir=receiver.parent) as scratch:
+        with staging_directory(receiver.parent) as scratch:
             # The native strategy discovers caches in siblings. Give the
             # staged checkout its own parent while keeping it on this volume.
             stage = Path(scratch) / 'workspace'
@@ -137,17 +156,17 @@ def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, rec
                     return dict(ok=True, expected_date=expected, restore_source='existing_whole_delivery',
                                 signal_ready=False)
             for name in native.SOURCE_FILES:
-                native.copy_file(receiver / name, stage / name)
+                native.copy_file(file_path(receiver / name), file_path(stage / name))
             native.require_ok(delivery.validate_manifest(stage, delivery.inspect_outputs(stage, expected)))
             native.require_ok(native.state.validate_state(stage, max_anchor_age_days=None,
                                                           require_current_refresh_proof=False))
             installed_sources = {
-                name: native.state._sha256(stage / name) for name in native.SOURCE_FILES
+                name: native.state._sha256(file_path(stage / name)) for name in native.SOURCE_FILES
             } if verify_installed_files else {}
             check_receiver_anchors(native, receiver, validation)
             for name, expected_sha in files.items():
                 obj = stage / name
-                if obj.resolve() != obj or native.state._sha256(obj) != expected_sha:
+                if obj.resolve() != obj or native.state._sha256(file_path(obj)) != expected_sha:
                     raise ValueError(f'Staged payload changed during native validation: {name}')
             backup = receiver / '.codex_backups' / (
                 'cloud_restore_' + datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f'))
@@ -157,18 +176,19 @@ def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, rec
                 target = receiver / name
                 if target.resolve() != target:
                     raise ValueError(f'Unexpected restore destination alias: {name}')
+                target = file_path(target)
                 existed = target.exists()
                 if existed:
-                    native.copy_file(target, backup / name)
+                    native.copy_file(target, file_path(backup / name))
                 changes.append(dict(path=name, existed=existed,
                                     before_sha256=native.state._sha256(target) if existed else None))
             (backup / 'manifest.json').write_text(
                 json.dumps(dict(bundle=str(bundle), expected_date=expected, files=changes), indent=2), encoding='utf8')
             backed_up = True
             for name in files:
-                target = receiver / name
+                target = file_path(receiver / name)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                (stage / name).replace(target)
+                file_path(stage / name).replace(target)
             installed_readback = {}
             if verify_installed_files:
                 start_readback = perf_counter()

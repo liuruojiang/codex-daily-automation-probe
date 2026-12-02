@@ -17,7 +17,11 @@ LEGACY_CONTROLLER_SOURCES = {
     'microcap_recovery_handoff.py': '6056bbc4a25bacefb74d554c3aec02eaae64ab7f824cb7768c9a08936ae8f958',
     'microcap_handoff_witness.py': '91d57913553e45ad2ac9e791dbb419f4c759df368e9f9a7c20e53decb12c80c1',
 }
-REVIEWED_PROOF_READER = '64fe6fd0bdf8c40f66be1a09fb4adc452fe876311818b8dfaf190fc6d62e6896'
+REVIEWED_PROOF_READER = 'e57d5497e28374edf9ae262e4945974026553942758497a0bc5b40f0b55566cc'
+DEC01_PROOF_READER = 'e59e59861a4f583da19af5f93ff1b88e4840be89f2b5c407eea8fb568376c60a'
+DEC01_STAGE_READER = '6bddf2a7d433151c7b532ef22ffaed1fc118fcf1386320f0c128d9fe4e782421'
+PRE_DEC01_PROOF_READER = '64fe6fd0bdf8c40f66be1a09fb4adc452fe876311818b8dfaf190fc6d62e6896'
+PRE_DEC01_STAGE_READER = '18199bf3d306f44c5315fa9476806affee2d751b8b80e42473ba6f147ace7e95'
 PRE_NOTICE_RECEIVER_PROOF_READER = '4a5ff597449813f3416517bc60ef579bfa1db214e513d739f18aab0a1fd53fd0'
 PRE_NOTICE_RECEIVER_STAGE_READER = '2ff32fdeb08cda485c516de08370147718ddcf64826c47f3f077ae4ec172f8e8'
 PRE_RETURN_GUARD_STAGE_READER = '0c2fc1f700c6ae1292930d25c42ea39d931da76f99464739c16cd9560a2116b6'
@@ -98,6 +102,16 @@ def reviewed_reader_context(original_raw, current_raw):
         'microcap_recovery_handoff.py': PRE_NOTICE_RECEIVER_PROOF_READER})
     if supplied == pre_notice_receiver_context:
         expected = pre_notice_receiver_context
+    pre_dec01_context = dict(LEGACY_CONTROLLER_SOURCES, **{
+        'microcap_scoped_stage_resume.py': PRE_DEC01_STAGE_READER,
+        'microcap_recovery_handoff.py': PRE_DEC01_PROOF_READER})
+    if supplied == pre_dec01_context:
+        expected = pre_dec01_context
+    dec01_context = dict(LEGACY_CONTROLLER_SOURCES, **{
+        'microcap_scoped_stage_resume.py': DEC01_STAGE_READER,
+        'microcap_recovery_handoff.py': DEC01_PROOF_READER})
+    if supplied == dec01_context:
+        expected = dec01_context
     unchanged = lambda value: {k: v for k, v in value.items() if k != 'controller_sources'}
     if (original.get('schema') != 'microcap_scoped_recovery_transaction_v1'
             or original.get('consumer_sha') != REVIEWED_NATIVE
