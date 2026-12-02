@@ -236,9 +236,10 @@ def prepare_pipeline(notice_case,tmp_path,monkeypatch):
             if fail['maintain']:raise RuntimeError('explicit software D12 maintain failure')
         elif label=='export':put(Path(argv[-1]).parent,Path(argv[-1]).name,b'explicit software source envelope')
         elif label=='stage':
+            put(c['protected'],'.microcap_index_cache/local_input_imports/'+'c'*64+'/manifest.json',source_manifest)
             put(c['protected'],'.microcap_index_cache/local_input_imports/'+'c'*64+'/receipt.json',dict(
                 status='native_sources_staged',target=target,source_bundle_sha256='c'*64,files={},
-                production_pointers_changed=False,native_late_adoption_required=True))
+                production_pointers_changed=False,native_late_adoption_required=True,final_strategy_delivery=False))
     args=dict(consumer=c['protected'],producer=c['root'],state=c['args']['state'],out=out,pool=pool,
         target=target,consumer_sha=m.CONSUMER,run=run,warm_notice_prefix_config=config)
     return c,runner,args,calls,fail

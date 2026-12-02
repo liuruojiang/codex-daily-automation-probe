@@ -168,6 +168,7 @@ def test_second_cold_admission_cannot_select_an_unproved_or_changed_reader_conte
 def test_exact_old_reader_admission_is_still_readable_by_current_code(tmp_path):
     out,consumer,original,current,calls,run=setup_case(tmp_path)
     old=copy.deepcopy(current)
+    old['controller_sources']['run_microcap_scoped_rebalance.py']=m.LEGACY_CONTROLLER_SOURCES['run_microcap_scoped_rebalance.py']
     old['controller_sources']['microcap_scoped_stage_resume.py']=m.LEGACY_REVIEWED_STAGE_READER
     old['controller_sources']['microcap_recovery_handoff.py']=m.LEGACY_REVIEWED_PROOF_READER
     admission=m.reviewed_reader_context(encode(original),encode(old))
@@ -182,6 +183,7 @@ def test_exact_old_reader_admission_is_still_readable_by_current_code(tmp_path):
 def test_exact_pre_m12_closed_reader_pair_remains_readable(tmp_path):
     _, _, original, current, _, _ = setup_case(tmp_path)
     predecessor = copy.deepcopy(current)
+    predecessor['controller_sources']['run_microcap_scoped_rebalance.py'] = m.LEGACY_CONTROLLER_SOURCES['run_microcap_scoped_rebalance.py']
     predecessor['controller_sources']['microcap_scoped_stage_resume.py'] = m.PRE_M12_STAGE_READER
     predecessor['controller_sources']['microcap_recovery_handoff.py'] = m.PRE_M12_PROOF_READER
     admitted = m.reviewed_reader_context(encode(original), encode(predecessor))
@@ -190,3 +192,16 @@ def test_exact_pre_m12_closed_reader_pair_remains_readable(tmp_path):
     predecessor['controller_sources']['microcap_recovery_handoff.py'] = m.REVIEWED_PROOF_READER
     with pytest.raises(ValueError, match='transaction changed'):
         m.reviewed_reader_context(encode(original), encode(predecessor))
+
+
+def test_pre_registration_receipt_rejects_mixing_old_and_new_runners(tmp_path):
+    _, _, original, current, _, _ = setup_case(tmp_path)
+    old = copy.deepcopy(current)
+    old['controller_sources']['run_microcap_scoped_rebalance.py'] = original['controller_sources']['run_microcap_scoped_rebalance.py']
+    old['controller_sources']['microcap_scoped_stage_resume.py'] = m.PRE_REGISTRATION_STAGE_READER
+    assert m.reviewed_reader_context(encode(original), encode(old))['reader_controller_sources'] == old['controller_sources']
+    for changed in ('run_microcap_scoped_rebalance.py', 'microcap_scoped_stage_resume.py'):
+        mixed = copy.deepcopy(old)
+        mixed['controller_sources'][changed] = current['controller_sources'][changed]
+        with pytest.raises(ValueError, match='transaction changed'):
+            m.reviewed_reader_context(encode(original), encode(mixed))

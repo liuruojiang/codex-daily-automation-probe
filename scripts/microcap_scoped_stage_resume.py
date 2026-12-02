@@ -18,6 +18,8 @@ LEGACY_CONTROLLER_SOURCES = {
     'microcap_handoff_witness.py': '91d57913553e45ad2ac9e791dbb419f4c759df368e9f9a7c20e53decb12c80c1',
 }
 REVIEWED_PROOF_READER = 'e57d5497e28374edf9ae262e4945974026553942758497a0bc5b40f0b55566cc'
+SCOPED_REGISTRATION_RUNNER = 'a7e5d531e41f7a43bd593632158e0d122dc4e32cebb0c418c1a61fb97a5aab55'
+PRE_REGISTRATION_STAGE_READER = '53ded507f6d24cef0965d14b08e6463ce6fa438a0483d9f5925afd4e331b0b5f'
 DEC01_PROOF_READER = 'e59e59861a4f583da19af5f93ff1b88e4840be89f2b5c407eea8fb568376c60a'
 DEC01_STAGE_READER = '6bddf2a7d433151c7b532ef22ffaed1fc118fcf1386320f0c128d9fe4e782421'
 PRE_DEC01_PROOF_READER = '64fe6fd0bdf8c40f66be1a09fb4adc452fe876311818b8dfaf190fc6d62e6896'
@@ -53,6 +55,7 @@ def _save_original(path, raw):
 def reviewed_reader_context(original_raw, current_raw):
     original, current = json.loads(original_raw), json.loads(current_raw)
     expected = dict(LEGACY_CONTROLLER_SOURCES)
+    expected['run_microcap_scoped_rebalance.py'] = SCOPED_REGISTRATION_RUNNER
     expected['microcap_recovery_handoff.py'] = REVIEWED_PROOF_READER
     expected['microcap_scoped_stage_resume.py'] = sha(Path(__file__).read_bytes().replace(b'\r\n', b'\n'))
     installed = dict(expected)
@@ -60,6 +63,12 @@ def reviewed_reader_context(original_raw, current_raw):
         'microcap_scoped_stage_resume.py': LEGACY_REVIEWED_STAGE_READER,
         'microcap_recovery_handoff.py': LEGACY_REVIEWED_PROOF_READER})
     supplied = current.get('controller_sources')
+    # Old receipts bind the entire old tuple, including the pre-registration runner.
+    pre_registration = dict(LEGACY_CONTROLLER_SOURCES, **{
+        'microcap_scoped_stage_resume.py': PRE_REGISTRATION_STAGE_READER,
+        'microcap_recovery_handoff.py': REVIEWED_PROOF_READER})
+    if supplied == pre_registration:
+        expected = pre_registration
     if supplied == legacy:
         expected = legacy
     predecessor = dict(LEGACY_CONTROLLER_SOURCES, **{

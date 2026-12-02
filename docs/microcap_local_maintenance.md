@@ -158,6 +158,18 @@ C:\Python314\python.exe -B -X utf8 D:\Codex\workspaces\auto-maintenance-20261109
 
 ### 正式链路按失败阶段续跑
 
+最新三版验收仅在实际调仓、已有正式补齐事项或明确需求触发时执行。日常非调仓日按原计划核对来源与交接；15:10 调仓计划和 16:00 成员日报各沿用既有事务及执行身份。
+
+如独立接收目录已采用候选范围（scoped）基础，**主项目配套入口发布后**，从主项目调用以下命令。目标为交易日历确认的最新完成日，固定日期归档仍按原资料日期另行验收。
+
+```powershell
+& 'E:/Codex/Projects/动量策略/微盘股对冲策略/scripts/run_top100_daily_synced.ps1' -StrategyRoot '<已核原始基础的独立接收器绝对路径>' -Python 'E:/Codex/Runtime/venvs/migration-offline/Scripts/python.exe'
+```
+
+入口从该接收器读取同日登记的原生配置，交给现行 `1af499bb` 接收器执行 `scripts/top100_delivery.py refresh-all --scoped-config <已验配置>`，成功后执行独立 `scripts/top100_delivery.py check`。两项结果分别记账。
+
+若缺登记，先查同日原包、SHA、原生暂存清单和生产者回执。受控 `prepare` 成功或续跑原准备时会登记配置。已有完整同日准备且已在该接收器原生暂存的资料，可只执行 `run_microcap_scoped_rebalance.py register --consumer <接收目录> --date <目标交易日> --config <原生接收配置> --sha256 <已核来源ZIP哈希>`。晚间准备保留其真实收盘后观察时间；次晨 09:00 的公告与当前名称仍按次晨观察要求独立核验。若原写入结果未知、出现同日冲突或公告指针已越过基础归档，先查原事务、公告前驱和已验归档，确认可复用阶段与接收器身份后接续。
+
 继续使用原日历、同一恢复入口和原已封存的阶段回执。完整 `refresh-all` 已验收且
 代码、日期、来源和原始输出仍一致时，只重跑失败的 `check`。已验收 ZIP 已存在时
 沿用其原始字节和身份。若正式工件已发布、独立读回失败，使用现有
