@@ -9,8 +9,9 @@ import re
 import urllib.parse
 import urllib.request
 import zipfile
-from datetime import datetime
+from datetime import datetime, date, time
 from pathlib import Path, PurePosixPath
+from zoneinfo import ZoneInfo
 
 
 MAX_ARCHIVE_BYTES = 50 * 1024 * 1024
@@ -165,6 +166,84 @@ def verify_ledger_publication(run, artifact, jobs, *, repository, api_url="https
             "upload_completed_at": upload["completed_at"], "artifact_created_at": artifact["created_at"]}
 
 
+def is_possible_preopen_run(run):
+    """A pre-open slot is bound to the original run creation, even on retry."""
+    stamp = run.get("created_at")
+    if stamp is None:
+        return False
+    accepted = _github_second(stamp).astimezone(ZoneInfo("Asia/Shanghai"))
+    return accepted.date() >= date(2026, 12, 3) and time(8, 45) <= accepted.time() < time(15)
+
+
+def verify_original_morning_upload(run, artifact, jobs):
+    """Verify exact original upload attempt, not the latest run conclusion."""
+    origin = artifact.get("workflow_run") or {}
+    if origin.get("id") != run.get("id") or origin.get("head_sha") != run.get("head_sha"):
+        return False
+    created = _github_second(artifact.get("created_at"))
+    accepted = _github_second(run.get("created_at")).astimezone(ZoneInfo("Asia/Shanghai"))
+    local = created.astimezone(ZoneInfo("Asia/Shanghai"))
+    for job in jobs:
+        if (job.get("run_id") != run["id"] or job.get("run_attempt") != run["run_attempt"]
+                or job.get("head_sha") != run["head_sha"] or job.get("status") != "completed"):
+            continue
+        stages = {step["name"]: step for step in job.get("steps", [])}
+        # Legitimate manual close runs in the same morning remain recoverable.
+        if job.get("name") == "send":
+            upload_name = "Upload successful ledger"
+            required = LEDGER_STEPS
+        elif job.get("name") == "preopen / confirm":
+            if stages.get("Upload verified expired-grid ledger", {}).get("conclusion") == "success":
+                upload_name = "Upload verified expired-grid ledger"
+                if local.date() != accepted.date() or not time(9, 30) <= local.time() < time(15):
+                    continue
+                required = ("Verify the same immutable execution source as the close",
+                            "Expire unconfirmed grid after opening",
+                            "Preserve recovery receipt and source identity", upload_name,
+                            "Check GitHub recorded the expired ledger during the session")
+            else:
+                upload_name = "Upload verified pre-open ledger"
+                if local.date() != accepted.date() or local.time() >= time(9, 30):
+                    continue
+                required = ("Verify the same immutable execution source as the close",
+                            "Confirm only the pending session before its next opening",
+                            "Preserve recovery receipt and source identity",
+                            "Verify that the confirmation receipt was published before the open",
+                            upload_name, "Check GitHub recorded the official ledger before the opening")
+        else:
+            continue
+        if not all(stages.get(name, {}).get("conclusion") == "success" for name in required):
+            continue
+        upload = stages[upload_name]
+        if _github_second(upload.get("started_at")) <= created <= _github_second(upload.get("completed_at")):
+            return True
+    return False
+
+
+def original_morning_upload(api_base, run, artifact, token, *, read_json=None):
+    if read_json is None:
+        def read_json(endpoint):
+            with urllib.request.urlopen(api_request(endpoint, token), timeout=30) as response:
+                return json.load(response)
+    attempt = run.get("run_attempt")
+    if type(attempt) is not int or not 1 <= attempt <= 100:
+        raise ValueError("invalid ledger producer attempt history")
+    for number in range(attempt, 0, -1):
+        endpoint = f"{api_base}/runs/{run['id']}/attempts/{number}"
+        if number == attempt:
+            producer = run
+        else:
+            producer = read_json(endpoint)
+        if producer.get("run_attempt") != number or producer.get("id") != run["id"] or producer.get("head_sha") != run["head_sha"]:
+            raise ValueError("ledger producer attempt identity changed")
+        evidence = read_json(endpoint + "/jobs?per_page=100")
+        if not isinstance(evidence.get("jobs"), list) or len(evidence["jobs"]) != evidence.get("total_count"):
+            raise ValueError("incomplete ledger producer attempt jobs")
+        if verify_original_morning_upload(producer, artifact, evidence["jobs"]):
+            return True
+    return False
+
+
 def fetch_latest(
     repository: str,
     token: str,
@@ -195,6 +274,25 @@ def fetch_latest(
             continue
         with urllib.request.urlopen(api_request(f"{base}/runs/{run_id}", token), timeout=30) as response:
             run = json.loads(response.read().decode("utf-8"))
+        if (artifact_name == ARTIFACT_NAME and isinstance(run, dict)
+                and run.get("id") == run_id and is_possible_preopen_run(run)):
+            if not (run.get("status") == "completed" and run.get("conclusion") in {"success", "failure"}
+                    and run.get("head_branch") == "main" and str(run.get("path", "")).split("@", 1)[0] == WORKFLOW
+                    and (run.get("repository") or {}).get("full_name") == repository
+                    and (run.get("head_repository") or {}).get("full_name") == repository
+                    and artifact.get("archive_download_url") == f"{base}/artifacts/{artifact['id']}/zip"
+                    and type(artifact.get("size_in_bytes")) is int
+                    and 0 < artifact["size_in_bytes"] <= MAX_ARCHIVE_BYTES
+                    and re.fullmatch("sha256:[a-f0-9]{64}", str(artifact.get("digest")))):
+                continue
+            # Failed and subsequently rerun jobs must neither inherit a newer
+            # success nor fall through to the old mail-only recovery logic.
+            if original_morning_upload(base, run, artifact, token):
+                return dict(artifact, _ledger_publication={
+                    "schema": "icim_original_morning_upload_v2",
+                    "size_in_bytes": artifact["size_in_bytes"], "digest": artifact["digest"],
+                    "artifact_id": artifact["id"]})
+            continue
         if (isinstance(run, dict) and run.get("id") == run_id
                 and run.get("status") == "completed" and run.get("conclusion") == "success"
                 and run.get("head_branch") == "main"
@@ -317,7 +415,7 @@ def main() -> int:
     extract(download(artifact, args.token), Path(args.state_dir))
     write_output(True, str(artifact.get("id", "")))
     if proof := artifact.get("_ledger_publication"):
-        print("Restored verified ledger from a publish step completed before a mail failure: "
+        print("Restored verified ledger from an authenticated original publish step: "
               + json.dumps(proof, sort_keys=True))
     return 0
 

@@ -38,6 +38,27 @@ def test_pinned_release_covers_both_morning_entry_points(tmp_path):
             digest.source_provenance(str(path), sha, release)
 
 
+def test_redteam_release_requires_exact_updated_manifest(tmp_path):
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    raw = (docs / "ic_im_same_session_fear_20261202_v2_manifest.json").read_bytes()
+    current = json.loads(raw)
+    prior = json.loads((docs / "ic_im_same_session_fear_20261202_v1_manifest.json").read_bytes())
+    assert current["files"].keys() == prior["files"].keys()
+    assert current["required_local_tests"] == prior["required_local_tests"]
+    assert current["daily_gate_deselections"] == prior["daily_gate_deselections"]
+    assert current["release"] == "20261202-same-session-fear-v2"
+    sha = "b" * 40
+    proof = {"status": "verified", "release": current["release"], "strategy_sha": sha,
+             "manifest_sha256": hashlib.sha256(raw).hexdigest(), "source_sha256": current["files"],
+             "support_sha256": current["support_files"], "verified_at": datetime.now(timezone.utc).isoformat()}
+    path = tmp_path / "source.json"
+    path.write_text(json.dumps(proof))
+    assert digest.source_provenance(str(path), sha, current["release"]) == proof
+    path.write_text(json.dumps({**proof, "source_sha256": prior["files"]}))
+    with pytest.raises(ValueError):
+        digest.source_provenance(str(path), sha, current["release"])
+
+
 def test_morning_confirmation_requires_a_close_reading_and_completes_before_open(monkeypatch):
     day = date(2026, 12, 2)
     monkeypatch.setattr(contract, "_validation_clock",

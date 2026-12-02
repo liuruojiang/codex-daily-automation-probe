@@ -15,7 +15,12 @@ from check_ic_im_v1_4_delivery import (
 
 
 def marker_name(payload: dict[str, object]) -> str:
-    from ic_im_v1_4_delivery_contract import validate_fear_publication
+    from ic_im_v1_4_delivery_contract import validate_fear_publication, pending_close_payload
+    if pending_close_payload(payload):
+        raise ValueError("pending close must not produce a complete delivery marker")
+    if (payload.get("status") == "partial" and payload.get("publication_mode") == "close_confirmed"
+            and str(payload.get("market_date")) >= "2026-12-02"):
+        raise ValueError("current partial close requires original pending checkpoint")
     validate_fear_publication(payload)
     if payload.get("status") not in {"ok", "partial"}:
         raise ValueError("delivery marker requires a successful signal result")

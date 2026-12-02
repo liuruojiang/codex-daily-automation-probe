@@ -48,11 +48,11 @@ def main() -> int:
     parser.add_argument("--publication-mode", choices=("realtime", "close_confirmed"))
     parser.add_argument("--metadata", type=Path)
     parser.add_argument("--transaction", type=Path)
-    parser.add_argument("--kind", choices=("normal", "failure"), default="normal")
+    parser.add_argument("--kind", choices=("normal", "failure", "pending"), default="normal")
     parser.add_argument("--recovery-dir", type=Path)
     args = parser.parse_args()
     result = json.loads(Path(args.result).read_text(encoding="utf-8"))
-    if (args.metadata is None) != (args.transaction is None) or (args.kind == "failure" and args.metadata is None):
+    if (args.metadata is None) != (args.transaction is None) or (args.kind != "normal" and args.metadata is None):
         parser.error("mail transactions require metadata and transaction paths")
     bypass = args.correction and args.kind == "normal"
     if not bypass and (not args.repository or not args.token):
