@@ -236,7 +236,7 @@ def validate_seed(url,expected):
         raise RecoveryError('fallback_requires_exact_sha256')
 
 
-def bundle_identity(bundle,runtime_sha,not_after):
+def bundle_identity(bundle,runtime_sha,not_after,include_streams=False):
     artifact_name(runtime_sha)
     bundle=Path(bundle);limit=date.fromisoformat(not_after)
     if not 0<bundle.stat().st_size<=MAX_BUNDLE_BYTES:raise RecoveryError('whole_bundle_size_out_of_bounds')
@@ -252,8 +252,11 @@ def bundle_identity(bundle,runtime_sha,not_after):
         raise RecoveryError('whole_manifest_not_formal_complete')
     seed=date.fromisoformat(manifest['expected_date'])
     if seed.isoformat()!=manifest['expected_date'] or seed>limit:raise RecoveryError('whole_seed_after_target')
-    return dict(runtime_sha=runtime_sha,source_manifest_release_sha=manifest['release_sha'],seed_date=seed.isoformat(),
-                source_manifest_sha256=hashlib.sha256(raw).hexdigest(),bundle_sha256=file_sha(bundle),bundle_bytes=bundle.stat().st_size)
+    identity = dict(runtime_sha=runtime_sha,source_manifest_release_sha=manifest['release_sha'],seed_date=seed.isoformat(),
+                    source_manifest_sha256=hashlib.sha256(raw).hexdigest(),bundle_sha256=file_sha(bundle),bundle_bytes=bundle.stat().st_size)
+    if include_streams:
+        identity['streams'] = manifest['streams']
+    return identity
 
 
 VERIFY = r'''
@@ -291,13 +294,20 @@ def native_stage(label,code,args,work):
     if process.returncode:raise RecoveryError('native_'+label+'_failed')
 
 
-def restore_bundle(root,bundle,runtime_sha,not_after,work,*,expected=None,verify_installed_files=False):
+def restore_bundle(root,bundle,runtime_sha,not_after,work,*,expected=None,verify_installed_files=False,
+                   prior_acceptance=None):
     root,bundle,work=Path(root).resolve(),Path(bundle).resolve(),Path(work).resolve()
-    identity=bundle_identity(bundle,runtime_sha,not_after)
+    identity=bundle_identity(bundle,runtime_sha,not_after,prior_acceptance is not None)
+    streams = identity.pop('streams', None)
     if expected is not None and (identity['bundle_sha256'],identity['seed_date'])!=expected:
         raise RecoveryError('pinned_inner_bundle_identity_invalid')
+    matched_acceptance = prior_acceptance is not None and all(
+        identity[key] == prior_acceptance[key] for key in
+        ('runtime_sha', 'source_manifest_release_sha', 'seed_date', 'source_manifest_sha256', 'bundle_sha256'))
+    if matched_acceptance and streams != prior_acceptance['streams']:
+        raise RecoveryError('archive_acceptance_streams_differ_from_original_manifest')
     native_stage('source-release',VERIFY,[root,runtime_sha,identity['source_manifest_release_sha']],work)
-    installed_mode='sha256' if verify_installed_files else 'native'
+    installed_mode='sha256' if verify_installed_files or matched_acceptance else 'native'
     native_stage('whole-restore',RESTORE,
                  [root,bundle,identity['seed_date'],work/'native-restore.json',Path(__file__).resolve().parent,installed_mode],work)
     restored=json.loads((root/MANIFEST).read_bytes())
@@ -305,6 +315,8 @@ def restore_bundle(root,bundle,runtime_sha,not_after,work,*,expected=None,verify
     if re.fullmatch('[0-9a-f]{40}',str(actual)) is None:raise RecoveryError('restored_release_identity_invalid')
     native_stage('restored-release',VERIFY,[root,runtime_sha,actual],work)
     if file_sha(bundle)!=identity['bundle_sha256']:raise RecoveryError('whole_bundle_changed_during_restore')
+    if matched_acceptance:
+        identity['prior_archive_acceptance_sha256'] = prior_acceptance['proof_sha256']
     return dict(identity,restored=True,restored_manifest_release_sha=actual,
                 native_restore=json.loads((work/'native-restore.json').read_bytes()),
                 historical_release_files_equivalent=True,freshness='verified_archive_only_requires_current_refresh')
@@ -312,7 +324,7 @@ def restore_bundle(root,bundle,runtime_sha,not_after,work,*,expected=None,verify
 
 def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,fallback_sha256=None,
             require_artifact=False,artifact_id=None,expected_bundle_sha256=None,expected_archive_date=None,
-            verify_installed_files=False):
+            verify_installed_files=False,prior_acceptance=None):
     root,bundle,receipt=map(lambda p:Path(p).resolve(),(root,bundle,receipt))
     artifact_name(runtime_sha);date.fromisoformat(not_after)
     if fallback_url is not None or fallback_sha256 is not None:
@@ -355,6 +367,8 @@ def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,
         expected={'expected':(expected_bundle_sha256,expected_archive_date)} if pinned else {}
         if verify_installed_files:
             expected['verify_installed_files']=True
+        if prior_acceptance is not None:
+            expected['prior_acceptance'] = prior_acceptance
         result=dict(source,**transport,**restore_bundle(root,bundle,runtime_sha,not_after,work,**expected),
                     status='scoped_whole_restore_verified')
         atomic(receipt,encode(result))

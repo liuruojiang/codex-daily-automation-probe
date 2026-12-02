@@ -158,16 +158,23 @@ def test_lost_response_never_promotes_changed_data_or_unknown_identity(boundary,
     assert len(b.calls)==1 and all(p.read_bytes()==raw for p,raw in preserved.items())
 
 
-def test_full_pinned_seed_after_failed_restore_uses_native_recheck_without_second_download(boundary,monkeypatch):
+@pytest.mark.parametrize('with_proof', [False, True])
+def test_full_pinned_seed_after_failed_restore_uses_native_recheck_without_second_download(boundary,monkeypatch,with_proof):
     b=boundary; failed=[];checks=[]
+    proof = {'proof_sha256': 'd' * 64}
+    if with_proof:
+        b.args['accepted_archive_proof'] = ('original-diagnostics.zip', proof['proof_sha256'])
+        monkeypatch.setattr(m, 'read_archive_acceptance', lambda *a: proof)
     def failed_restore(**kw):
+        assert kw.get('prior_acceptance') == (proof if with_proof else None)
         b.complete(kw)
         kw['receipt'].write_bytes(b'{"status":"failed","error_code":"native_whole-restore_failed"}')
         failed.append((kw['receipt'],kw['receipt'].read_bytes()))
         raise m.RecoveryError('native_whole-restore_failed')
     monkeypatch.setattr(m,'recover',failed_restore)
     with pytest.raises(m.RecoveryError):m.recover_reviewed(**b.args)
-    def software_native(root,bundle,runtime,target,work):
+    def software_native(root,bundle,runtime,target,work,**options):
+        assert options == ({'prior_acceptance': proof} if with_proof else {})
         checks.append((root,bundle,runtime,target))
         result=b.complete(dict(bundle=bundle,receipt=work/'software-verified-receipt.json',runtime_sha=runtime))
         return result
