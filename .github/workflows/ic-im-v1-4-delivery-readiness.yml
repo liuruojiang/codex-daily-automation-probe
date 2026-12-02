@@ -140,7 +140,7 @@ jobs:
       - name: Restore original pending fear inputs on the isolated ledger
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python automation/scripts/icim_pending_fear_artifact.py --state-dir readiness-state --target-day "$COMPLETED_DAY"
+        run: python automation/scripts/icim_pending_fear_artifact.py --state-dir readiness-state --target-day "$COMPLETED_DAY" --strategy-root strategy
       - name: Run the official close producer on the isolated ledger
         env:
           ICIM_STATE_DIR: readiness-state
@@ -157,8 +157,24 @@ jobs:
             --max-sessions 20 --network-budget-per-product 180 --expected-market-date "$EXPECTED_MARKET_DAY"
       - name: Validate the normal digest and dated marker without publishing
         run: |
-          python automation/scripts/build_ic_im_v1_4_digest.py --result readiness-artifacts/result.json --source-provenance readiness-artifacts/program-source.json --expected-source-sha ${{ steps.pin.outputs.sha }} --expected-source-release 20261202-same-session-fear-v1 --out-dir readiness-mail
-          python automation/scripts/prepare_ic_im_v1_4_marker.py --result readiness-artifacts/result.json --marker-dir readiness-marker
+          python automation/scripts/build_ic_im_v1_4_digest.py --result readiness-artifacts/result.json --source-provenance readiness-artifacts/program-source.json --expected-source-sha ${{ steps.pin.outputs.sha }} --expected-source-release 20261202-same-session-fear-v2 --out-dir readiness-mail
+          if python -c 'import json,sys;sys.exit(json.load(open("readiness-artifacts/result.json")).get("pending_fear_digest") is None)'; then
+            python automation/scripts/icim_pending_fear_artifact.py --state-dir readiness-state --target-day "$COMPLETED_DAY" --strategy-root strategy --verify-only --result readiness-artifacts/result.json
+            python - <<'PY'
+          import json, sys
+          from datetime import date
+          from pathlib import Path
+          sys.path.insert(0, "automation/scripts")
+          from ic_im_v1_4_mail_transaction import build_transaction
+          payload = json.loads(Path("readiness-artifacts/result.json").read_bytes())
+          transaction = build_transaction(payload, Path("readiness-mail/metadata.json").read_bytes(),
+                                          date.fromisoformat(payload["market_date"]), "close_confirmed", "pending")
+          assert "pending-grid-delivered-" in transaction["marker_name"]
+          assert not Path("readiness-marker/delivery.json").exists()
+          PY
+          else
+            python automation/scripts/prepare_ic_im_v1_4_marker.py --result readiness-artifacts/result.json --marker-dir readiness-marker
+          fi
           python - <<'PY'
           import sys, json
           from pathlib import Path

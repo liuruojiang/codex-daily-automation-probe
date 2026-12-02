@@ -29,11 +29,17 @@ def alert_marker(day: date, mode: str) -> str:
     return marker_prefix(day, mode).replace("-digest-delivered-", "-failure-alert-delivered-").removesuffix("-")
 
 
+def pending_marker(day: date, mode: str) -> str:
+    return marker_prefix(day, mode).replace("-digest-delivered-", "-pending-grid-delivered-").removesuffix("-")
+
+
 def _marker(day: date, mode: str, kind: str, digest: str | None) -> str:
     if kind == "normal" and isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest):
         return marker_prefix(day, mode) + digest[:12]
     if kind == "failure" and digest is None:
         return alert_marker(day, mode)
+    if kind == "pending" and digest is None and mode == "close_confirmed":
+        return pending_marker(day, mode)
     raise ValueError("Invalid IC/IM mail kind or signal digest")
 
 
@@ -49,6 +55,10 @@ def build_transaction(result, metadata: bytes, day: date, mode: str, kind: str) 
 
         marker_name(result)
         digest = result["digest"]
+    elif kind == "pending":
+        from ic_im_v1_4_delivery_contract import pending_close_payload
+        if not pending_close_payload(result):
+            raise ValueError("pending grid alert requires an authenticated partial close")
     elif result.get("status") != "failed":
         raise ValueError("IC/IM failure alert requires a failed result")
     return {
@@ -79,7 +89,8 @@ def validate_transaction(transaction: dict, metadata: bytes, day: date, mode: st
 
 def check_transaction(artifacts, day: date, mode: str, kind: str, verify_receipt):
     """Return status and a recovered marker, after checking all day-level evidence."""
-    base = marker_prefix(day, mode) if kind == "normal" else alert_marker(day, mode)
+    base = marker_prefix(day, mode) if kind == "normal" else (
+        pending_marker(day, mode) if kind == "pending" else alert_marker(day, mode))
     target = re.escape(base) + ("[a-f0-9]{12}" if kind == "normal" else "")
     candidates: dict[str, list[dict]] = {}
     for item in artifacts["artifacts"]:

@@ -763,3 +763,29 @@ def validate_fear_publication(payload: dict[str, Any]) -> None:
         raise ValueError("missing Fear requires an exact partial publication manifest")
 
 
+def pending_close_payload(payload: dict[str, Any]) -> bool:
+    """An original close missing only Fear is distinct from a complete ledger."""
+    fields = {"pending_fear_digest", "pending_fear_parent_digest"}
+    if not fields.intersection(payload):
+        return False
+    if (not fields <= payload.keys() or payload.get("publication_mode") != "close_confirmed"
+            or payload.get("status") != "partial" or payload.get("signal_completeness") != "partial"
+            or payload.get("market_date") != payload.get("completed_day")
+            or payload.get("market_date", "") < "2026-12-02"
+            or any(re.fullmatch(r"[a-f0-9]{64}", str(payload.get(key))) is None
+                   for key in (*fields, "digest"))
+            or payload["pending_fear_parent_digest"] != payload["digest"]
+            or set(payload.get("incomplete_components") or []) != {
+                "IC.grid", "IC.total_futures", "IM.grid", "IM.total_futures"}
+            or set(payload.get("signals") or {}) != {"IC", "IM"}):
+        raise ValueError("invalid original pending close publication identity")
+    day = date.fromisoformat(payload["market_date"])
+    if payload.get("verified_day") != adjacent_session(day, -1).isoformat():
+        raise ValueError("pending close ledger must point to the preceding verified session")
+    validate_fear_publication(payload)
+    if any(s.get("grid_action") != "UNCONFIRMED" or s.get("fear_greed_index") is not None
+           for s in payload["signals"].values()):
+        raise ValueError("pending close requires both original grid decisions to remain unconfirmed")
+    return True
+
+

@@ -12,6 +12,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import build_ic_im_v1_4_digest as digest
 import ic_im_v1_4_delivery_contract as contract
 import prepare_ic_im_v1_4_marker as marker
+import ic_im_v1_4_mail_transaction as mail
+from datetime import date
+from check_ic_im_v1_4_delivery import expected_identity_for_day, marker_prefix
 
 
 def payload(monkeypatch, source="csv", missing=False):
@@ -51,6 +54,31 @@ def payload(monkeypatch, source="csv", missing=False):
     saved["jiu_reference"] = dict(jiu_fear_greed_index=2.28, jiu_data_date="2026-10-08",
         jiu_retrieved_at=clock.isoformat(), jiu_status="reference_only", jiu_reference_only=True)
     return saved
+
+
+def test_pending_close_has_its_own_noncomplete_delivery_transaction(monkeypatch):
+    data = payload(monkeypatch, missing=True)
+    day = date(2026, 12, 2)
+    build, revision = expected_identity_for_day(day)
+    data.update(market_date=str(day), completed_day=str(day), verified_day="2026-12-01",
+                publication_mode="close_confirmed", build=build, delivery_revision=revision,
+                digest="a"*64, pending_fear_digest="b"*64, pending_fear_parent_digest="a"*64)
+    assert contract.pending_close_payload(data)
+    with pytest.raises(ValueError, match="complete delivery marker"):
+        marker.marker_name(data)
+    transaction = mail.build_transaction(data, b"pending report", day, "close_confirmed", "pending")
+    assert transaction["marker_name"] == mail.pending_marker(day, "close_confirmed")
+    assert transaction["marker_name"] != marker_prefix(day, "close_confirmed") + "a"*12
+    artifacts = {"artifacts": [{"name": transaction["marker_name"], "expired": False}]}
+    assert mail.check_transaction(artifacts, day, "close_confirmed", "pending", None) == ("delivered", None)
+    assert mail.check_transaction(artifacts, day, "close_confirmed", "normal", None) == ("due", None)
+    for altered in ({"verified_day": str(day)}, {"pending_fear_parent_digest": "c"*64},
+                    {"status": "ok"}, {"publication_mode": "realtime"}):
+        with pytest.raises(ValueError):
+            contract.pending_close_payload({**data, **altered})
+    stale = {k: v for k, v in data.items() if not k.startswith("pending_fear_")}
+    with pytest.raises(ValueError, match="original pending checkpoint"):
+        marker.marker_name(stale)
 
 
 @pytest.mark.parametrize("source", ["csv", "page"])
