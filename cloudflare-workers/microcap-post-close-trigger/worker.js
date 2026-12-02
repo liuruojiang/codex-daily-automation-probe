@@ -20,6 +20,9 @@ const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, mil
 
 function dispatchKey(workflow, inputs, scheduledTime) {
   if (workflow === ICIM_WORKFLOW) {
+    if (inputs.preopen === true) {
+      return `icim-preopen-${new Date(scheduledTime).toISOString().slice(0, 10)}`;
+    }
     // This cron is 12:00 UTC, so UTC and Beijing have the same calendar date.
     return `icim-close-${new Date(scheduledTime).toISOString().slice(0, 10)}`;
   }
@@ -121,6 +124,12 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
 
 export default {
   async scheduled(controller, env, ctx) {
+    if (controller.cron === "0 1 * * *" && env.ICIM_PREOPEN_ENABLED === "true") {
+      const weekday = new Date(controller.scheduledTime).getUTCDay();
+      if (weekday >= 1 && weekday <= 5) {
+        ctx.waitUntil(dispatchWorkflow(env, ICIM_WORKFLOW, {preopen: true}, controller.scheduledTime));
+      }
+    }
     // Activation follows a verified seed and no-send acceptance. The existing
     // 16:00 route remains the sole route until this explicit deployment flag.
     if (controller.cron === "10 7 * * MON-FRI") {

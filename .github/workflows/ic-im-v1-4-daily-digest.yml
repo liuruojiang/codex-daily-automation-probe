@@ -6,12 +6,18 @@ on:
     # 12:00 UTC = 20:00 Asia/Shanghai.  Cloudflare is the normal external
     # trigger; this remains a secondary GitHub fallback.
     - cron: "0 12 * * *"
+    - cron: "45 0 * * 1-5"
+    - cron: "12 1 * * 1-5"
   workflow_dispatch:
     inputs:
       dispatch_key:
         description: "Original external 20:00 slot, as icim-close-YYYY-MM-DD"
         required: false
         type: string
+      preopen:
+        description: "Verify a pending previous close on its trading morning without SMTP"
+        type: boolean
+        default: false
       ledger_only:
         description: "Repair and persist the verified close ledger without SMTP, send intent or delivered marker"
         required: false
@@ -45,7 +51,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preopen:
+    if: inputs.preopen == true || github.event.schedule == '45 0 * * 1-5' || github.event.schedule == '12 1 * * 1-5'
+    uses: ./.github/workflows/ic-im-v1-4-preopen.yml
+
   preflight:
+    if: inputs.preopen != true && github.event.schedule != '45 0 * * 1-5' && github.event.schedule != '12 1 * * 1-5'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     outputs:
@@ -202,7 +213,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: liuruojiang/ic-im-rolling-arbitrage
-          ref: 43cf44bc554673842ff28d7138c5e9e2c05fc17c
+          ref: 71b95e81f877ee714ae94be162a6be63937cdaf8
           path: strategy
 
       - name: Record exact ICIM strategy revision
@@ -217,7 +228,7 @@ jobs:
         if: steps.delivery_gate.outputs.should_send == 'true'
         run: >-
           python automation/scripts/verify_icim_source_release.py
-          --strategy-root strategy --expected-strategy-sha 43cf44bc554673842ff28d7138c5e9e2c05fc17c
+          --strategy-root strategy --expected-strategy-sha 71b95e81f877ee714ae94be162a6be63937cdaf8
           --output strategy-artifacts/program-source.json
 
       - name: Install strategy dependencies
@@ -379,6 +390,16 @@ jobs:
           Path("strategy-artifacts/ledger-before.json").write_text(json.dumps(before))
           PY
 
+      - name: Restore original pending fear inputs for close catch-up
+        id: pending_inputs
+        if: steps.delivery_gate.outputs.should_send == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.external_schedule != true) || steps.calendar.outputs.trade_day == 'true')
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_DAY: ${{ steps.calendar.outputs.target_day }}
+        run: |
+          python automation/scripts/icim_pending_fear_artifact.py --state-dir state --target-day "$TARGET_DAY"
+          if [[ ! -f "state/pending_fear/$TARGET_DAY.json" ]]; then echo "target_absent=true" >> "$GITHUB_OUTPUT"; fi
+
       - name: Run IC/IM signal
         if: steps.delivery_gate.outputs.should_send == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.external_schedule != true) || steps.calendar.outputs.trade_day == 'true')
         id: run_signal
@@ -409,14 +430,23 @@ jobs:
           echo "exit_code=${status}" >> "${GITHUB_OUTPUT}"
           exit 0
 
+      - name: Save original pending fear checkpoint
+        if: always() && steps.pending_inputs.outputs.target_absent == 'true' && steps.run_signal.outputs.exit_code != '' && steps.publication_mode.outputs.mode == 'close_confirmed' && hashFiles(format('state/pending_fear/{0}.json', steps.calendar.outputs.target_day)) != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ic-im-v1-4-r1-pending-fear-${{ steps.calendar.outputs.target_day }}
+          path: state/pending_fear/${{ steps.calendar.outputs.target_day }}.json
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Build Gmail digest
         id: build_digest
         if: always() && steps.delivery_gate.outputs.should_send == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.external_schedule != true) || steps.calendar.outputs.trade_day == 'true') && steps.run_signal.outcome != 'skipped'
         run: |
           python automation/scripts/build_ic_im_v1_4_digest.py \
             --result strategy-artifacts/result.json \
-            --source-provenance strategy-artifacts/program-source.json --expected-source-sha 43cf44bc554673842ff28d7138c5e9e2c05fc17c \
-            --expected-source-release 20261202-fear-formal-page-v1 \
+            --source-provenance strategy-artifacts/program-source.json --expected-source-sha 71b95e81f877ee714ae94be162a6be63937cdaf8 \
+            --expected-source-release 20261202-same-session-fear-v1 \
             --out-dir mail-artifacts \
             --subject-prefix "${{ steps.calendar.outputs.catchup == 'true' && '补跑' || steps.delivery_gate.outputs.subject_prefix }}"
 

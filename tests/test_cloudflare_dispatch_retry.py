@@ -47,7 +47,8 @@ const work = [];
 let error = '';
 try {
   await worker.scheduled({cron: scenario.cron, scheduledTime: scenario.scheduledTime || Date.parse('2026-11-06T01:00:00Z')},
-    scenario.missingToken ? {} : {GITHUB_TOKEN: 'isolated-test-only', MEMBER_DAILY_ENABLED: scenario.memberDaily ? 'true' : 'false'},
+    scenario.missingToken ? {} : {GITHUB_TOKEN: 'isolated-test-only', MEMBER_DAILY_ENABLED: scenario.memberDaily ? 'true' : 'false',
+      ICIM_PREOPEN_ENABLED: scenario.icimPreopen ? 'true' : 'false'},
     {waitUntil: promise => work.push(promise)});
   await Promise.all(work);
 } catch (failure) { error = String(failure.message); }
@@ -112,6 +113,15 @@ def test_missing_credential_never_sends():
     result = execute(missingToken=True)
     assert result["calls"] == []
     assert "Missing GITHUB_TOKEN" in result["error"]
+
+
+def test_preopen_uses_distinct_dated_key_and_keeps_the_other_0900_routes():
+    result = execute(cron="0 1 * * *", succeedOn=1, icimPreopen=True, memberDaily=True)
+    calls = {c["url"].split("/")[-2]: c["body"]["inputs"] for c in result["calls"]}
+    assert not result["error"] and len(calls) == 3
+    assert calls["ic-im-v1-4-daily-digest.yml"] == {"preopen": True, "dispatch_key": "icim-preopen-2026-11-06"}
+    assert calls["microcap-member-maintenance.yml"]["task"] == "maintenance"
+    assert calls["ai-hot-digest.yml"] == {"send_email": True}
 
 
 def test_unknown_cron_never_sends():

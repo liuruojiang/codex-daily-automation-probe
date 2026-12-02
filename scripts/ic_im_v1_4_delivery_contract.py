@@ -253,6 +253,9 @@ def _validation_clock() -> datetime:
 
 
 def validate_fear_clock(signal: dict[str, Any], day: date, mode: str) -> None:
+    validate_grid_deadline(signal, day)
+    if day >= date(2026, 12, 2) and not flexible_source(signal):
+        raise ValueError("网格需要信号日对应的百分位来源证据")
     if flexible_source(signal):
         validate_source_evidence(signal)
         return
@@ -552,6 +555,18 @@ def validate_source_evidence(signal: dict[str, Any], *, validation_clock: dateti
     if not flexible_source(signal):
         raise RuntimeError("恐贪取数修订身份无效")
     day = date.fromisoformat(str(signal.get("market_date"))[:10])
+    if signal.get("grid_decision_status") == "confirmed_preopen":
+        validate_grid_deadline(signal, day)
+        # Other legs keep their original evening timestamps. Validate the
+        # overnight source against the grid's actual morning decision time.
+        signal = {**signal, "signal_generated_at": signal["grid_decision_recorded_at"],
+                  "signal_generation_timing": "retrospective_replay"}
+    if day >= date(2026, 12, 2) and (
+        signal.get("fear_fallback_applied") is not False
+        or signal.get("fear_data_status") in {CLOSE_FALLBACK_STATUS, INTRADAY_FALLBACK_STATUS}
+        or (signal.get("fear_greed_index") is not None and signal.get("fear_data_date") != day.isoformat())
+    ):
+        raise RuntimeError("旧恐慌数据不得生成当前信号日的网格判断")
     stamps = {}
     for key in ("fear_fetch_started_at", "fear_retrieved_at", "fear_page_updated_at", "signal_generated_at"):
         value = signal.get(key)
@@ -663,6 +678,10 @@ def validate_source_evidence(signal: dict[str, Any], *, validation_clock: dateti
         raise RuntimeError("恐贪来源最新日期非法")
     if selected == "page" and signal.get("fear_page_data_date") != data_day.isoformat():
         raise RuntimeError("网页单点数据日与选中值不符")
+    if (day >= date(2026, 12, 2) and signal.get("close_confirmed") is True
+            and "page" in available and signal.get("fear_page_data_date") == day.isoformat()
+            and stamps["fear_page_updated_at"] <= datetime.combine(day, time(15), tzinfo=BEIJING)):
+        raise RuntimeError("当日网页仅有盘中更新，收盘网格须等待合格当日观察")
     carried = status in {CLOSE_FALLBACK_STATUS, INTRADAY_FALLBACK_STATUS}
     if type(signal.get("fear_fallback_applied")) is not bool or carried != signal.get("fear_fallback_applied"):
         raise RuntimeError("恐贪沿用状态与标识矛盾")
@@ -684,11 +703,49 @@ def validate_source_evidence(signal: dict[str, Any], *, validation_clock: dateti
         raise RuntimeError("非双侧一致必须披露提示")
 
 
+def validate_grid_deadline(signal: dict[str, Any], day: date) -> None:
+    status = signal.get("grid_decision_status")
+    if status is None:
+        return
+    if status not in {"expired_preopen_no_trade", "confirmed_preopen"}:
+        raise ValueError("unknown grid deadline status")
+    deadline = datetime.combine(adjacent_session(day), time(9, 30), tzinfo=BEIJING)
+    recorded = datetime.fromisoformat(str(signal.get("grid_decision_recorded_at")))
+    generated = datetime.fromisoformat(str(signal.get("signal_generated_at")))
+    if (day < date(2026, 12, 2) or not flexible_source(signal) or signal.get("close_confirmed") is not True
+            or signal.get("fear_fallback_applied") is not False
+            or signal.get("grid_decision_deadline") != deadline.isoformat()
+            or str(signal.get("next_trade_date")) != deadline.date().isoformat()
+            or generated.utcoffset() is None or generated.astimezone(BEIJING).date() != day
+            or recorded.utcoffset() is None or generated > recorded
+            or recorded > _validation_clock()
+            or re.fullmatch(r"[a-f0-9]{64}", str(signal.get("grid_pending_digest"))) is None):
+        raise ValueError("invalid grid deadline evidence")
+    if status == "confirmed_preopen":
+        retrieved = datetime.fromisoformat(str(signal.get("fear_retrieved_at")))
+        started = datetime.fromisoformat(str(signal.get("fear_fetch_started_at")))
+        if (retrieved.utcoffset() is None or started.utcoffset() is None or not started <= retrieved <= recorded < deadline
+                or started.astimezone(BEIJING).date() != deadline.date()
+                or signal.get("fear_data_date") != day.isoformat() or signal.get("fear_greed_index") is None):
+            raise ValueError("grid confirmation missed the opening deadline")
+    elif (recorded < deadline or signal.get("grid_action") != "HOLD"
+          or signal.get("fear_greed_index") is not None or signal.get("fear_data_date") is not None
+          or signal.get("grid_current") not in (0.0, 0.5) or signal.get("grid_target") != signal["grid_current"]
+          or signal.get("grid_entry_source_current") not in {"none", "valuation_only", "fear_only", "both"}
+          or signal.get("grid_entry_source_target") != signal["grid_entry_source_current"]
+          or signal.get("grid_transition_reason") != status):
+        raise ValueError("expired grid must preserve positions and entry source")
+
+
 def validate_fear_publication(payload: dict[str, Any]) -> None:
     """A missing feed cannot be promoted to a complete publication or marker."""
     signals = payload.get("signals") or {}
     missing = []
     for product, signal in signals.items():
+        if isinstance(signal, dict) and signal.get("grid_decision_status") in {"expired_preopen_no_trade", "confirmed_preopen"}:
+            validate_grid_deadline(signal, date.fromisoformat(str(signal["market_date"])[:10]))
+            validate_source_evidence(signal)
+            continue
         if not isinstance(signal, dict) or not flexible_source(signal) or signal.get("fear_greed_index") is not None:
             continue
         missing.extend([f"{product}.grid", f"{product}.total_futures"])
