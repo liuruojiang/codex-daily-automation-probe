@@ -24,12 +24,13 @@ import uuid
 from prepare_microcap_local import atomic, encode, sha, writer_lock
 
 LEGACY_P11 = '106e2046e81f8963db2ecd9fc063b5e193d775ff'
-RUNTIME = 'ff18aa5e1284d2a7148e18e2d962bd8f1fd50532'
+RUNTIME = 'e4aa952b13edcf33f5099f943d3ba993f48e978d'
+DEC01_RUNTIME = 'ff18aa5e1284d2a7148e18e2d962bd8f1fd50532'
 NOV27_SOURCE_RUNTIME = '163f208187f5e84232b05c9f54f84fed95d88e38'
 NOV30_SOURCE_RUNTIME = '69189be6aa72d68c8ae9bb71eb28f5fa5b57778f'
 NOV26_SOURCE_RUNTIME = '0051d4c185e3c695494c7fc9486934fc4d987805'
 LEGACY_P2 = '3fe2e15ee9e3f2ee7e25bbc328479f1fd9910d36'
-SOURCE_RUNTIMES = frozenset({RUNTIME,NOV27_SOURCE_RUNTIME,NOV30_SOURCE_RUNTIME,NOV26_SOURCE_RUNTIME,LEGACY_P11,'39c08829b43c8399bd6793d715de42cc67cd0d63','d09b53af78767370a7ecb2bf4ebe6e3527d2eacc','52214f002a8b83ab602a90fd40cc48336a7ce51a','f2ded1092aa11a1061b52aaf468ebcd5d2ce17a5','e3c855f980e503372fd9fc4268aeea2aa4b5aeeb','ae439a1eec4dae5729483f43356473bcb9b1dff1','3344e403ff01e17ef45b745a704a240e0917720b',LEGACY_P2,'f6970d665d5c7a39b37c866cf13dc3d4cb8fdcc5','be89e87a0da728b27be0308d7c4c9e57a212b815','a016ce27ea86fca1fa0b5199f802b198c0ed99de',
+SOURCE_RUNTIMES = frozenset({RUNTIME,DEC01_RUNTIME,NOV27_SOURCE_RUNTIME,NOV30_SOURCE_RUNTIME,NOV26_SOURCE_RUNTIME,LEGACY_P11,'39c08829b43c8399bd6793d715de42cc67cd0d63','d09b53af78767370a7ecb2bf4ebe6e3527d2eacc','52214f002a8b83ab602a90fd40cc48336a7ce51a','f2ded1092aa11a1061b52aaf468ebcd5d2ce17a5','e3c855f980e503372fd9fc4268aeea2aa4b5aeeb','ae439a1eec4dae5729483f43356473bcb9b1dff1','3344e403ff01e17ef45b745a704a240e0917720b',LEGACY_P2,'f6970d665d5c7a39b37c866cf13dc3d4cb8fdcc5','be89e87a0da728b27be0308d7c4c9e57a212b815','a016ce27ea86fca1fa0b5199f802b198c0ed99de',
     '706af7ea9186bdb9b3948738deb5a5afda7a331e','63c7b16d77600c4aa9dadf58b86d31e034477e44'})
 BOOTSTRAP_RUNTIMES = {*SOURCE_RUNTIMES, '140b9c192e65a2b36a6b02106496e89f1143a4a6',
                       '24a41867408ebee570349de46d3ae37bcff2a6d4',
@@ -1084,6 +1085,61 @@ def pd_read_names(raw):
     return mapping
 
 
+def reuse_dec02_stock_receipts(previous, journal, symbols):
+    """Rebind exact original stock receipts for the notice-only producer cutover."""
+    from contextlib import ExitStack
+
+    previous = Path(previous).resolve()
+    context = journal.context
+    if (context['target'] != '2026-12-02' or context['runtime_sha'] != RUNTIME
+            or previous == journal.directory or previous.name != context['target']
+            or previous.parent.name != 'runs'):
+        raise ValueError('Stock receipt re-use requires the exact December 2 cutover')
+    state = previous.parent.parent
+    with ExitStack() as locks:
+        for name in ('writer.lock', 'worker-slot-0.lock', 'worker-slot-1.lock', 'price-worker.lock'):
+            locks.enter_context(writer_lock(state / name))
+        original_path = previous / 'result.json'
+        original_raw = original_path.read_bytes()
+        original = json.loads(original_raw)
+        old_context = original['context']
+        stock_identity = ('native_sources', 'target', 'scope_sha256', 'master_sha256',
+                          'observation_floor', 'observation_owner_date')
+        if (old_context['runtime_sha'] != DEC01_RUNTIME
+                or sorted(original['symbols']) != sorted(symbols)
+                or any(context[k] != old_context[k] for k in stock_identity)):
+            raise ValueError('Stock receipt source, date, observation or scope differs')
+        receipts, closure = {}, {}
+        for s in symbols:
+            for role in ('price', 'share', 'ratio'):
+                key = s + '-' + role
+                path = previous / (key + '.json')
+                raw = path.read_bytes()
+                record = json.loads(raw)
+                files = record.get('files')
+                if (record.get('key') != key or record.get('status') != 'complete'
+                        or record.get('context') != old_context or not isinstance(files, dict) or not files):
+                    raise ValueError('Missing finished stock proof for ' + key)
+                for name, digest in files.items():
+                    if name in closure and closure[name] != digest:
+                        raise ValueError('Conflicting stock proof for ' + name)
+                    closure[name] = digest
+                receipts[path] = (raw, record)
+        if hashes(journal.root, closure) != closure:
+            raise ValueError('Ordinary stock inputs differ from the original verified bytes')
+        if original_path.read_bytes() != original_raw or any(p.read_bytes() != data[0] for p, data in receipts.items()):
+            raise ValueError('Original stock receipt changed during readback')
+        for source, (raw, record) in receipts.items():
+            resumed = dict(record, context=context, reused_from=dict(
+                path=str(source), sha256=sha(raw), runtime_sha=DEC01_RUNTIME))
+            atomic(journal.directory / source.name, encode(resumed))
+        print(f'[scoped-maintenance] reused {len(receipts)} original stock receipts without invoking workers', flush=True)
+        return dict(schema='microcap_scoped_maintenance_v1', status='running', target=context['target'],
+            scope_sha256=context['scope_sha256'], total=300, processed=300, complete=300, failures={},
+            reused_stages=len(receipts), original_stock_dispatch_id=original['dispatch_id'],
+            original_stock_result_sha256=sha(original_raw), production_outputs_changed=False)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('action', choices=('bootstrap', 'run'))
@@ -1094,6 +1150,7 @@ def main(argv=None):
     p.add_argument('--as-of', required=True)
     p.add_argument('--notice-source-root', type=Path)
     p.add_argument('--resume-notice-generation', type=Path)
+    p.add_argument('--reuse-verified-stock-from', type=Path)
     args = p.parse_args(argv)
     root, state = args.root.resolve(), args.state_root.resolve()
     actual_runtime=validate_runtime(root, args.protected_root)
@@ -1158,7 +1215,10 @@ def main(argv=None):
         # exact reviewed plan and a new independent observation-day corroboration.
         # This opts collection into that narrow protocol, never an as-of waiver.
         os.environ.setdefault('MICROCAP_SHARE_LATER_QUOTE_CORROBORATION', '1')
-        progress = run_workers(root, state, symbols, context)
+        if args.reuse_verified_stock_from is not None:
+            progress = reuse_dec02_stock_receipts(args.reuse_verified_stock_from, journal, symbols)
+        else:
+            progress = run_workers(root, state, symbols, context)
         progress['notice_status'] = notice['status']
         failures = progress['failures']
         # ST uses the unchanged native staged transaction over this checkout's
