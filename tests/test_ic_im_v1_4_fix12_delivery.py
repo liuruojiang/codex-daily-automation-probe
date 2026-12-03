@@ -94,6 +94,9 @@ def test_fix12_ordinary_plan_allows_long_put_resize_while_selling_put():
 def test_fix12_pinned_manifest_is_bound_in_the_mail_builder(tmp_path):
     path = Path(__file__).resolve().parents[1] / "docs/ic_im_fix12_adversarial_repair_20261203_v4_manifest.json"
     raw = path.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == (
+        "4d0bccfedff95b39b9c78dc0421af0ae620375601dd5926fbd4d53fdc5697aaa"
+    )
     manifest = json.loads(raw)
     sha = "a" * 40
     provenance = {
