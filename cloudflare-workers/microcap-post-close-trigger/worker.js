@@ -1,7 +1,9 @@
 const REPOSITORY = "liuruojiang/codex-daily-automation-probe";
-const SUBA_REPOSITORY = "liuruojiang/multi-asset-allocation";
+const ASHARE_REPOSITORY = "liuruojiang/multi-asset-allocation";
 const SUBA_WORKFLOW = "a-share-suba-close.yml";
-const SUBA_CRON = "30 9,10 * * MON-FRI";
+const PORTFOLIO_WORKFLOW = "a-share-portfolio-close.yml";
+const LEGACY_SUBA_CRON = "30 9,10 * * MON-FRI";
+const ASHARE_CRON = "30,50 9,10,12 * * MON-FRI";
 const EXISTING_CHINA_CLOSES_CRON = "0 8,12 * * MON-FRI";
 const WORKFLOWS_BY_CRON = {
   "0 8 * * MON-FRI": ["microcap-realtime-digest.yml"],
@@ -23,8 +25,8 @@ const ICIM_WORKFLOW = "ic-im-v1-4-daily-digest.yml";
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 function dispatchKey(workflow, inputs, scheduledTime) {
-  if (workflow === SUBA_WORKFLOW) {
-    // Both Sub-A slots fall on the same UTC and Beijing calendar date.
+  if (workflow === SUBA_WORKFLOW || workflow === PORTFOLIO_WORKFLOW) {
+    // All A-share close slots share the same UTC and Beijing calendar date.
     return new Date(scheduledTime).toISOString().slice(0, 10);
   }
   if (workflow === ICIM_WORKFLOW) {
@@ -40,11 +42,11 @@ function dispatchKey(workflow, inputs, scheduledTime) {
 }
 
 function githubTarget(env, workflow) {
-  const suba = workflow === SUBA_WORKFLOW;
-  const token = suba ? env.ASHARE_GITHUB_TOKEN : env.GITHUB_TOKEN;
-  if (!token) throw new Error(`Missing ${suba ? "ASHARE_GITHUB_TOKEN" : "GITHUB_TOKEN"} secret`);
+  const ashare = workflow === SUBA_WORKFLOW || workflow === PORTFOLIO_WORKFLOW;
+  const token = ashare ? env.ASHARE_GITHUB_TOKEN : env.GITHUB_TOKEN;
+  if (!token) throw new Error(`Missing ${ashare ? "ASHARE_GITHUB_TOKEN" : "GITHUB_TOKEN"} secret`);
   return {
-    repo: suba ? SUBA_REPOSITORY : REPOSITORY,
+    repo: ashare ? ASHARE_REPOSITORY : REPOSITORY,
     headers: {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${token}`,
@@ -61,6 +63,7 @@ async function reconcileDispatch(env, workflow, key, scheduledTime) {
   const since = new Date(scheduledTime - 60000).toISOString();
   const { repo, headers } = githubTarget(env, workflow);
   const displayTitle = workflow === SUBA_WORKFLOW ? `Sub-A same-session recovery ${key}`
+    : workflow === PORTFOLIO_WORKFLOW ? `A-share portfolio delivery ${key}`
     : `${workflow === ICIM_WORKFLOW ? "icim" : "microcap"}-dispatch:${key}`;
   const url = `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?event=workflow_dispatch&branch=main&per_page=100&created=${encodeURIComponent(">=" + since)}`;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
@@ -96,6 +99,8 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
   const key = dispatchKey(workflow, inputs, scheduledTime);
   if (workflow === SUBA_WORKFLOW) {
     inputs = { validation_only: false, recover_current_session: key };
+  } else if (workflow === PORTFOLIO_WORKFLOW) {
+    inputs = { date: key, deliver_portfolio: true };
   } else if (key) {
     inputs = { ...inputs, dispatch_key: key };
   }
@@ -172,8 +177,15 @@ async function dispatchSuba(env, scheduledTime) {
 export default {
   async scheduled(controller, env, ctx) {
     const clock = new Date(controller.scheduledTime);
-    if (controller.cron === SUBA_CRON) {
-      if (env.SUBA_ENABLED === "true") ctx.waitUntil(dispatchSuba(env, controller.scheduledTime));
+    if (controller.cron === ASHARE_CRON || controller.cron === LEGACY_SUBA_CRON) {
+      const hour = clock.getUTCHours();
+      const minute = clock.getUTCMinutes();
+      if ((hour === 9 || hour === 10) && minute === 30 && env.SUBA_ENABLED === "true") {
+        ctx.waitUntil(dispatchSuba(env, controller.scheduledTime));
+      } else if (controller.cron === ASHARE_CRON && hour === 12 && (minute === 30 || minute === 50)
+                 && env.PORTFOLIO_ENABLED === "true") {
+        ctx.waitUntil(dispatchWorkflow(env, PORTFOLIO_WORKFLOW, {}, controller.scheduledTime));
+      }
       return;
     }
     if (controller.cron === "0 1 * * *" && env.ICIM_PREOPEN_ENABLED === "true") {

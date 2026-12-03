@@ -7,10 +7,12 @@ const { default: worker } = await import("data:text/javascript;base64," + source
 
 const SUBA_PATH = "/repos/liuruojiang/multi-asset-allocation/actions/";
 const SUBA_CRON = "30 9,10 * * MON-FRI";
+const ASHARE_CRON = "30,50 9,10,12 * * MON-FRI";
 const env = {
   GITHUB_TOKEN: "fixture-existing",
   ASHARE_GITHUB_TOKEN: "fixture-suba",
   SUBA_ENABLED: "true",
+  PORTFOLIO_ENABLED: "true",
   MEMBER_DAILY_ENABLED: "true",
 };
 
@@ -100,4 +102,44 @@ test("the grouped cron keeps Microcap and IC/IM on their original repository and
     [base + "microcap-member-daily.yml/dispatches", "Bearer fixture-existing"],
     [base + "ic-im-v1-4-daily-digest.yml/dispatches", "Bearer fixture-existing"],
   ]);
+});
+
+test("the A-share cron dispatches only the intended Sub-A and portfolio slots", async (t) => {
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (target, options) => {
+    if (options.method !== "POST") return Response.json({ artifacts: [], total_count: 0 });
+    assert.equal(options.headers.Authorization, "Bearer fixture-suba");
+    posts.push([new URL(target).pathname, JSON.parse(options.body).inputs]);
+    return new Response(null, { status: 204 });
+  });
+  for (const time of ["09:30", "09:50", "10:30", "10:50", "12:30", "12:50"]) {
+    await scheduled(ASHARE_CRON, `2026-12-03T${time}:00Z`);
+  }
+  await scheduled(ASHARE_CRON, "2026-12-03T12:30:00Z", { ...env, PORTFOLIO_ENABLED: "false" });
+  const suba = [SUBA_PATH + "workflows/a-share-suba-close.yml/dispatches",
+    { validation_only: false, recover_current_session: "2026-12-03" }];
+  const portfolio = [SUBA_PATH + "workflows/a-share-portfolio-close.yml/dispatches",
+    { date: "2026-12-03", deliver_portfolio: true }];
+  assert.deepEqual(posts, [suba, suba, portfolio, portfolio]);
+});
+
+test("an ambiguous portfolio dispatch accepts only the same dated workflow slot", async (t) => {
+  let posts = 0;
+  t.mock.method(globalThis, "fetch", async (target, options) => {
+    const url = new URL(target);
+    assert.ok(url.pathname.startsWith(SUBA_PATH + "workflows/a-share-portfolio-close.yml/"));
+    if (options.method === "POST") {
+      posts += 1;
+      return new Response(null, { status: 503 });
+    }
+    assert.equal(url.searchParams.get("created"), ">=2026-12-03T12:49:00.000Z");
+    return Response.json({ workflow_runs: [{
+      display_title: "A-share portfolio delivery 2026-12-03",
+      event: "workflow_dispatch", head_branch: "main", created_at: "2026-12-03T12:50:03Z",
+      path: ".github/workflows/a-share-portfolio-close.yml",
+      repository: { full_name: "liuruojiang/multi-asset-allocation" },
+    }] });
+  });
+  await scheduled(ASHARE_CRON, "2026-12-03T12:50:00Z");
+  assert.equal(posts, 1);
 });
