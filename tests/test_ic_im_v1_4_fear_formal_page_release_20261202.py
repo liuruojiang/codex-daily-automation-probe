@@ -84,7 +84,7 @@ def test_current_failure_cannot_omit_bound_diagnostic(tmp_path):
 def test_production_and_readiness_preserve_the_same_release_and_pin():
     daily = (ROOT / ".github/workflows/ic-im-v1-4-daily-digest.yml").read_text()
     ready = (ROOT / ".github/workflows/ic-im-v1-4-delivery-readiness.yml").read_text()
-    current_release = "20261202-same-session-fear-v2"
+    current_release = "20261203-fix12-adversarial-repair-v4"
     assert daily.count("--expected-source-release " + current_release) == 1
     assert ready.count("--expected-source-release " + current_release) == 1
     pins = re.findall(r"repository: liuruojiang/ic-im-rolling-arbitrage\s+ref: ([0-9a-f]{40})\b", daily)

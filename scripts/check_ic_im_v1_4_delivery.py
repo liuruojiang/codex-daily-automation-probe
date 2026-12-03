@@ -34,6 +34,9 @@ FIX9_BUILD = "v1.4-20260929-r1-ordinaryput-open-ic-seller-mom120-fix9"
 FIX9_DELIVERY_REVISION = "20260929-v14-ordinary-put-open-ic-seller-mom120-fix9"
 FIX10_BUILD = "v1.4-20261008-r1-fear-grid25-50-fix10"
 FIX10_DELIVERY_REVISION = "20261008-v14-fear-grid25-50-fix10"
+FIX12_EFFECTIVE_DATE = date(2026, 12, 3)
+FIX12_BUILD = "v1.4-20261203-r1-im-volume-seller-hedge-tight-grid-fix12"
+FIX12_DELIVERY_REVISION = "20261203-v14-im-volume-seller-hedge-tight-grid-fix12"
 FIX11_BUILD = "v1.4-20261008-r1-ic-csi500-abs40-fix11"
 FIX11_DELIVERY_REVISION = "20261008-v14-ic-csi500-abs40-fix11"
 FIX6_BUILD = "v1.4-20260926-r1-coreput3x-fixedshort95-fix6-nocall-repeatroll-iciv30-qdelta05"
@@ -69,6 +72,8 @@ FIX11_IDENTITY_TAG = hashlib.sha256(
 
 
 def expected_identity_for_day(value: date) -> tuple[str, str]:
+    if value >= FIX12_EFFECTIVE_DATE:
+        return FIX12_BUILD, FIX12_DELIVERY_REVISION
     if value >= IC_CSI500_EFFECTIVE_DATE:
         return FIX11_BUILD, FIX11_DELIVERY_REVISION
     if value >= FEAR_GRID_EFFECTIVE_DATE:
@@ -86,11 +91,8 @@ def marker_prefix(value: date, publication_mode: str) -> str:
     mode = publication_mode.strip().lower()
     if mode not in {"realtime", "close_confirmed"}:
         raise ValueError(f"unsupported publication mode: {publication_mode}")
-    tag = (LEGACY_IDENTITY_TAG if value < REPEAT_ROLL_EFFECTIVE_DATE else
-           FIX6_IDENTITY_TAG if value < PROFIT_OPEN_EFFECTIVE_DATE else
-           IDENTITY_TAG if value < ORDINARY_PUT_OPEN_EFFECTIVE_DATE else
-           FIX9_IDENTITY_TAG if value < FEAR_GRID_EFFECTIVE_DATE else
-           FIX10_IDENTITY_TAG if value < IC_CSI500_EFFECTIVE_DATE else FIX11_IDENTITY_TAG)
+    build, revision = expected_identity_for_day(value)
+    tag = hashlib.sha256(f"{build}\n{revision}".encode("utf-8")).hexdigest()[:12]
     return (
         f"ic-im-v1-4-{REVISION}-{tag}-{mode}-digest-delivered-"
         f"{value.isoformat()}-"

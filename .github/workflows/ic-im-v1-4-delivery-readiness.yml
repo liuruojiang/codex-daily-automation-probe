@@ -105,8 +105,8 @@ jobs:
           assert put_execution.REVISION == 'put_execution_order_and_short_basis_20261016_v1'
           assert put_execution.EFFECTIVE_DATE.isoformat() == '2026-10-16'
           assert maintenance_notice.REVISION == 'monthly_put_notice_20261016_v2'
-          assert bot.BUILD_ID == 'v1.4-20261008-r1-ic-csi500-abs40-fix11'
-          assert runner.DELIVERY_REVISION == '20261008-v14-ic-csi500-abs40-fix11'
+          assert bot.BUILD_ID == 'v1.4-20261203-r1-im-volume-seller-hedge-tight-grid-fix12'
+          assert runner.DELIVERY_REVISION == '20261203-v14-im-volume-seller-hedge-tight-grid-fix12'
           sha = subprocess.check_output(['git', '-C', 'strategy', 'rev-parse', 'HEAD'], text=True).strip()
           assert sha == os.environ['EXPECTED_STRATEGY_SHA']
           store = state.StateStore('readiness-state')
@@ -125,7 +125,7 @@ jobs:
                      'restored_verified_day': latest['verified_day'], 'restored_digest': latest['digest'],
                      'today_is_trade_day': bot._is_exchange_trading_day(clock.date()),
                      'signal_build_expected': bot.v14_policy.identity_for_signal_day(completed)[0],
-                     'prospective_fix11_signal_observed': False}
+                     'is_fix12_signal_day': completed >= bot.v14_policy.FIX12_EFFECTIVE_SIGNAL_DATE}
           Path('readiness-artifacts').mkdir()
           Path('readiness-artifacts/preflight.json').write_text(json.dumps(summary, indent=2))
           with open(os.environ['GITHUB_ENV'], 'a') as env:
@@ -157,7 +157,7 @@ jobs:
             --max-sessions 20 --network-budget-per-product 180 --expected-market-date "$EXPECTED_MARKET_DAY"
       - name: Validate the normal digest and dated marker without publishing
         run: |
-          python automation/scripts/build_ic_im_v1_4_digest.py --result readiness-artifacts/result.json --source-provenance readiness-artifacts/program-source.json --expected-source-sha ${{ steps.pin.outputs.sha }} --expected-source-release 20261202-same-session-fear-v2 --out-dir readiness-mail
+          python automation/scripts/build_ic_im_v1_4_digest.py --result readiness-artifacts/result.json --source-provenance readiness-artifacts/program-source.json --expected-source-sha ${{ steps.pin.outputs.sha }} --expected-source-release 20261203-fix12-adversarial-repair-v4 --out-dir readiness-mail
           if python -c 'import json,sys;sys.exit(json.load(open("readiness-artifacts/result.json")).get("pending_fear_digest") is None)'; then
             python automation/scripts/icim_pending_fear_artifact.py --state-dir readiness-state --target-day "$COMPLETED_DAY" --strategy-root strategy --verify-only --result readiness-artifacts/result.json
             python - <<'PY'
