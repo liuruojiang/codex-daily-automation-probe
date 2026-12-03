@@ -322,7 +322,8 @@ jobs:
           elif [[ "$RUNTIME_SHA" == '4608a82dd7a4b3828440523a28e19e0b8e4cbbca' ||
                   "$RUNTIME_SHA" == 'e1e014b9af50eadaa9b52d6f881e3e0855ac4846' ||
                   "$RUNTIME_SHA" == 'c169efff1fc266d0b86e26e01a3257cbde382bb4' ||
-                  "$RUNTIME_SHA" == '1af499bbcce60eba035a4b932f74cd7c501d350a' ]]; then
+                  "$RUNTIME_SHA" == '1af499bbcce60eba035a4b932f74cd7c501d350a' ||
+                  "$RUNTIME_SHA" == '1c67da62445f1252deeffe5e1ed887f8625e2096' ]]; then
             python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" "${installed_check[@]}"
           else
             args+=(--review automation/config/microcap_exact_runtime_review_20261120.json --activation-receipt scoped-prepare/runtime-activation.json)
