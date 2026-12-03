@@ -2,10 +2,10 @@
   "schema": "microcap_local_maintenance_host_v1",
   "owner": "local",
   "scoped_inputs": {
-    "target": "2026-12-01",
-    "runtime_sha": "ff18aa5e1284d2a7148e18e2d962bd8f1fd50532",
-    "producer_commit": "ffda3e043d5b7359b9b3df2cee85ffdf5ccfdfeb",
-    "sha256": "d5260a5a458dc7f7c8be3c8d37cafb06fa32cf1eebf729cc426a94d49b3b2e61",
-    "url": "https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-local-sources-20261201-ff18aa5e/microcap-local-sources-morning-20261201-ff18aa5e.zip"
+    "target": "2026-12-02",
+    "runtime_sha": "e4aa952b13edcf33f5099f943d3ba993f48e978d",
+    "producer_commit": "30ebda3478775d03a4f04fe34d891ba653b48020",
+    "sha256": "ae34ed9ed0cf24e1cd89f1259d03b7a85401738e6356bd2bf3fdd54c8736517e",
+    "url": "https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-local-sources-20261202-e4aa952b/microcap-local-sources-morning-20261202-e4aa952b.zip"
   }
 }
