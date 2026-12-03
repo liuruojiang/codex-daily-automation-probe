@@ -130,11 +130,22 @@ def test_unknown_cron_never_sends():
     assert "Unexpected cron" in result["error"]
 
 
-def test_actual_config_keeps_both_weekday_beijing_clocks():
+def test_actual_config_keeps_existing_clocks_and_adds_suba():
     config = json.loads((WORKER.parent / "wrangler.jsonc").read_text(encoding="utf-8"))
     assert config["name"] == "china-post-close-digests"
-    assert set(config["triggers"]["crons"]) == {"0 8 * * MON-FRI", "0 12 * * MON-FRI", "30 21 * * *", "0 1 * * *", "10 7 * * MON-FRI"}
+    assert len(config["triggers"]["crons"]) == 5
+    assert set(config["triggers"]["crons"]) == {
+        "0 8,12 * * MON-FRI", "30 9,10 * * MON-FRI",
+        "30 21 * * *", "0 1 * * *", "10 7 * * MON-FRI",
+    }
+    assert config["vars"]["SUBA_ENABLED"] == "true"
     assert config["workers_dev"] is False and config["preview_urls"] is False
+
+
+def test_suba_worker_transport_regressions():
+    assert NODE, "Node is required for the Sub-A Worker transport audit"
+    subprocess.run([NODE, "--test", str(WORKER.with_name("worker.test.mjs"))],
+                   capture_output=True, encoding="utf-8", timeout=15, check=True)
 
 
 @pytest.mark.parametrize('cron', ['10 7 * * MON-FRI'])
