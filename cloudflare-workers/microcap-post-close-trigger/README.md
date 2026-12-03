@@ -8,8 +8,9 @@ All times below are Beijing / Asia/Shanghai (UTC+8):
 | 05:30 | Every day | ETF / asset allocation | 06:00 |
 | 09:00 | Every day | AI HOT | 09:30 |
 | 16:00 | Monday–Friday | Microcap, close-confirmed | Existing schedule |
-| 17:30, 18:30 | Monday–Friday | Sub-A, current-session close and follow-up mail | Existing Sub-A schedule |
+| 17:30, 18:30 | Monday–Friday | Sub-A, current-session close and follow-up mail | Owner dispatch |
 | 20:00 | Monday–Friday | IC/IM v1.4, close-confirmed | Existing schedule |
+| 20:30, 20:50 | Monday–Friday | A-share portfolio, first delivery and same-day follow-up | Owner dispatch |
 
 The two research digests use `send_email: true`; the China-market digests retain
 their publication-mode inputs. Cron expressions are UTC, so ETF's 21:30 UTC
@@ -22,12 +23,15 @@ not prove SMTP acceptance or inbox delivery.
 Deploy with the `GITHUB_TOKEN` Worker secret already set. The token needs only
 Actions read/write access to `liuruojiang/codex-daily-automation-probe`.
 
-Before enabling Sub-A, add `ASHARE_GITHUB_TOKEN` as a separate Worker secret.
+Before enabling Sub-A or portfolio delivery, add `ASHARE_GITHUB_TOKEN` as a separate Worker secret.
 It must be authenticated as the repository owner with Actions read/write on
 `liuruojiang/multi-asset-allocation` only. Sub-A production stays in GitHub
 and uses the same close-window guards, archive verification and mail receipts
 as the native schedule. The Worker checks for the day's archive before a
 dispatch and reconciles an ambiguous POST by its date and scheduled slot.
 
-The combined 08:00/12:00 UTC expression keeps the existing Microcap and IC/IM
-times while keeping the Worker at five Cron Triggers.
+Both portfolio slots submit the current Beijing date. GitHub serializes them
+and suppresses an unchanged edition by checking its previous send receipts.
+The combined A-share expression also wakes the Worker at 09:50 and 10:50 UTC;
+the handler returns immediately for those slots. The Worker remains at five
+Cron Triggers, with the Microcap and IC/IM times preserved.

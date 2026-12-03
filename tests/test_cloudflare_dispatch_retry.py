@@ -135,10 +135,11 @@ def test_actual_config_keeps_existing_clocks_and_adds_suba():
     assert config["name"] == "china-post-close-digests"
     assert len(config["triggers"]["crons"]) == 5
     assert set(config["triggers"]["crons"]) == {
-        "0 8,12 * * MON-FRI", "30 9,10 * * MON-FRI",
+        "0 8,12 * * MON-FRI", "30,50 9,10,12 * * MON-FRI",
         "30 21 * * *", "0 1 * * *", "10 7 * * MON-FRI",
     }
     assert config["vars"]["SUBA_ENABLED"] == "true"
+    assert config["vars"]["PORTFOLIO_ENABLED"] == "true"
     assert config["workers_dev"] is False and config["preview_urls"] is False
 
 
