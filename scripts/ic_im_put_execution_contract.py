@@ -8,6 +8,8 @@ import math
 import re
 from typing import Any
 
+from check_ic_im_v1_4_delivery import FIX12_EFFECTIVE_DATE
+
 REVISION = "put_execution_order_and_short_basis_20261016_v1"
 EFFECTIVE_DATE = date(2026, 10, 16)
 
@@ -76,12 +78,13 @@ def _plan(product: str, plan: Any, kind: str, day: date, is_session, adjacent_se
         elif action == "ENTER_SHORT_PUT":
             if previous.get("v14_route_state") != "future":
                 raise ValueError("short-Put entry must start from the fixed future")
-            expected.add(_identity(product, dict(contract=previous.get("post_core_contract"),
-                                                 security_id=None, kind="future")))
+            future = (plan.get("core_eod_contract") if signal >= FIX12_EFFECTIVE_DATE
+                      else previous.get("post_core_contract"))
+            expected.add(_identity(product, dict(contract=future, security_id=None, kind="future")))
             qty = previous.get("v14_core_put_qty", 0) if product == "IC" else previous.get("verified_core_put_qty_normalized", 0)
             if isinstance(qty, bool) or not isinstance(qty, (int, float)) or not math.isfinite(qty) or qty < 0:
                 raise ValueError("prior protective Put quantity is invalid")
-            if qty > 0:
+            if qty > 0 and signal < FIX12_EFFECTIVE_DATE:
                 expected.add(_identity(product, dict(contract=previous.get("v14_core_put_contract") if product == "IC" else previous.get("post_core_put_contract"),
                                                      security_id=previous.get("v14_core_put_security_id") if product == "IC" else None, kind="option")))
         else:
@@ -169,6 +172,9 @@ def validate_execution(product: str, signal: dict, *, is_session, adjacent_sessi
     if pending is not None:
         execution, _, new, qty = _plan(product, pending, "short_put", day, is_session, adjacent_session)
         held = (signal.get("v14_short_put_contract"), signal.get("v14_short_put_security_id"), "option")
+        if (day >= FIX12_EFFECTIVE_DATE and pending["action"] == "ENTER_SHORT_PUT"
+                and pending.get("core_eod_contract") != signal.get("core_eod_contract")):
+            raise ValueError("short-Put opening plan does not match the closing fixed future")
         if (execution <= day or signal.get("v14_route_state") != "short_put" or basis != "pending_dated_open"
                 or premium is not None or price_day is not None or held != new
                 or signal.get("v14_short_put_qty_normalized") != qty):

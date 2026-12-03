@@ -16,6 +16,8 @@ from functools import wraps
 import math
 import re
 from typing import Any
+
+from check_ic_im_v1_4_delivery import FIX12_EFFECTIVE_DATE
 from zoneinfo import ZoneInfo
 import ic_im_state_council_calendar_v1 as approved_calendar
 
@@ -435,6 +437,17 @@ def validate_quantities(product: str, signal: dict[str, Any]) -> None:
             total = f"total_put_{when}_qty_normalized"
         if total in signal and all(field in signal for field in put_legs):
             _same(signal[total], sum(signal[field] for field in put_legs), f"{product} Put {when} total")
+    if product == "IM" and date.fromisoformat(signal["market_date"]) >= FIX12_EFFECTIVE_DATE:
+        route = signal.get("v14_route_state", "future")
+        parent = signal.get("v13_parent_puts_per_full_core")
+        if type(parent) is not int or parent not in range(5):
+            raise ValueError("FIX12 IM core Put requires a valid ordinary parent tier")
+        core_target = 0.5 * parent
+        if route == "short_put" and not signal.get("v14_settlement_pending"):
+            core_target = min(core_target, signal["v14_short_put_qty_normalized"])
+        elif route not in {"future", "recovery_future"}:
+            core_target = 0.
+        _same(signal["core_put_target_qty_normalized"], core_target, "FIX12 IM ordinary core Put")
     for sleeve in ("total", "momentum"):
         field = f"{sleeve}_units_change"
         if field in signal and all(f"{sleeve}_units_{when}" in signal for when in ("current", "target")):
@@ -470,6 +483,7 @@ def validate_pending_plans(product: str, signal: dict[str, Any]) -> None:
         if flag in signal and type(signal[flag]) is not bool:
             raise ValueError(f"{product} {flag} must be boolean")
     route = signal.get("v14_route_state", "future")
+    fix12 = date.fromisoformat(signal["market_date"]) >= FIX12_EFFECTIVE_DATE
     if route not in {"future", "short_put", "assigned_etf", "cash_wait", "recovery_future"}:
         raise ValueError(f"{product} core route state is invalid")
     for kind in ("roll", "settlement"):
@@ -500,7 +514,7 @@ def validate_pending_plans(product: str, signal: dict[str, Any]) -> None:
                 raise ValueError("replayed ordinary Put plan creation is outside actual collection interval")
         if signal.get("option_monthly_reset_due"):
             raise ValueError(f"{product} ordinary Put plan conflicts with monthly maintenance")
-        if (route != "future" or signal.get("v14_profit_pending")
+        if ((not fix12 and route != "future") or signal.get("v14_profit_pending")
                 or signal.get("v14_action") in {"CORE_PUT_PROFIT3X_REENTER", "EXECUTE_CORE_PUT_PROFIT3X_REENTER"}):
             legs = plan.get("legs") if isinstance(plan, dict) else None
             core = legs.get("core") if isinstance(legs, dict) else None
@@ -509,8 +523,12 @@ def validate_pending_plans(product: str, signal: dict[str, Any]) -> None:
             # The digest's per-leg gate binds both unchanged core identities,
             # security IDs and quantities to the appropriate held stage.
     if signal.get("v14_profit_pending"):
-        if route != "future":
-            raise ValueError(f"{product} 3x plan requires the future core route")
+        protected_route = route == "future" or (
+            fix12 and (route == "recovery_future" or (product == "IC" and route == "assigned_etf")
+                       or (route == "short_put" and not signal.get("v14_settlement_pending")))
+        )
+        if not protected_route:
+            raise ValueError(f"{product} 3x plan requires a protected core route")
         maintenance_premium = signal.get("v14_core_put_target_entry_premium")
         # The producer retains an auditable unresolved plan if maintenance
         # has no price.  A completed priced monthly reset supersedes it.
