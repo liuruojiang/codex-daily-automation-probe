@@ -1,4 +1,8 @@
 const REPOSITORY = "liuruojiang/codex-daily-automation-probe";
+const SUBA_REPOSITORY = "liuruojiang/multi-asset-allocation";
+const SUBA_WORKFLOW = "a-share-suba-close.yml";
+const SUBA_CRON = "30 9,10 * * MON-FRI";
+const EXISTING_CHINA_CLOSES_CRON = "0 8,12 * * MON-FRI";
 const WORKFLOWS_BY_CRON = {
   "0 8 * * MON-FRI": ["microcap-realtime-digest.yml"],
   "0 12 * * MON-FRI": ["ic-im-v1-4-daily-digest.yml"],
@@ -19,6 +23,10 @@ const ICIM_WORKFLOW = "ic-im-v1-4-daily-digest.yml";
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 function dispatchKey(workflow, inputs, scheduledTime) {
+  if (workflow === SUBA_WORKFLOW) {
+    // Both Sub-A slots fall on the same UTC and Beijing calendar date.
+    return new Date(scheduledTime).toISOString().slice(0, 10);
+  }
   if (workflow === ICIM_WORKFLOW) {
     if (inputs.preopen === true) {
       return `icim-preopen-${new Date(scheduledTime).toISOString().slice(0, 10)}`;
@@ -31,23 +39,35 @@ function dispatchKey(workflow, inputs, scheduledTime) {
   return `microcap-${inputs.task ?? "daily"}-${stamp}`;
 }
 
+function githubTarget(env, workflow) {
+  const suba = workflow === SUBA_WORKFLOW;
+  const token = suba ? env.ASHARE_GITHUB_TOKEN : env.GITHUB_TOKEN;
+  if (!token) throw new Error(`Missing ${suba ? "ASHARE_GITHUB_TOKEN" : "GITHUB_TOKEN"} secret`);
+  return {
+    repo: suba ? SUBA_REPOSITORY : REPOSITORY,
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+      "User-Agent": "cloudflare-worker-china-digest-trigger",
+      "X-GitHub-Api-Version": "2026-03-10",
+    },
+  };
+}
+
 async function reconcileDispatch(env, workflow, key, scheduledTime) {
   if (!key) return false;
   // A POST can be accepted before its response is lost. Reads are safe to
   // retry; another dispatch is not. Match the exact title and workflow slot.
   const since = new Date(scheduledTime - 60000).toISOString();
-  const displayTitle = `${workflow === ICIM_WORKFLOW ? "icim" : "microcap"}-dispatch:${key}`;
-  const url = `https://api.github.com/repos/${REPOSITORY}/actions/workflows/${workflow}/runs?event=workflow_dispatch&branch=main&per_page=100&created=${encodeURIComponent(">=" + since)}`;
+  const { repo, headers } = githubTarget(env, workflow);
+  const displayTitle = workflow === SUBA_WORKFLOW ? `Sub-A same-session recovery ${key}`
+    : `${workflow === ICIM_WORKFLOW ? "icim" : "microcap"}-dispatch:${key}`;
+  const url = `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?event=workflow_dispatch&branch=main&per_page=100&created=${encodeURIComponent(">=" + since)}`;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     try {
       const response = await fetch(url, {
         signal: AbortSignal.timeout(15000),
-        headers: {
-          Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${env.GITHUB_TOKEN}`,
-          "User-Agent": "cloudflare-worker-china-digest-trigger",
-          "X-GitHub-Api-Version": "2026-03-10",
-        },
+        headers,
       });
       if (response.ok) {
         const payload = await response.json();
@@ -56,7 +76,7 @@ async function reconcileDispatch(env, workflow, key, scheduledTime) {
           run.event === "workflow_dispatch" &&
           run.path === `.github/workflows/${workflow}` &&
           Number.isFinite(Date.parse(run.created_at)) && Date.parse(run.created_at) >= scheduledTime - 60000 &&
-          run.repository?.full_name === REPOSITORY)) {
+          run.repository?.full_name === repo)) {
           console.log(`${workflow}: accepted dispatch recovered by exact scheduled slot`);
           return true;
         }
@@ -72,10 +92,14 @@ async function reconcileDispatch(env, workflow, key, scheduledTime) {
 }
 
 async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workflow], scheduledTime) {
-  if (!env.GITHUB_TOKEN) throw new Error("Missing GITHUB_TOKEN secret");
+  const { repo, headers } = githubTarget(env, workflow);
   const key = dispatchKey(workflow, inputs, scheduledTime);
-  if (key) inputs = { ...inputs, dispatch_key: key };
-  const url = `https://api.github.com/repos/${REPOSITORY}/actions/workflows/${workflow}/dispatches`;
+  if (workflow === SUBA_WORKFLOW) {
+    inputs = { validation_only: false, recover_current_session: key };
+  } else if (key) {
+    inputs = { ...inputs, dispatch_key: key };
+  }
+  const url = `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`;
   let lastError;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     let response;
@@ -83,13 +107,7 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
       response = await fetch(url, {
         method: "POST",
         signal: AbortSignal.timeout(30000),
-        headers: {
-          Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${env.GITHUB_TOKEN}`,
-          "Content-Type": "application/json",
-          "User-Agent": "cloudflare-worker-china-digest-trigger",
-          "X-GitHub-Api-Version": "2026-03-10",
-        },
+        headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           ref: "main",
           inputs,
@@ -122,8 +140,42 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
   throw lastError ?? new Error(`${workflow}: GitHub dispatch failed`);
 }
 
+async function dispatchSuba(env, scheduledTime) {
+  const day = dispatchKey(SUBA_WORKFLOW, {}, scheduledTime);
+  const { repo, headers } = githubTarget(env, SUBA_WORKFLOW);
+  const actions = `https://api.github.com/repos/${repo}/actions`;
+  const response = await fetch(`${actions}/artifacts?name=a-suba-close-${day}&per_page=100`, {
+    headers, signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error(`Sub-A archive lookup failed (${response.status})`);
+  const payload = await response.json();
+  if (!Array.isArray(payload.artifacts) || payload.total_count !== payload.artifacts.length) {
+    throw new Error("Sub-A archive listing is incomplete");
+  }
+  const archive = payload.artifacts.find((row) => row.name === `a-suba-close-${day}` && row.expired === false);
+  if (archive) {
+    const source = await fetch(`${actions}/runs/${archive.workflow_run.id}`, {
+      headers, signal: AbortSignal.timeout(15000),
+    });
+    if (!source.ok) throw new Error(`Sub-A archive run lookup failed (${source.status})`);
+    const run = await source.json();
+    // Preserve GitHub's recovery path for an uploaded artifact whose readback
+    // failed. A successful source is already covered by its own mail workflow.
+    if (run.status !== "completed" || run.conclusion === "success") {
+      console.log(`Sub-A ${day}: production already active or archived`);
+      return;
+    }
+  }
+  return dispatchWorkflow(env, SUBA_WORKFLOW, {}, scheduledTime);
+}
+
 export default {
   async scheduled(controller, env, ctx) {
+    const clock = new Date(controller.scheduledTime);
+    if (controller.cron === SUBA_CRON) {
+      if (env.SUBA_ENABLED === "true") ctx.waitUntil(dispatchSuba(env, controller.scheduledTime));
+      return;
+    }
     if (controller.cron === "0 1 * * *" && env.ICIM_PREOPEN_ENABLED === "true") {
       const weekday = new Date(controller.scheduledTime).getUTCDay();
       if (weekday >= 1 && weekday <= 5) {
@@ -143,7 +195,10 @@ export default {
         ctx.waitUntil(dispatchWorkflow(env, "microcap-member-maintenance.yml", { task: "maintenance" }, controller.scheduledTime));
       }
     }
-    const workflows = WORKFLOWS_BY_CRON[controller.cron] ?? [];
+    // Keep both former cron expressions valid during Cloudflare propagation.
+    const cron = controller.cron === EXISTING_CHINA_CLOSES_CRON
+      ? `0 ${clock.getUTCHours()} * * MON-FRI` : controller.cron;
+    const workflows = WORKFLOWS_BY_CRON[cron] ?? [];
     if (workflows.length === 0) throw new Error(`Unexpected cron trigger: ${controller.cron}`);
     ctx.waitUntil(Promise.all(workflows.map((workflow) => {
       const selected = workflow === "microcap-realtime-digest.yml" && env.MEMBER_DAILY_ENABLED === "true"
