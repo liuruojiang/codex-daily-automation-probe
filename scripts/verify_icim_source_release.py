@@ -16,6 +16,7 @@ def verify(root, expected):
     if observed != expected:
         raise ValueError('strategy checkout does not match the production pin')
     releases = {
+        'docs/icim_510500_sina_close_identity_20261204_v1_manifest.json': '20261204-510500-sina-close-identity-v1',
         'docs/icim_510500_paired_source_audit_20261204_v2_manifest.json': '20261204-510500-paired-source-audit-v2',
         'docs/icim_510500_paired_source_20261204_v1_manifest.json': '20261204-510500-paired-source-v1',
         'docs/ic_im_fix12_adversarial_repair_20261203_v4_manifest.json': '20261203-fix12-adversarial-repair-v4',
@@ -53,11 +54,11 @@ def verify(root, expected):
         raise ValueError('unregistered source release')
     files = manifest.get('files')
     if (manifest.get('schema') != 'icim_audited_daily_release_v1' or not isinstance(files, dict)
-            or len(files) != (34 if manifest['release'] in {'20261202-same-session-fear-v1', '20261202-same-session-fear-v2', '20261203-fix12-adversarial-repair-v4', '20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2'} else 32 if manifest['release'] in {'20261113-held-put-close-v1', '20261113-held-put-close-v2', '20261120-report-tenor-spreads-v1', '20261120-monthly-old-leg-digest-v1', '20261123-previous-session-master-v1', '20261124-report-index-basis-v1', '20261124-report-close-curve-v2', '20261124-report-close-observation-v3', '20261202-fear-formal-page-v1'} else 31 if manifest['release'] in {'20261112-expert-review-v5-r2', '20261112-expert-review-v5-r3'} else 29)
+            or len(files) != (34 if manifest['release'] in {'20261202-same-session-fear-v1', '20261202-same-session-fear-v2', '20261203-fix12-adversarial-repair-v4', '20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2', '20261204-510500-sina-close-identity-v1'} else 32 if manifest['release'] in {'20261113-held-put-close-v1', '20261113-held-put-close-v2', '20261120-report-tenor-spreads-v1', '20261120-monthly-old-leg-digest-v1', '20261123-previous-session-master-v1', '20261124-report-index-basis-v1', '20261124-report-close-curve-v2', '20261124-report-close-observation-v3', '20261202-fear-formal-page-v1'} else 31 if manifest['release'] in {'20261112-expert-review-v5-r2', '20261112-expert-review-v5-r3'} else 29)
             or 'run_ic_im_v1_4_github_digest.py' not in files
             or 'ic_im_signal_evidence_v1.py' not in files or 'ic_im_evidence_adapter_v1.py' not in files):
         raise ValueError('incomplete execution inventory')
-    if manifest['release'] in {'20261202-same-session-fear-v1', '20261202-same-session-fear-v2', '20261203-fix12-adversarial-repair-v4', '20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2'} and not {
+    if manifest['release'] in {'20261202-same-session-fear-v1', '20261202-same-session-fear-v2', '20261203-fix12-adversarial-repair-v4', '20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2', '20261204-510500-sina-close-identity-v1'} and not {
             'run_icim_preopen_confirmation.py', 'run_icim_preopen_fear.py'} <= files.keys():
         raise ValueError('incomplete preopen execution inventory')
     actual = {}
@@ -73,24 +74,26 @@ def verify(root, expected):
         if actual[name] != digest:
             raise ValueError('source fingerprint mismatch: ' + name)
     support = manifest.get('support_files', {})
-    if manifest['release'] in {'20261113-held-put-close-v1', '20261113-held-put-close-v2', '20261120-report-tenor-spreads-v1', '20261120-monthly-old-leg-digest-v1', '20261123-previous-session-master-v1', '20261124-report-index-basis-v1', '20261124-report-close-curve-v2', '20261124-report-close-observation-v3', '20261202-fear-formal-page-v1', '20261202-same-session-fear-v1', '20261202-same-session-fear-v2', '20261203-fix12-adversarial-repair-v4', '20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2', '20261112-expert-review-v5-r2', '20261112-expert-review-v5-r3'}:
+    if manifest['release'] in {'20261113-held-put-close-v1', '20261113-held-put-close-v2', '20261120-report-tenor-spreads-v1', '20261120-monthly-old-leg-digest-v1', '20261123-previous-session-master-v1', '20261124-report-index-basis-v1', '20261124-report-close-curve-v2', '20261124-report-close-observation-v3', '20261202-fear-formal-page-v1', '20261202-same-session-fear-v1', '20261202-same-session-fear-v2', '20261203-fix12-adversarial-repair-v4', '20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2', '20261204-510500-sina-close-identity-v1', '20261112-expert-review-v5-r2', '20261112-expert-review-v5-r3'}:
         expected_support = {
             'requirements-poe-v1.4-server.txt',
             'data/exchange_calendar/state_council_2027_v1.json',
             'data/exchange_calendar/state_council_2027_notice_search_snapshot.txt',
         }
-        if manifest['release'] in {'20261203-fix12-adversarial-repair-v4', '20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2'}:
+        if manifest['release'] in {'20261203-fix12-adversarial-repair-v4', '20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2', '20261204-510500-sina-close-identity-v1'}:
             specs = {'docs/ic_im_fix12_three_rules_20261203_v1_spec.md',
                      *(f'docs/ic_im_fix12_adversarial_repair_20261203_v{revision}_spec.md' for revision in (2, 3, 4))}
             expected_support.update(specs | {name + '.sha256' for name in specs})
-        if manifest['release'] in {'20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2'}:
+        if manifest['release'] in {'20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2', '20261204-510500-sina-close-identity-v1'}:
             expected_support.update({'docs/icim_510500_paired_source_20261204_v1_spec.md', 'docs/icim_510500_paired_source_20261204_v1_spec.md.sha256'})
-        if manifest['release'] == '20261204-510500-paired-source-audit-v2':
+        if manifest['release'] in {'20261204-510500-paired-source-audit-v2', '20261204-510500-sina-close-identity-v1'}:
             expected_support.update({'docs/icim_510500_paired_source_audit_20261204_v2_spec.md', 'docs/icim_510500_paired_source_audit_20261204_v2_spec.md.sha256'})
+        if manifest['release'] == '20261204-510500-sina-close-identity-v1':
+            expected_support.update({'docs/icim_510500_sina_close_identity_20261204_v1_spec.md', 'docs/icim_510500_sina_close_identity_20261204_v1_spec.md.sha256'})
         if (not {'ic_im_expiry_evidence_v1.py', 'ic_im_state_council_calendar_v1.py'} <= files.keys()
                 or set(support) != expected_support):
             raise ValueError('incomplete approved-calendar release dependencies')
-    if manifest['release'] in {'20261113-held-put-close-v1', '20261113-held-put-close-v2', '20261120-report-tenor-spreads-v1', '20261120-monthly-old-leg-digest-v1', '20261123-previous-session-master-v1', '20261124-report-index-basis-v1', '20261124-report-close-curve-v2', '20261124-report-close-observation-v3', '20261202-fear-formal-page-v1', '20261202-same-session-fear-v1', '20261202-same-session-fear-v2', '20261203-fix12-adversarial-repair-v4', '20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2'} and 'ic_im_held_put_close_v1.py' not in files:
+    if manifest['release'] in {'20261113-held-put-close-v1', '20261113-held-put-close-v2', '20261120-report-tenor-spreads-v1', '20261120-monthly-old-leg-digest-v1', '20261123-previous-session-master-v1', '20261124-report-index-basis-v1', '20261124-report-close-curve-v2', '20261124-report-close-observation-v3', '20261202-fear-formal-page-v1', '20261202-same-session-fear-v1', '20261202-same-session-fear-v2', '20261203-fix12-adversarial-repair-v4', '20261204-510500-paired-source-v1', '20261204-510500-paired-source-audit-v2', '20261204-510500-sina-close-identity-v1'} and 'ic_im_held_put_close_v1.py' not in files:
         raise ValueError('incomplete held-put close release dependencies')
     checked_support = {}
     for name, digest in support.items():

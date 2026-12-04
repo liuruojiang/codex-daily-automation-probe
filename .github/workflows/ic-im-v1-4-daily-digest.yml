@@ -222,7 +222,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: liuruojiang/ic-im-rolling-arbitrage
-          ref: 8b9da4205d5c0219bf520861f51ef80a3dd3f9df
+          ref: bc57aa01f6b4e70c2c19810f7cfd63da534fa118
           path: strategy
 
       - name: Record exact ICIM strategy revision
@@ -237,7 +237,7 @@ jobs:
         if: steps.delivery_gate.outputs.should_send == 'true'
         run: >-
           python automation/scripts/verify_icim_source_release.py
-          --strategy-root strategy --expected-strategy-sha 8b9da4205d5c0219bf520861f51ef80a3dd3f9df
+          --strategy-root strategy --expected-strategy-sha bc57aa01f6b4e70c2c19810f7cfd63da534fa118
           --output strategy-artifacts/program-source.json
 
       - name: Install strategy dependencies
@@ -480,8 +480,8 @@ jobs:
         run: |
           python automation/scripts/build_ic_im_v1_4_digest.py \
             --result strategy-artifacts/result.json \
-            --source-provenance strategy-artifacts/program-source.json --expected-source-sha 8b9da4205d5c0219bf520861f51ef80a3dd3f9df \
-            --expected-source-release 20261204-510500-paired-source-audit-v2 \
+            --source-provenance strategy-artifacts/program-source.json --expected-source-sha bc57aa01f6b4e70c2c19810f7cfd63da534fa118 \
+            --expected-source-release 20261204-510500-sina-close-identity-v1 \
             --out-dir mail-artifacts \
             --subject-prefix "${{ steps.calendar.outputs.catchup == 'true' && '补跑' || steps.delivery_gate.outputs.subject_prefix }}"
 
