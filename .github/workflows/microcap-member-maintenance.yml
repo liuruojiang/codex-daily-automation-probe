@@ -508,6 +508,51 @@ jobs:
           path: ${{ runner.temp }}/microcap-whole-delivery-state.zip
           if-no-files-found: error
           retention-days: 90
+      - name: Record exact whole archive for portfolio NAV recovery
+        id: portfolio_whole_ready
+        if: steps.whole_upload.outputs.artifact-id != ''
+        continue-on-error: true
+        working-directory: automation/scripts
+        env:
+          WHOLE_ID: ${{ steps.whole_upload.outputs.artifact-id }}
+          RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
+          TARGET: ${{ steps.schedule.outputs.date }}
+          TASK: ${{ inputs.task }}
+          EARNED: ${{ steps.plan.outputs.run }}
+        run: |
+          python -B - <<'PY'
+          import os
+          from pathlib import Path
+          from check_microcap_portfolio_handoff import atomic
+          from microcap_scoped_whole_recovery import bundle_identity
+          root = Path(os.environ["RUNNER_TEMP"])
+          runtime = os.environ["RUNTIME_SHA"]
+          if os.environ["TASK"] == "scoped_acceptance":
+              import json
+              archive = json.loads(Path("../../scoped-restore.json").read_bytes())
+              assert archive["status"] == "scoped_whole_restore_verified"
+          elif os.environ["EARNED"] == "true":
+              import json
+              original = json.loads(Path("../../scoped-delivery/result.json").read_bytes())
+              assert original["status"] == "native_formal_handoff_verified_not_published"
+              archive = {"seed_date": original["target"], "bundle_sha256": original["formal_archive_sha256"]}
+          else:
+              archive = bundle_identity(root / "microcap-whole-delivery-state.zip", runtime, os.environ["TARGET"])
+          atomic(root / "microcap-portfolio-whole-ready.json", {
+              "schema": "microcap_portfolio_whole_ready_v1", "date": archive["seed_date"],
+              "bundle_sha256": archive["bundle_sha256"], "runtime_sha": runtime,
+              "run_id": int(os.environ["GITHUB_RUN_ID"]), "whole_artifact_id": int(os.environ["WHOLE_ID"])})
+          PY
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Preserve the original portfolio NAV recovery receipt
+        if: steps.portfolio_whole_ready.outputs.ready == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-portfolio-whole-ready-v1
+          path: ${{ runner.temp }}/microcap-portfolio-whole-ready.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Stage original Microcap NAV after successful whole-state publication
         id: earned_nav_returns
         continue-on-error: true

@@ -332,3 +332,27 @@ jobs:
             daily-inputs
           if-no-files-found: warn
           retention-days: 90
+      - name: Check the portfolio NAV handoff at the original close
+        id: portfolio_nav_handoff
+        if: always() && inputs.external_schedule && inputs.publication_mode == 'close_confirmed' && steps.session.outputs.trading == 'true'
+        continue-on-error: true
+        env:
+          TARGET: ${{ steps.session.outputs.date }}
+        run: |
+          python -B automation/scripts/check_microcap_portfolio_handoff.py --target "$TARGET" --out "$RUNNER_TEMP/microcap-portfolio-closeout.json"
+          python -B - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "microcap-portfolio-closeout.json"
+          value = json.loads(path.read_bytes())["current"]
+          print(f"Microcap portfolio NAV {value['target']}: {value['status']}")
+          PY
+      - name: Preserve the close NAV handoff receipt
+        if: always() && steps.portfolio_nav_handoff.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-portfolio-closeout-${{ steps.session.outputs.date }}
+          path: ${{ runner.temp }}/microcap-portfolio-closeout.json
+          if-no-files-found: error
+          retention-days: 30
