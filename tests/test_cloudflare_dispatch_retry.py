@@ -124,8 +124,9 @@ def test_preopen_uses_distinct_dated_key_and_keeps_the_other_0900_routes():
     assert calls["ai-hot-digest.yml"] == {"send_email": True}
 
 
-def test_unknown_cron_never_sends():
-    result = execute(cron="0 9 * * MON-FRI")
+@pytest.mark.parametrize("cron", ["0 9 * * MON-FRI", "30 21 * * *"])
+def test_unknown_cron_never_sends(cron):
+    result = execute(cron=cron)
     assert result["calls"] == []
     assert "Unexpected cron" in result["error"]
 
@@ -136,7 +137,7 @@ def test_actual_config_keeps_existing_clocks_and_adds_suba():
     assert len(config["triggers"]["crons"]) == 5
     assert set(config["triggers"]["crons"]) == {
         "0 8,12 * * MON-FRI", "30,50 9,10,12 * * MON-FRI",
-        "30 21 * * *", "0 1 * * *", "10 7 * * MON-FRI",
+        "30 23 * * *", "0 1 * * *", "10 7 * * MON-FRI",
     }
     assert config["vars"]["SUBA_ENABLED"] == "true"
     assert config["vars"]["PORTFOLIO_ENABLED"] == "true"
@@ -171,7 +172,7 @@ def test_activated_split_dispatches_exactly_one_workflow(cron, workflow, inputs)
 
 
 @pytest.mark.parametrize("cron,workflow", [
-    ("30 21 * * *", "etf-allocation-digest.yml"),
+    ("30 23 * * *", "etf-allocation-digest.yml"),
     ("0 1 * * *", "ai-hot-digest.yml"),
 ])
 def test_daily_digests_receive_only_their_supported_inputs(cron, workflow):

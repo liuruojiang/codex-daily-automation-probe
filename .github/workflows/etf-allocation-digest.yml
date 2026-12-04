@@ -1,9 +1,7 @@
 name: US ETF & Asset Allocation Digest
 
 on:
-  schedule:
-    # Cloudflare primary: 05:30 Beijing daily. Native fallback: 06:00 Beijing.
-    - cron: "0 22 * * *"
+  # Cloudflare is the only scheduler: 07:30 Asia/Shanghai every day.
   workflow_dispatch:
     inputs:
       send_email:
@@ -24,8 +22,17 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TZ: Asia/Shanghai
+      VALIDATION_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.send_email == false && 'true' || 'false' }}
       GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      - name: Enforce the daily ETF delivery window
+        shell: bash
+        run: |
+          local_time=$(date +%H%M)
+          if [[ "$VALIDATION_ONLY" != "true" && "$local_time" < "0730" ]]; then
+            echo "::error::ETF delivery opens at 07:30 Asia/Shanghai."
+            exit 1
+          fi
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
@@ -40,7 +47,6 @@ jobs:
         id: delivery_gate
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          VALIDATION_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.send_email == false && 'true' || 'false' }}
         run: |
           args=()
           if [ "$VALIDATION_ONLY" == "true" ]; then args+=(--validation-only); fi

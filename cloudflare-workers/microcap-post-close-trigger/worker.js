@@ -8,7 +8,7 @@ const EXISTING_CHINA_CLOSES_CRON = "0 8,12 * * MON-FRI";
 const WORKFLOWS_BY_CRON = {
   "0 8 * * MON-FRI": ["microcap-realtime-digest.yml"],
   "0 12 * * MON-FRI": ["ic-im-v1-4-daily-digest.yml"],
-  "30 21 * * *": ["etf-allocation-digest.yml"],
+  "30 23 * * *": ["etf-allocation-digest.yml"],
   "0 1 * * *": ["ai-hot-digest.yml"],
 };
 const INPUTS_BY_WORKFLOW = {
