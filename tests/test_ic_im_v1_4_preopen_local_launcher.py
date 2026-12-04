@@ -76,6 +76,25 @@ def test_launcher_window_and_unknown_dispatch(tmp_path, monkeypatch, time_text, 
         return source
 
     monkeypatch.setattr(launcher, "OUTPUT", root)
+    # Only the scratch output represents the registered E-drive root on
+    # hosted runners. Keep normal Path resolution and all launcher checks.
+    class TestOutputPath:
+        drive = "E:"
+
+        def resolve(self):
+            return self
+
+        def __eq__(self, other):
+            return root.resolve() == other
+
+        def __truediv__(self, name):
+            return root.resolve() / name
+
+    def path_for_launcher(value):
+        path = Path(value)
+        return TestOutputPath() if path == root else path
+
+    monkeypatch.setattr(launcher, "Path", path_for_launcher)
     monkeypatch.setattr(launcher, "__file__", str(tmp_path / "run_preopen_dispatch.py"))
     monkeypatch.setattr(launcher.importlib, "import_module", load_module)
     monkeypatch.setattr(sys, "path", sys.path.copy())
