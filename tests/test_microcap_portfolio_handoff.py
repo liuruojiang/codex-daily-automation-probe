@@ -167,6 +167,7 @@ class DailyGateway:
         self.published = [self.artifact]
         self.original_runs = [self.run_value]
         self.lose_response = False
+        self.failed_step = None
 
     def artifacts(self, _, name):
         assert name == handoff.DAILY_NAV + DAY
@@ -193,8 +194,10 @@ class DailyGateway:
         if path.endswith("/jobs"):
             steps = ["Verify close checkpoint candidate", "Publish verified member checkpoint",
                      "Verify original portfolio daily net returns", "Publish original portfolio daily net returns"]
-            return [dict(run_id=8, run_attempt=1, head_sha="a" * 40, steps=[
-                dict(name=name, conclusion="success", started_at=f"2026-12-04T08:01:0{index}Z",
+            return [dict(run_id=8, run_attempt=1, head_sha="a" * 40, status="completed",
+                         conclusion=self.run_value["conclusion"], steps=[
+                dict(name=name, conclusion="failure" if name == self.failed_step else "success",
+                     started_at=f"2026-12-04T08:01:0{index}Z",
                      completed_at=f"2026-12-04T08:01:0{index + 1}Z") for index, name in enumerate(steps)])]
         return [self.checkpoint] if path.endswith("/artifacts") else self.original_runs
 
@@ -256,3 +259,26 @@ def test_daily_replay_is_not_used_on_rebalance_or_with_unconfirmed_checkpoint(tm
     gateway.checkpoint["expired"] = True
     assert handoff.follow_daily(gateway, tmp_path, DAY)["status"] == "waiting_for_formal_nav"
     assert not gateway.calls and not list(tmp_path.iterdir())
+
+
+def test_failed_original_mail_does_not_hide_fully_published_checkpoint_and_net_returns(tmp_path):
+    gateway = DailyGateway()
+    gateway.run_value["conclusion"] = "failure"
+    assert handoff.daily_projection(gateway, DAY)[0][1]["artifact_id"] == 16
+    gateway.failed_step = "Verify close checkpoint candidate"
+    with pytest.raises(ValueError, match="credible verification and upload"):
+        handoff.daily_projection(gateway, DAY)
+    assert handoff.follow_daily(gateway, tmp_path, DAY)["status"] == "waiting_for_formal_nav"
+    assert not gateway.calls
+    gateway.failed_step = None
+    assert handoff.follow_daily(gateway, tmp_path, DAY)["status"] == "readback_dispatched"
+    assert gateway.calls == [("microcap-nav-replay-" + DAY, DAY)]
+
+
+def test_cancelled_originals_do_not_supply_daily_values_or_start_replay(tmp_path):
+    gateway = DailyGateway()
+    gateway.run_value["conclusion"] = "cancelled"
+    with pytest.raises(ValueError, match="not finished"):
+        handoff.daily_projection(gateway, DAY)
+    assert handoff.follow_daily(gateway, tmp_path, DAY)["status"] == "waiting_for_formal_nav"
+    assert not gateway.calls

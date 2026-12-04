@@ -28,6 +28,7 @@ DAILY_NAV = "a-share-microcap-daily-net-v1-"
 READY = "microcap-portfolio-whole-ready-v1"
 CUTOVER = "2026-12-04"  # Dec 3 has a separate, already active recovery owner.
 VERSIONS = {"v20": "2_0", "v23": "2_3", "v25": "2_5"}
+CHECKPOINT_STEPS = ("Verify close checkpoint candidate", "Publish verified member checkpoint")
 FILES = {f"microcap_top100_mom16_biweekly_live_v{v}_{kind}.csv"
          for v in VERSIONS.values() for kind in ("nav", "latest_signal")}
 
@@ -142,8 +143,9 @@ def original_daily(run, day):
                                                  run["display_title"]) is not None
 
 
-def finished_daily(run):
-    return run["status"] == "completed" and run["conclusion"] == "success"
+def finished_daily(run, *, original=False):
+    conclusions = ("success", "failure") if original else ("success",)
+    return run["status"] == "completed" and run["conclusion"] in conclusions
 
 
 def daily_jobs(gh, run):
@@ -152,12 +154,15 @@ def daily_jobs(gh, run):
             and job["run_attempt"] == run["run_attempt"] and job["head_sha"] == run["head_sha"]]
 
 
-def upload_verified(jobs, artifact, names):
+def upload_verified(jobs, artifact, names, *, original=False):
     def stamp(value):
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
     created = stamp(artifact["created_at"])
+    conclusions = ("success", "failure") if original else ("success",)
     for job in jobs:
+        if job["status"] != "completed" or job["conclusion"] not in conclusions:
+            continue
         steps = {step["name"]: step for step in job.get("steps", []) if step["conclusion"] == "success"}
         if all(name in steps for name in names) and all(
                 stamp(steps[a]["completed_at"]) <= stamp(steps[b]["started_at"])
@@ -201,14 +206,17 @@ def validated_daily(gh, item, run, day, *, current_receipt=None):
     replay = run["display_title"] == "microcap-dispatch:microcap-nav-replay-" + day
     if (not daily_authority(run) or not artifact_identity(item, run) or item["name"] != DAILY_NAV + day
             or not (original_daily(run, day) or replay)
-            or (not is_current and not finished_daily(run))
+            or (not is_current and not finished_daily(run, original=not replay))
             or (is_current and (replay or str(run["id"]) != os.environ.get("GITHUB_RUN_ID")
                                or run["head_sha"] != os.environ.get("GITHUB_SHA")))):
         raise ValueError("Daily NAV is outside the original producing workflow")
     lane = "replayed" if replay else "original"
     steps = (f"Verify {lane} portfolio daily net returns", f"Publish {lane} portfolio daily net returns")
-    if not is_current and not upload_verified(daily_jobs(gh, run), item, steps):
-        raise ValueError("Daily NAV has no credible verification and upload steps")
+    if not is_current:
+        jobs = daily_jobs(gh, run)
+        chain = steps if replay else (*CHECKPOINT_STEPS, *steps)
+        if not upload_verified(jobs, item, chain, original=not replay):
+            raise ValueError("Daily NAV has no credible verification and upload steps")
     files = gh.archive(MICROCAP, item, 16_384)
     if set(files) != {"daily-nav.json"} or len(files["daily-nav.json"]) > 8192:
         raise ValueError("Unexpected daily NAV file inventory")
@@ -220,9 +228,13 @@ def validated_daily(gh, item, run, day, *, current_receipt=None):
     source = gh.run(MICROCAP, data["checkpoint_run_id"]) if replay else run
     if (data["checkpoint_run_id"] != source["id"] or checkpoint["id"] != data["checkpoint_artifact_id"]
             or not original_daily(source, day) or not artifact_identity(checkpoint, source)
-            or (not is_current and not finished_daily(source))
+            or (not is_current and not finished_daily(source, original=True))
             or checkpoint["name"] != checkpoint_name(day, data["strategy_sha"], data["period_sha256"])):
         raise ValueError("Daily NAV does not bind the original current checkpoint")
+    if not is_current:
+        source_jobs = daily_jobs(gh, source) if replay else jobs
+        if not upload_verified(source_jobs, checkpoint, CHECKPOINT_STEPS, original=True):
+            raise ValueError("Original daily checkpoint has no credible verification and upload steps")
     source_files = gh.archive(MICROCAP, checkpoint, 2 * 2**20)
     if (hash_bytes(source_files["checkpoint.json"]) != data["checkpoint_sha256"]
             or hash_bytes(source_files["period.json"]) != data["period_sha256"]):
@@ -237,7 +249,7 @@ def daily_projection(gh, day):
     artifacts = gh.artifacts(MICROCAP, DAILY_NAV + day)
     for item in artifacts:
         run = gh.run(MICROCAP, item["workflow_run"]["id"])
-        if finished_daily(run):
+        if finished_daily(run, original=original_daily(run, day)):
             candidates.append(validated_daily(gh, item, run, day))
     if not candidates:
         if artifacts:
@@ -505,7 +517,7 @@ def current_checkpoint(gh, run, day, strategy):
     jobs = daily_jobs(gh, run)
     valid = []
     for item in choices:
-        if not upload_verified(jobs, item, ("Verify close checkpoint candidate", "Publish verified member checkpoint")):
+        if not upload_verified(jobs, item, CHECKPOINT_STEPS, original=True):
             continue
         files = gh.archive(MICROCAP, item, 2 * 2**20)
         value = json.loads(files["checkpoint.json"])
@@ -548,7 +560,7 @@ def follow_daily(gh, state, day):
     if not scheduled:
         return {"status": "waiting_for_formal_nav"}
     run = gh.run(MICROCAP, scheduled[0]["id"])
-    if not original_daily(run, day) or not finished_daily(run):
+    if not original_daily(run, day) or not finished_daily(run, original=True):
         return {"status": "waiting_for_formal_nav"}
     config_path = f"repos/{MICROCAP}/contents/config/microcap_member_runtime.json?ref=main"
     config = json.loads(base64.b64decode(gh.json(config_path)["content"]))
