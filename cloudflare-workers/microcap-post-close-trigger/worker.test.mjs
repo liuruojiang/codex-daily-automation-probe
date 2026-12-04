@@ -44,24 +44,40 @@ test("Sub-A uses its own repository and token with only today's admission inputs
   assert.equal(requests.length, 2);
 });
 
-test("the second slot skips a successful archive and preserves recovery of a failed readback", async (t) => {
-  const methods = [];
+test("the second slot distinguishes sent mail, missing mail, and a failed archive readback", async (t) => {
+  const requests = [];
   let sourceConclusion = "success";
+  let receipt = true;
   t.mock.method(globalThis, "fetch", async (url, options) => {
-    methods.push(options.method ?? "GET");
+    requests.push([options.method ?? "GET", new URL(url).pathname, options.body && JSON.parse(options.body).inputs]);
     if (options.method === "POST") return new Response(null, { status: 204 });
-    if (new URL(url).pathname.endsWith("/runs/47")) {
+    const target = new URL(url);
+    if (target.pathname.endsWith("/runs/47")) {
       return Response.json({ status: "completed", conclusion: sourceConclusion });
     }
+    if (target.pathname.endsWith("/runs/48")) {
+      return Response.json({ status: "completed", conclusion: "success", head_branch: "main",
+        path: ".github/workflows/a-share-portfolio-close.yml",
+        repository: { full_name: "liuruojiang/multi-asset-allocation" } });
+    }
+    if (!target.searchParams.has("name")) return Response.json({ artifacts: receipt ? [{
+      name: "a-share-suba-2026-12-03-" + "a".repeat(40) + "-smtp-accepted", expired: false,
+      workflow_run: { id: 48, head_branch: "main", repository_id: 9, head_repository_id: 9 },
+    }] : [] });
     return Response.json({ total_count: 1, artifacts: [
       { name: "a-suba-close-2026-12-03", expired: false, workflow_run: { id: 47 } },
     ] });
   });
   await scheduled(SUBA_CRON, "2026-12-03T10:30:00Z");
-  assert.deepEqual(methods, ["GET", "GET"]);
+  assert.deepEqual(requests.map(([method]) => method), ["GET", "GET", "GET", "GET"]);
+  receipt = false;
+  await scheduled(SUBA_CRON, "2026-12-03T10:30:00Z");
+  assert.deepEqual(requests.at(-1), ["POST", SUBA_PATH + "workflows/a-share-portfolio-close.yml/dispatches",
+    { date: "2026-12-03", deliver_suba: true }]);
   sourceConclusion = "failure";
   await scheduled(SUBA_CRON, "2026-12-03T10:30:00Z");
-  assert.deepEqual(methods.slice(2), ["GET", "GET", "POST"]);
+  assert.deepEqual(requests.at(-1), ["POST", SUBA_PATH + "workflows/a-share-suba-close.yml/dispatches",
+    { validation_only: false, recover_current_session: "2026-12-03" }]);
 });
 
 test("an ambiguous Sub-A POST is reconciled by exact dated title and slot", async (t) => {

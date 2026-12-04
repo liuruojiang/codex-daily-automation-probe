@@ -56,13 +56,14 @@ function githubTarget(env, workflow) {
   };
 }
 
-async function reconcileDispatch(env, workflow, key, scheduledTime) {
+async function reconcileDispatch(env, workflow, key, scheduledTime, inputs) {
   if (!key) return false;
   // A POST can be accepted before its response is lost. Reads are safe to
   // retry; another dispatch is not. Match the exact title and workflow slot.
   const since = new Date(scheduledTime - 60000).toISOString();
   const { repo, headers } = githubTarget(env, workflow);
   const displayTitle = workflow === SUBA_WORKFLOW ? `Sub-A same-session recovery ${key}`
+    : workflow === PORTFOLIO_WORKFLOW && inputs.deliver_suba ? `Sub-A mail delivery ${key}`
     : workflow === PORTFOLIO_WORKFLOW ? `A-share portfolio delivery ${key}`
     : `${workflow === ICIM_WORKFLOW ? "icim" : "microcap"}-dispatch:${key}`;
   const url = `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?event=workflow_dispatch&branch=main&per_page=100&created=${encodeURIComponent(">=" + since)}`;
@@ -100,7 +101,7 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
   if (workflow === SUBA_WORKFLOW) {
     inputs = { validation_only: false, recover_current_session: key };
   } else if (workflow === PORTFOLIO_WORKFLOW) {
-    inputs = { date: key, deliver_portfolio: true };
+    inputs = { date: key, [inputs.deliver_suba ? "deliver_suba" : "deliver_portfolio"]: true };
   } else if (key) {
     inputs = { ...inputs, dispatch_key: key };
   }
@@ -119,7 +120,7 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
         }),
       });
     } catch (error) {
-      if (await reconcileDispatch(env, workflow, key, scheduledTime)) return;
+      if (await reconcileDispatch(env, workflow, key, scheduledTime, inputs)) return;
       throw new Error(`${workflow}: dispatch acceptance unknown after connection failure; no repeat POST; reconcile the scheduled slot`);
     }
     if (response.ok) {
@@ -134,7 +135,7 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
     }
     lastError = new Error(`${workflow}: GitHub dispatch failed (${response.status}): ${detail}`);
     if (key && (response.status === 408 || response.status >= 500)) {
-      if (await reconcileDispatch(env, workflow, key, scheduledTime)) return;
+      if (await reconcileDispatch(env, workflow, key, scheduledTime, inputs)) return;
       throw new Error(`${workflow}: dispatch acceptance unknown (${response.status}); no repeat POST; reconcile the scheduled slot`);
     }
     // Classify outside the connection catch: a permanent HTTP error must
@@ -143,6 +144,42 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
     if (attempt < MAX_ATTEMPTS) await sleep(1000 * attempt);
   }
   throw lastError ?? new Error(`${workflow}: GitHub dispatch failed`);
+}
+
+async function checkSubaMail(env, day, actions, headers, scheduledTime) {
+  // A bounded positive lookup avoids unnecessary runs. If it cannot establish
+  // delivery, GitHub checks the exact report identity and unresolved send intent.
+  try {
+    const artifacts = await fetch(`${actions}/artifacts?per_page=100`, {
+      headers, signal: AbortSignal.timeout(15000),
+    });
+    if (artifacts.ok) {
+      const payload = await artifacts.json();
+      const prefix = `a-share-suba-${day}-`;
+      const receipt = (payload.artifacts || []).find((row) => row.expired === false
+        && row.name.startsWith(prefix) && /^[0-9a-f]{40}-smtp-accepted$/.test(row.name.slice(prefix.length))
+        && row.workflow_run?.head_branch === "main"
+        && Number.isInteger(row.workflow_run.repository_id)
+        && row.workflow_run.repository_id === row.workflow_run.head_repository_id);
+      if (receipt) {
+        const origin = await fetch(`${actions}/runs/${receipt.workflow_run.id}`, {
+          headers, signal: AbortSignal.timeout(15000),
+        });
+        if (origin.ok) {
+          const run = await origin.json();
+          if (run.status === "completed" && run.conclusion === "success" && run.head_branch === "main"
+              && run.path?.split("@", 1)[0] === `.github/workflows/${PORTFOLIO_WORKFLOW}`
+              && run.repository?.full_name === ASHARE_REPOSITORY) {
+            console.log(`Sub-A ${day}: SMTP acceptance already archived`);
+            return;
+          }
+        }
+      }
+    }
+  } catch {
+    console.log(`Sub-A ${day}: SMTP summary unavailable; use the authoritative GitHub receipt check`);
+  }
+  return dispatchWorkflow(env, PORTFOLIO_WORKFLOW, { deliver_suba: true }, scheduledTime);
 }
 
 async function dispatchSuba(env, scheduledTime) {
@@ -164,8 +201,11 @@ async function dispatchSuba(env, scheduledTime) {
     });
     if (!source.ok) throw new Error(`Sub-A archive run lookup failed (${source.status})`);
     const run = await source.json();
-    // Preserve GitHub's recovery path for an uploaded artifact whose readback
-    // failed. A successful source is already covered by its own mail workflow.
+    if (run.status === "completed" && run.conclusion === "success"
+        && new Date(scheduledTime).getUTCHours() === 10) {
+      return checkSubaMail(env, day, actions, headers, scheduledTime);
+    }
+    // Preserve GitHub's recovery path after a failed archive readback.
     if (run.status !== "completed" || run.conclusion === "success") {
       console.log(`Sub-A ${day}: production already active or archived`);
       return;
