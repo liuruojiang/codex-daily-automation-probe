@@ -72,6 +72,8 @@ def test_pending_date_is_rechecked_and_closed_by_original_task(monkeypatch, tmp_
     monkeypatch.setattr(handoff, "projections", lambda *_: (found, []))
     monkeypatch.setattr(handoff, "consumer_reports", lambda *_: reports)
     monkeypatch.setattr(handoff, "ready_records", lambda *_: {})
+    monkeypatch.setattr(handoff, "daily_projection", lambda *_: [])
+    monkeypatch.setattr(handoff, "follow_daily", lambda *_: {"status": "waiting_for_formal_nav"})
     first = handoff.reconcile(gateway, DAY, tmp_path, True)
     assert first["current"]["status"] == "waiting_for_formal_nav" and not gateway.calls
     item = snapshot()
@@ -135,3 +137,122 @@ def test_cloud_entries_keep_nav_check_out_of_original_send_and_refresh():
     check = next(step for step in steps if step.get("id") == "portfolio_nav_handoff")
     assert "--state" not in check["run"] and "refresh-all" not in check["run"]
     assert "inputs.external_schedule" in check["if"] and "steps.session.outputs.trading" in check["if"]
+
+
+class DailyGateway:
+    def __init__(self, *, rebalance=NEXT, state="completed"):
+        self.calls = []
+        self.history = f"date,price\n{OLD},123\n{DAY},127\n".encode()
+        self.period = json.dumps({"effective_from": OLD, "next_rebalance_date": rebalance}).encode()
+        period_hash = handoff.hash_bytes(self.period)
+        self.strategy = "e" * 40
+        self.checkpoint_payload = json.dumps(dict(
+            schema="member_daily_checkpoint_v1", as_of_date=DAY, period_status="current",
+            strategy_sha=self.strategy, period={"sha256": period_hash},
+            history={"sha256": handoff.hash_bytes(self.history)})).encode()
+        self.delta = dict(
+            schema="microcap_daily_net_v1", date=DAY, previous_date=OLD, validation=False,
+            strategy_sha=self.strategy, period_sha256=period_hash, previous_checkpoint_sha256="a" * 64,
+            checkpoint_sha256=handoff.hash_bytes(self.checkpoint_payload), checkpoint_artifact_id=17, checkpoint_run_id=8,
+            returns={leg: 0.01 for leg in handoff.VERSIONS}, previous_returns={leg: 0.0 for leg in handoff.VERSIONS})
+        self.run_value = dict(id=8, run_attempt=1, path=".github/workflows/" + handoff.MEMBER_DAILY, head_branch="main",
+                              head_sha="a" * 40, display_title=handoff.scheduled_title(DAY) + "02000Z",
+                              repository={"id": 1, "full_name": handoff.MICROCAP, "owner": {"login": "owner"}},
+                              head_repository={"id": 1, "full_name": handoff.MICROCAP},
+                              event="workflow_dispatch", actor={"login": "owner"}, status=state, conclusion="success")
+        workflow_run = {"id": 8, "head_branch": "main", "head_sha": "a" * 40, "repository_id": 1, "head_repository_id": 1}
+        self.artifact = dict(id=16, name=handoff.DAILY_NAV + DAY, expired=False, digest="sha256:" + "a" * 64,
+                             workflow_run=workflow_run, created_at="2026-12-04T08:01:04Z")
+        self.checkpoint = dict(self.artifact, id=17, name=handoff.checkpoint_name(DAY, self.strategy, period_hash))
+        self.published = [self.artifact]
+        self.original_runs = [self.run_value]
+        self.lose_response = False
+
+    def artifacts(self, _, name):
+        assert name == handoff.DAILY_NAV + DAY
+        return self.published
+
+    def json(self, path):
+        if path.endswith("/artifacts/16"):
+            return self.artifact
+        if path.endswith("/artifacts/17"):
+            return self.checkpoint
+        import base64
+        return {"content": base64.b64encode(json.dumps({"strategy_sha": self.strategy}).encode())}
+
+    def archive(self, _, item, limit):
+        if item["id"] == 17:
+            return {"checkpoint.json": self.checkpoint_payload, "period.json": self.period, "history.csv": self.history}
+        assert limit == 16_384
+        return {"daily-nav.json": json.dumps(self.delta).encode()}
+
+    def run(self, _, run_id):
+        return next(run for run in self.original_runs if run["id"] == run_id)
+
+    def items(self, path, *_args, **_kwargs):
+        if path.endswith("/jobs"):
+            steps = ["Verify close checkpoint candidate", "Publish verified member checkpoint",
+                     "Verify original portfolio daily net returns", "Publish original portfolio daily net returns"]
+            return [dict(run_id=8, run_attempt=1, head_sha="a" * 40, steps=[
+                dict(name=name, conclusion="success", started_at=f"2026-12-04T08:01:0{index}Z",
+                     completed_at=f"2026-12-04T08:01:0{index + 1}Z") for index, name in enumerate(steps)])]
+        return [self.checkpoint] if path.endswith("/artifacts") else self.original_runs
+
+    def replay_daily(self, key, target):
+        self.calls.append((key, target))
+        if self.lose_response:
+            raise subprocess.TimeoutExpired("replay", 30)
+
+
+def test_current_scheduled_original_can_read_back_exact_uploaded_bytes(monkeypatch):
+    gateway = DailyGateway(state="in_progress")
+    monkeypatch.setenv("GITHUB_RUN_ID", "8")
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    raw = json.dumps(gateway.delta).encode()
+    result = handoff.reconcile(gateway, DAY, current_artifact=16, current_receipt=raw)
+    assert result["current"]["status"] == "producer_ready"
+    with pytest.raises(ValueError, match="current original receipt"):
+        handoff.reconcile(gateway, DAY, current_artifact=16, current_receipt=raw + b" ")
+    monkeypatch.setenv("GITHUB_RUN_ID", "99")
+    with pytest.raises(ValueError, match="original producing workflow"):
+        handoff.reconcile(gateway, DAY, current_artifact=16, current_receipt=raw)
+
+
+def test_daily_close_requires_exact_receipt_and_actual_portfolio_coverage(monkeypatch):
+    gateway = DailyGateway()
+    data, identity = handoff.daily_projection(gateway, DAY)[0]
+    report = {
+        "performance": {"asof": OLD},
+        "return_source_proofs": {leg: {"classification": "verified_member_daily_net_extension_v1",
+                                      "daily_nav_sources": [identity]} for leg in handoff.VERSIONS},
+        "return_streams": {leg: {DAY: data["returns"][leg]} for leg in handoff.VERSIONS},
+    }
+    monkeypatch.setattr(handoff, "projections", lambda *_: ([], []))
+    monkeypatch.setattr(handoff, "consumer_reports", lambda *_: [(DAY, 9, 10, report)])
+    assert handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]["status"] == "awaiting_portfolio_readback"
+    report["performance"]["asof"] = DAY
+    report["return_streams"]["v25"][DAY] = 0.02
+    assert handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]["status"] == "awaiting_portfolio_readback"
+    report["return_streams"]["v25"][DAY] = data["returns"]["v25"]
+    result = handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]
+    assert result["status"] == "closed" and result["consumer"]["producer_artifact_id"] == 16
+
+
+def test_missing_increment_replays_original_checkpoint_only_once(tmp_path):
+    gateway = DailyGateway()
+    gateway.lose_response = True
+    with pytest.raises(subprocess.TimeoutExpired):
+        handoff.follow_daily(gateway, tmp_path, DAY)
+    assert handoff.follow_daily(gateway, tmp_path, DAY)["status"] == "original_dispatch_unconfirmed"
+    assert gateway.calls == [("microcap-nav-replay-" + DAY, DAY)]
+    receipt = json.loads((tmp_path / ("microcap-nav-replay-" + DAY + ".json")).read_bytes())
+    assert receipt["checkpoint_artifact_id"] == 17
+
+
+def test_daily_replay_is_not_used_on_rebalance_or_with_unconfirmed_checkpoint(tmp_path):
+    gateway = DailyGateway(rebalance=DAY)
+    assert handoff.follow_daily(gateway, tmp_path, DAY)["status"] == "waiting_for_formal_nav"
+    gateway = DailyGateway()
+    gateway.checkpoint["expired"] = True
+    assert handoff.follow_daily(gateway, tmp_path, DAY)["status"] == "waiting_for_formal_nav"
+    assert not gateway.calls and not list(tmp_path.iterdir())

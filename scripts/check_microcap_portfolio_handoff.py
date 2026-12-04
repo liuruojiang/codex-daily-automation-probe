@@ -4,11 +4,12 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -20,8 +21,10 @@ import zipfile
 MICROCAP = "liuruojiang/codex-daily-automation-probe"
 PORTFOLIO = "liuruojiang/multi-asset-allocation"
 MAINTENANCE = "microcap-member-maintenance.yml"
+MEMBER_DAILY = "microcap-member-daily.yml"
 PORTFOLIO_WORKFLOW = "a-share-portfolio-close.yml"
 NAV = "a-share-microcap-certified-nav"
+DAILY_NAV = "a-share-microcap-daily-net-v1-"
 READY = "microcap-portfolio-whole-ready-v1"
 CUTOVER = "2026-12-04"  # Dec 3 has a separate, already active recovery owner.
 VERSIONS = {"v20": "2_0", "v23": "2_3", "v25": "2_5"}
@@ -107,6 +110,11 @@ class Github:
     def rerun(self, run_id):
         subprocess.run(["gh", "run", "rerun", str(run_id), "-R", MICROCAP], check=True, timeout=30)
 
+    def replay_daily(self, key, target):
+        subprocess.run(["gh", "workflow", "run", MEMBER_DAILY, "-R", MICROCAP, "--ref", "main",
+                        "-f", "portfolio_nav_replay_date=" + target, "-f", "validation_only=false",
+                        "-f", "dispatch_key=" + key], check=True, timeout=30)
+
 
 def authority(run, item, repo, workflow):
     source = item["workflow_run"]
@@ -116,6 +124,144 @@ def authority(run, item, repo, workflow):
             and run["repository"]["full_name"] == run["head_repository"]["full_name"] == repo
             and run["status"] == "completed" and run["conclusion"] == "success")
 
+
+def daily_authority(run):
+    repository = run["repository"]
+    return (run["head_branch"] == "main" and run["path"].split("@", 1)[0] == ".github/workflows/" + MEMBER_DAILY
+            and repository["full_name"] == run["head_repository"]["full_name"] == MICROCAP
+            and run["actor"]["login"] == repository["owner"]["login"]
+            and run["event"] == "workflow_dispatch")
+
+
+def scheduled_title(day):
+    return "microcap-dispatch:microcap-daily-" + day.replace("-", "") + "T0800"
+
+
+def original_daily(run, day):
+    return daily_authority(run) and re.fullmatch(re.escape(scheduled_title(day)) + r"[0-5][0-9][0-9]{3}Z",
+                                                 run["display_title"]) is not None
+
+
+def finished_daily(run):
+    return run["status"] == "completed" and run["conclusion"] == "success"
+
+
+def daily_jobs(gh, run):
+    path = f"repos/{MICROCAP}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs"
+    return [job for job in gh.items(path, "jobs") if job["run_id"] == run["id"]
+            and job["run_attempt"] == run["run_attempt"] and job["head_sha"] == run["head_sha"]]
+
+
+def upload_verified(jobs, artifact, names):
+    def stamp(value):
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+    created = stamp(artifact["created_at"])
+    for job in jobs:
+        steps = {step["name"]: step for step in job.get("steps", []) if step["conclusion"] == "success"}
+        if all(name in steps for name in names) and all(
+                stamp(steps[a]["completed_at"]) <= stamp(steps[b]["started_at"])
+                for a, b in zip(names, names[1:])) and stamp(steps[names[-1]]["started_at"]) <= created:
+            return True
+    return False
+
+
+def artifact_identity(item, run):
+    source = item["workflow_run"]
+    repo_id = run["repository"]["id"]
+    return (item["expired"] is False and source["head_branch"] == "main"
+            and source["id"] == run["id"] and source["head_sha"] == run["head_sha"]
+            and source["repository_id"] == source["head_repository_id"] == run["head_repository"]["id"] == repo_id
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", item["digest"]) is not None)
+
+
+def checkpoint_name(day, strategy, period):
+    return f"microcap-member-checkpoint-v2-{strategy}-{day}-current-{period[:12]}"
+
+
+def daily_value(raw, day):
+    data = json.loads(raw)
+    if (data["schema"] != "microcap_daily_net_v1" or data["date"] != day or data["validation"] is not False
+            or date.fromisoformat(data["previous_date"]).isoformat() != data["previous_date"]
+            or not data["previous_date"] < day
+            or not hex_value(data["strategy_sha"], 40)
+            or any(not hex_value(data[key]) for key in ("checkpoint_sha256", "previous_checkpoint_sha256", "period_sha256"))
+            or any(type(data[key]) is not int or data[key] <= 0 for key in ("checkpoint_artifact_id", "checkpoint_run_id"))):
+        raise ValueError("Unexpected daily NAV identity")
+    for key in ("returns", "previous_returns"):
+        values = data[key]
+        if set(values) != set(VERSIONS) or any(type(value) not in (float, int)
+                or not math.isfinite(value) or value <= -1 for value in values.values()):
+            raise ValueError("Invalid three-version daily NAV")
+    return data
+
+
+def validated_daily(gh, item, run, day, *, current_receipt=None):
+    is_current = current_receipt is not None
+    replay = run["display_title"] == "microcap-dispatch:microcap-nav-replay-" + day
+    if (not daily_authority(run) or not artifact_identity(item, run) or item["name"] != DAILY_NAV + day
+            or not (original_daily(run, day) or replay)
+            or (not is_current and not finished_daily(run))
+            or (is_current and (replay or str(run["id"]) != os.environ.get("GITHUB_RUN_ID")
+                               or run["head_sha"] != os.environ.get("GITHUB_SHA")))):
+        raise ValueError("Daily NAV is outside the original producing workflow")
+    lane = "replayed" if replay else "original"
+    steps = (f"Verify {lane} portfolio daily net returns", f"Publish {lane} portfolio daily net returns")
+    if not is_current and not upload_verified(daily_jobs(gh, run), item, steps):
+        raise ValueError("Daily NAV has no credible verification and upload steps")
+    files = gh.archive(MICROCAP, item, 16_384)
+    if set(files) != {"daily-nav.json"} or len(files["daily-nav.json"]) > 8192:
+        raise ValueError("Unexpected daily NAV file inventory")
+    raw = files["daily-nav.json"]
+    if is_current and raw != current_receipt:
+        raise ValueError("Published daily NAV differs from its current original receipt")
+    data = daily_value(raw, day)
+    checkpoint = gh.json(f"repos/{MICROCAP}/actions/artifacts/{data['checkpoint_artifact_id']}")
+    source = gh.run(MICROCAP, data["checkpoint_run_id"]) if replay else run
+    if (data["checkpoint_run_id"] != source["id"] or checkpoint["id"] != data["checkpoint_artifact_id"]
+            or not original_daily(source, day) or not artifact_identity(checkpoint, source)
+            or (not is_current and not finished_daily(source))
+            or checkpoint["name"] != checkpoint_name(day, data["strategy_sha"], data["period_sha256"])):
+        raise ValueError("Daily NAV does not bind the original current checkpoint")
+    source_files = gh.archive(MICROCAP, checkpoint, 2 * 2**20)
+    if (hash_bytes(source_files["checkpoint.json"]) != data["checkpoint_sha256"]
+            or hash_bytes(source_files["period.json"]) != data["period_sha256"]):
+        raise ValueError("Original daily checkpoint contents do not bind the net returns")
+    identity = {"date": day, "artifact_id": item["id"], "run_id": run["id"], "digest": item["digest"],
+                "checkpoint_sha256": data["checkpoint_sha256"]}
+    return data, identity
+
+
+def daily_projection(gh, day):
+    candidates = []
+    artifacts = gh.artifacts(MICROCAP, DAILY_NAV + day)
+    for item in artifacts:
+        run = gh.run(MICROCAP, item["workflow_run"]["id"])
+        if finished_daily(run):
+            candidates.append(validated_daily(gh, item, run, day))
+    if not candidates:
+        if artifacts:
+            raise ValueError("An original daily NAV artifact has not finished publication")
+        return []
+    if any(data != candidates[0][0] for data, _ in candidates):
+        raise ValueError("Original daily NAV publications disagree")
+    return candidates
+
+
+def daily_consumer(target, candidates, reports):
+    for day, report_id, run_id, report in sorted(reports, key=lambda item: item[0]):
+        if day < target or report.get("performance", {}).get("asof", "") < target:
+            continue
+        proofs = report.get("return_source_proofs", {})
+        returns = report.get("return_streams", {})
+        for data, identity in candidates:
+            if all(proofs.get(leg, {}).get("classification") == "verified_member_daily_net_extension_v1"
+                   and identity in proofs[leg].get("daily_nav_sources", [])
+                   and type(returns.get(leg, {}).get(target)) in (int, float)
+                   and abs(returns[leg][target] - data["returns"][leg]) <= 1e-12 for leg in VERSIONS):
+                return {"report_date": day, "report_artifact_id": report_id, "report_run_id": run_id,
+                        "producer_artifact_id": identity["artifact_id"]}
+    return None
 
 def projection(files, mode):
     raw = files["top100_delivery_manifest.json"]
@@ -350,17 +496,138 @@ def follow_projection(gh, state, ready):
     return {"status": "readback_dispatched", "dispatch_key": key, "journal": str(journal)}
 
 
-def reconcile(gh, target, state=None, inspect_consumer=False):
+def current_checkpoint(gh, run, day, strategy):
+    pattern = re.compile(rf"microcap-member-checkpoint-v2-{strategy}-{day}-current-[0-9a-f]{{12}}")
+    artifacts = gh.items(f"repos/{MICROCAP}/actions/runs/{run['id']}/artifacts", "artifacts")
+    choices = [item for item in artifacts if pattern.fullmatch(item["name"]) and artifact_identity(item, run)]
+    if not choices:
+        return None
+    jobs = daily_jobs(gh, run)
+    valid = []
+    for item in choices:
+        if not upload_verified(jobs, item, ("Verify close checkpoint candidate", "Publish verified member checkpoint")):
+            continue
+        files = gh.archive(MICROCAP, item, 2 * 2**20)
+        value = json.loads(files["checkpoint.json"])
+        period = json.loads(files["period.json"])
+        history_raw = files["history.csv"]
+        history = list(csv.DictReader(io.StringIO(history_raw.decode("utf-8-sig"))))
+        if (value["schema"] != "member_daily_checkpoint_v1" or value["as_of_date"] != day
+                or value["period_status"] != "current" or value["strategy_sha"] != strategy
+                or value["period"]["sha256"] != hash_bytes(files["period.json"])
+                or value["history"]["sha256"] != hash_bytes(history_raw)
+                or item["name"] != checkpoint_name(day, strategy, value["period"]["sha256"])
+                or len(history) < 2 or history[-1]["date"] != day):
+            raise ValueError("Original current checkpoint cannot be verified for daily NAV replay")
+        if period["effective_from"] <= history[-2]["date"] < day < period["next_rebalance_date"]:
+            valid.append((item["id"], hash_bytes(files["checkpoint.json"])))
+    if len({digest for _, digest in valid}) > 1:
+        raise ValueError("Original current checkpoints disagree before daily NAV replay")
+    return max(valid, default=None)
+
+
+def follow_daily(gh, state, day):
+    key = "microcap-nav-replay-" + day
+    journal = state / (key + ".json")
+    runs = list(gh.items(f"repos/{MICROCAP}/actions/workflows/{MEMBER_DAILY}/runs", "workflow_runs",
+                        branch="main", event="workflow_dispatch", created=">=" + day))
+    matching = [item for item in runs if item["display_title"] == "microcap-dispatch:" + key]
+    if len(matching) > 1:
+        raise ValueError("Multiple exact daily NAV replay runs")
+    if matching:
+        run = gh.run(MICROCAP, matching[0]["id"])
+        if not daily_authority(run):
+            raise ValueError("Daily replay has an unexpected workflow owner")
+        return {"status": "readback_pending" if run["status"] != "completed" else "readback_needs_review",
+                "dispatch_key": key, "run_id": run["id"]}
+    if journal.exists():
+        return {"status": "original_dispatch_unconfirmed", "dispatch_key": key, "journal": str(journal)}
+    scheduled = [item for item in runs if item["display_title"].startswith(scheduled_title(day))]
+    if len(scheduled) > 1:
+        raise ValueError("Multiple original scheduled runs for daily NAV replay")
+    if not scheduled:
+        return {"status": "waiting_for_formal_nav"}
+    run = gh.run(MICROCAP, scheduled[0]["id"])
+    if not original_daily(run, day) or not finished_daily(run):
+        return {"status": "waiting_for_formal_nav"}
+    config_path = f"repos/{MICROCAP}/contents/config/microcap_member_runtime.json?ref=main"
+    config = json.loads(base64.b64decode(gh.json(config_path)["content"]))
+    strategy = config["strategy_sha"]
+    if not hex_value(strategy, 40):
+        raise ValueError("Invalid current member strategy pin")
+    checkpoint = current_checkpoint(gh, run, day, strategy)
+    if checkpoint is None:
+        return {"status": "waiting_for_formal_nav"}
+    if any(other["status"] != "completed" for other in runs):
+        return {"status": "original_maintenance_active", "dispatch_key": key}
+    receipt = {"status": "daily_replay_dispatch_intent", "date": day, "dispatch_key": key,
+               "original_run_id": run["id"], "checkpoint_artifact_id": checkpoint[0],
+               "checkpoint_sha256": checkpoint[1], "created": datetime.now(timezone.utc).isoformat()}
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with journal.open("x", encoding="utf-8") as stream:
+            json.dump(receipt, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except FileExistsError:
+        return {"status": "original_dispatch_unconfirmed", "dispatch_key": key, "journal": str(journal)}
+    gh.replay_daily(key, day)
+    return {"status": "readback_dispatched", "dispatch_key": key, "journal": str(journal)}
+
+
+def reconcile(gh, target, state=None, inspect_consumer=False, *, current_artifact=None, current_receipt=None):
+    if current_artifact is not None:
+        if current_artifact <= 0 or current_receipt is None or state or inspect_consumer:
+            raise ValueError("Current daily NAV shortcut requires exactly one read-only original receipt")
+        artifact = gh.json(f"repos/{MICROCAP}/actions/artifacts/{current_artifact}")
+        if artifact["id"] != current_artifact:
+            raise ValueError("The upload receipt names a different daily artifact")
+        run = gh.run(MICROCAP, artifact["workflow_run"]["id"])
+        _, identity = validated_daily(gh, artifact, run, target, current_receipt=current_receipt)
+        current = {"status": "producer_ready", "producer": identity, "target": target,
+                   "owner": "microcap_original_tasks", "observed": datetime.now(timezone.utc).isoformat()}
+        return {"schema": "microcap_portfolio_closeout_v1", "current": current,
+                "open": [current], "invalid_projections": []}
     queue = []
     if state:
         queue = [path.stem for path in sorted(state.glob("????-??-??.json"))
                  if CUTOVER <= path.stem < target and json.loads(path.read_bytes())["status"] != "closed"]
     targets = [target, *queue]
+    recent = (date.fromisoformat(target) - timedelta(days=35)).isoformat()
+    daily_targets = {target} if target >= CUTOVER else set()
+    # Always check today. Limit older compact checks so a long outage cannot exhaust the 11:00 slot.
+    recent_queue = [day for day in queue if day >= recent]
+    daily_targets.update(recent_queue[:2] + recent_queue[-3:])
     found, issues = projections(gh, target)
+    daily = {}
+    invalid_days = set()
+    for day in sorted(daily_targets):
+        try:
+            candidates = daily_projection(gh, day)
+        except (KeyError, OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+            invalid_days.add(day)
+            issues.append({"date": day, "error": str(exc)})
+        else:
+            if candidates:
+                daily[day] = candidates
     reports = None
     if inspect_consumer:
-        reports = consumer_reports(gh, target) if found else []
+        reports = consumer_reports(gh, target) if found or daily else []
     result = {day: readback_target(day, found, reports) for day in targets}
+    for day, candidates in daily.items():
+        formal = result[day]
+        if formal["status"] == "closed":
+            continue
+        consumed = daily_consumer(day, candidates, reports) if reports is not None else None
+        if consumed or formal["status"] == "waiting_for_formal_nav":
+            producers = [identity for _, identity in candidates]
+            producer = (next(item for item in producers if item["artifact_id"] == consumed["producer_artifact_id"])
+                        if consumed else max(producers, key=lambda item: item["artifact_id"]))
+            status = "closed" if consumed else "producer_ready" if reports is None else "awaiting_portfolio_readback"
+            result[day] = {"status": status, "producer": producer, "consumer": consumed}
+    for day in invalid_days:
+        if result[day]["status"] == "waiting_for_formal_nav":
+            result[day]["status"] = "readback_projection_requires_verification"
     waiting = [day for day in targets if CUTOVER <= day and result[day]["status"] == "waiting_for_formal_nav"]
     if state and waiting:
         ready = ready_records(gh, set(waiting))
@@ -376,6 +643,20 @@ def reconcile(gh, target, state=None, inspect_consumer=False):
             if outcome["status"] in ("readback_dispatched", "original_readback_retry_dispatched",
                                      "original_dispatch_unconfirmed", "original_maintenance_active"):
                 break
+        if not ready:
+            for day in sorted(daily_targets.intersection(waiting)):
+                dispatch_unknown = False
+                try:
+                    outcome = follow_daily(gh, state, day)
+                except subprocess.SubprocessError as exc:
+                    outcome = {"status": "original_dispatch_unconfirmed", "reason": type(exc).__name__}
+                    dispatch_unknown = True
+                if outcome["status"] == "waiting_for_formal_nav":
+                    continue
+                result[day]["status"] = "projection_pending"
+                result[day]["readback"] = outcome
+                if dispatch_unknown or outcome["status"] in ("readback_dispatched", "original_maintenance_active"):
+                    break
     for day, value in result.items():
         value.update(target=day, owner="microcap_original_tasks", observed=datetime.now(timezone.utc).isoformat())
         if state and day >= CUTOVER:
@@ -391,9 +672,15 @@ if __name__ == "__main__":
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--consumer", action="store_true")
     parser.add_argument("--state", type=Path)
+    parser.add_argument("--current-daily-artifact", type=int)
+    parser.add_argument("--current-daily-receipt", type=Path)
     args = parser.parse_args()
+    if (args.current_daily_artifact is None) != (args.current_daily_receipt is None):
+        parser.error("The current daily artifact and original receipt are required together")
     try:
-        summary = reconcile(Github(), args.target, args.state, args.consumer)
+        summary = reconcile(Github(), args.target, args.state, args.consumer,
+                            current_artifact=args.current_daily_artifact,
+                            current_receipt=args.current_daily_receipt.read_bytes() if args.current_daily_receipt else None)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
         issue = {"status": "readback_unavailable", "target": args.target,
                  "owner": "microcap_original_tasks", "reason": type(exc).__name__,
