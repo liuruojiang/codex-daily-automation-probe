@@ -5,7 +5,7 @@ All times below are Beijing / Asia/Shanghai (UTC+8):
 
 | Time | Days | Workflow | Native GitHub fallback |
 | --- | --- | --- | --- |
-| 05:30 | Every day | ETF / asset allocation | 06:00 |
+| 07:30 | Every day | ETF / asset allocation | None |
 | 09:00 | Every day | AI HOT | 09:30 |
 | 16:00 | Monday–Friday | Microcap, close-confirmed | Existing schedule |
 | 17:30, 18:30 | Monday–Friday | Sub-A, current-session close and follow-up mail | Owner dispatch |
@@ -13,10 +13,12 @@ All times below are Beijing / Asia/Shanghai (UTC+8):
 | 20:30, 20:50 | Monday–Friday | A-share portfolio, first delivery and same-day follow-up | Owner dispatch |
 
 The two research digests use `send_email: true`; the China-market digests retain
-their publication-mode inputs. Cron expressions are UTC, so ETF's 21:30 UTC
+their publication-mode inputs. Cron expressions are UTC, so ETF's 23:30 UTC
 trigger belongs to the following Beijing calendar day. Weekend ETF content rules
-remain in the existing builder. Workflow concurrency and trusted daily delivery
-evidence guard against duplicate mail when a fallback or retried dispatch fires.
+remain in the existing builder. Cloudflare is the only scheduled trigger for
+ETF. Email runs before 07:30 Beijing fail before collection, and manual
+validation-only runs can run at any time. Workflow concurrency and trusted
+daily delivery evidence guard against duplicate mail on repeated dispatches.
 An unknown send outcome blocks automatic retry; dispatch acceptance alone does
 not prove SMTP acceptance or inbox delivery.
 
@@ -29,6 +31,9 @@ It must be authenticated as the repository owner with Actions read/write on
 and uses the same close-window guards, archive verification and mail receipts
 as the native schedule. The Worker checks for the day's archive before a
 dispatch and reconciles an ambiguous POST by its date and scheduled slot.
+At 18:30, a successful archive with no verified SMTP result triggers GitHub's
+Sub-A mail recovery. GitHub checks the exact report identity and unresolved
+send intent before any new SMTP transaction.
 
 Both portfolio slots submit the current Beijing date. GitHub serializes them
 and suppresses an unchanged edition by checking its previous send receipts.
