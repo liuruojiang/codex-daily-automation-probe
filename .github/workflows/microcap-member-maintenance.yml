@@ -349,9 +349,10 @@ jobs:
               cp "$src/microcap_top100_mom16_biweekly_live_v${version}_${kind}.csv" "$dist/"
             done
           done
+          echo "ready=true" >> "$GITHUB_OUTPUT"
       - name: Publish independently verified Microcap returns
         continue-on-error: true
-        if: steps.verified_returns.outcome == 'success'
+        if: steps.verified_returns.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: a-share-microcap-certified-nav
