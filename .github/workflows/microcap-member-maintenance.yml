@@ -508,6 +508,24 @@ jobs:
           path: ${{ runner.temp }}/microcap-whole-delivery-state.zip
           if-no-files-found: error
           retention-days: 90
+      - name: Stage original Microcap NAV after successful whole-state publication
+        id: earned_nav_returns
+        continue-on-error: true
+        if: steps.plan.outputs.run == 'true' && steps.whole_publication.outputs.should_publish == 'true'
+        env:
+          WHOLE_ARTIFACT: ${{ steps.whole_upload.outputs.artifact-id }}
+        run: |
+          python -B automation/scripts/stage_microcap_portfolio_returns.py --delivery scoped-delivery --outputs scoped-consumer/outputs --out "$RUNNER_TEMP/earned-nav-returns" --whole-artifact-id "$WHOLE_ARTIFACT"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Publish original verified Microcap returns
+        continue-on-error: true
+        if: steps.earned_nav_returns.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: a-share-microcap-certified-nav
+          path: ${{ runner.temp }}/earned-nav-returns/
+          if-no-files-found: error
+          retention-days: 90
       - name: Seal resumable scoped recovery state
         id: sealed
         if: always() && steps.plan.outputs.run == 'true'
