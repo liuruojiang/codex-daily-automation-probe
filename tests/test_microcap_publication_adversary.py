@@ -254,12 +254,14 @@ def test_plan_false_orphan_workflow_preserves_upload_gate_and_skips_new_signal_w
     outputs = dict(schedule=dict(run='true'), plan=dict(run='false'),
         resume=dict(restored='true', formal_archive='/software/old-D.zip'),
         orphan=dict(should_publish=str(publish).lower()), whole_publication={}, checkpoint_publication={},
-        config=dict(run='true'))
+        config=dict(run='true'),
+        whole_upload={'artifact-id': '123'} if publish else {},
+        portfolio_whole_ready={'ready': 'true'} if publish else {})
     def enabled(step):
         expression = step.get('if', 'true')
         if expression.startswith('${{'):
             expression = expression[3:-2].strip()
-        expression = re.sub(r'steps\.([\w_]+)\.outputs\.([\w_]+)',
+        expression = re.sub(r'steps\.([\w_]+)\.outputs\.([\w-]+)',
             lambda match: repr(outputs.get(match[1], {}).get(match[2], '')), expression)
         expression = expression.replace('inputs.task', repr('rebalance_recovery'))
         expression = expression.replace('inputs.requested_recovery_date', repr(''))
@@ -277,7 +279,8 @@ def test_plan_false_orphan_workflow_preserves_upload_gate_and_skips_new_signal_w
             'Restore verified scoped whole delivery']:
         assert expensive not in active
     for gated in ['Pack verified scoped whole state', 'Preserve whole publication intent before upload',
-            'Publish verified scoped whole state']:
+            'Publish verified scoped whole state', 'Record exact whole archive for portfolio NAV recovery',
+            'Preserve the original portfolio NAV recovery receipt']:
         assert (gated in active) is publish
     names = [step.get('name') for step in steps]
     assert names.index('Preserve whole publication intent before upload') < names.index('Publish verified scoped whole state')
