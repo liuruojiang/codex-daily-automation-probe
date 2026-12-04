@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import contextmanager
 import csv
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
@@ -28,7 +29,11 @@ DAILY_NAV = "a-share-microcap-daily-net-v1-"
 READY = "microcap-portfolio-whole-ready-v1"
 CUTOVER = "2026-12-04"  # Dec 3 has a separate, already active recovery owner.
 VERSIONS = {"v20": "2_0", "v23": "2_3", "v25": "2_5"}
+MICROCAP_CONFLICTS = {"Microcap", "cloud_Microcap_returns", "handoff_Microcap",
+                      *(f"published_{leg}" for leg in VERSIONS)}
 CHECKPOINT_STEPS = ("Verify close checkpoint candidate", "Publish verified member checkpoint")
+PORTFOLIO_STATE_LIMIT = 32_000_000
+PORTFOLIO_EXPANDED_LIMIT = 200_000_000
 FILES = {f"microcap_top100_mom16_biweekly_live_v{v}_{kind}.csv"
          for v in VERSIONS.values() for kind in ("nav", "latest_signal")}
 
@@ -41,14 +46,17 @@ def hex_value(value, size=64):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{%d}" % size, value) is not None
 
 
+def zip_names(archive, expanded_limit):
+    members = [item for item in archive.infolist() if not item.is_dir()]
+    names = {item.filename for item in members}
+    if len(names) != len(members) or sum(item.file_size for item in members) > expanded_limit:
+        raise ValueError("Ambiguous or oversized compact artifact")
+    return names
+
+
 def compact_zip(raw):
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        members = [item for item in archive.infolist() if not item.is_dir()]
-        names = {item.filename for item in members}
-        if (len(names) != len(members) or len(members) > 2048
-                or sum(item.file_size for item in members) > 64 * 2**20):
-            raise ValueError("Ambiguous or oversized compact artifact")
-        return {item.filename: archive.read(item) for item in members}
+        return {name: archive.read(name) for name in zip_names(archive, 64 * 2**20)}
 
 
 def atomic(path, value):
@@ -268,27 +276,37 @@ def daily_projection(gh, day):
 
 
 def same_return(observed, expected):
-    return type(observed) in (int, float) and abs(observed - expected) <= 1e-12
+    return type(observed) in (int, float) and expected - 1e-12 <= observed <= expected + 1e-12
 
 
 def consumption(day, report_id, run_id, report, artifact_id, target):
     asof = report.get("performance", {}).get("asof")
+    covered = False
+    if isinstance(asof, str) and report.get("performance_status") not in {"INVALID", "CONFLICT_REFERENCE"}:
+        try:
+            parsed = date.fromisoformat(asof)
+        except ValueError:
+            pass
+        else:
+            covered = parsed.isoformat() == asof and asof >= target
     return {"report_date": day, "report_artifact_id": report_id,
             "report_run_id": run_id, "producer_artifact_id": artifact_id,
             "portfolio_status": report.get("status"), "portfolio_performance_asof": asof,
-            "portfolio_performance_covers_target": isinstance(asof, str) and asof >= target}
+            "portfolio_performance_covers_target": covered}
 
 
 def daily_consumer(target, candidates, reports):
     for day, report_id, run_id, report in sorted(reports, key=lambda item: item[0]):
-        if day < target:
+        if day < target or MICROCAP_CONFLICTS.intersection(report.get("return_conflicts", {})):
             continue
         proofs = report.get("return_source_proofs", {})
         returns = report.get("return_streams", {})
         for data, identity in candidates:
-            if all(proofs.get(leg, {}).get("classification") == "verified_member_daily_net_extension_v1"
-                   and any(all(type(proof.get(key)) is type(value) and proof[key] == value
-                               for key, value in identity.items())
+            if all(isinstance(proofs.get(leg), dict)
+                   and proofs[leg].get("classification") == "verified_member_daily_net_extension_v1"
+                   and any(isinstance(proof, dict)
+                           and all(type(proof.get(key)) is type(value) and proof[key] == value
+                                   for key, value in identity.items())
                            for proof in proofs[leg].get("daily_nav_sources", []))
                    and same_return(returns.get(leg, {}).get(target), data["returns"][leg])
                    for leg in VERSIONS):
@@ -404,56 +422,90 @@ def projections(gh, ceiling):
     return found, errors
 
 
-def consumer_reports(gh, ceiling):
+@contextmanager
+def portfolio_members(files):
+    if "portfolio-state.zip" not in files:
+        yield files.keys(), files.__getitem__
+        return
+    if set(files) != {"portfolio-state.zip"} or len(files["portfolio-state.zip"]) > PORTFOLIO_STATE_LIMIT:
+        raise ValueError("Ambiguous or oversized portfolio state envelope")
+    with zipfile.ZipFile(io.BytesIO(files["portfolio-state.zip"])) as archive:
+        yield zip_names(archive, PORTFOLIO_EXPANDED_LIMIT), archive.read
+
+
+def portfolio_authority(gh, run, item):
+    if (run["repository"]["full_name"] != PORTFOLIO
+            or run["head_repository"]["full_name"] != PORTFOLIO
+            or run["event"] not in ("schedule", "workflow_dispatch")
+            or run["path"].split("@", 1)[0] != ".github/workflows/" + PORTFOLIO_WORKFLOW
+            or run["status"] != "completed" or run["head_branch"] != "main"
+            or not artifact_identity(item, run)):
+        return False
+    jobs = gh.items(f"repos/{PORTFOLIO}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs")
+    return any(step["name"] == "Archive portfolio state" and step["conclusion"] == "success"
+               for job in jobs if job["run_id"] == run["id"] and job["run_attempt"] == run["run_attempt"]
+               and job["head_sha"] == run["head_sha"] for step in job.get("steps", []))
+
+
+def consumer_reports(gh, ceiling, targets=()):
     reports = []
+    floor = min(targets, default="")
+    seen = set()
     items = sorted(gh.artifacts(PORTFOLIO, "a-share-portfolio-state"),
                    key=lambda row: row["id"], reverse=True)[:4]
     for item in items:
         run = gh.run(PORTFOLIO, item["workflow_run"]["id"])
-        if not authority(run, item, PORTFOLIO, PORTFOLIO_WORKFLOW) or run["event"] != "workflow_dispatch":
+        if not portfolio_authority(gh, run, item):
             continue
-        files = gh.archive(PORTFOLIO, item, 16 * 2**20)
-        if "portfolio-state.zip" in files:
-            if set(files) != {"portfolio-state.zip"}:
-                raise ValueError("Ambiguous portfolio state envelope")
-            files = compact_zip(files["portfolio-state.zip"])
-        receipts = [path for path in files
-                    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}/portfolio/report\.receipt\.json", path)]
-        if not receipts:
-            raise ValueError("Portfolio state archive has no formal report receipts")
-        for path in receipts:
-            raw = files[path]
-            day = path.split("/")[0]
-            if day > ceiling:
-                continue
-            receipt = json.loads(raw)
-            generation = receipt["generation"]
-            if not re.fullmatch(r"generations/report-[a-zA-Z0-9_-]+", generation):
-                raise ValueError("Unexpected portfolio archive generation")
-            folder = f"{day}/portfolio/{generation}"
-            report_raw = files[folder + "/report.json"]
-            report = json.loads(report_raw)
-            if (date.fromisoformat(day).isoformat() != day or receipt["date"] != day or report["date"] != day
-                    or files[folder + "/receipt.json"] != raw
-                    or receipt["hashes"]["report.json"] != hash_bytes(report_raw)):
-                raise ValueError("Original portfolio report receipt differs")
-            reports.append((day, item["id"], run["id"], report))
+        files = gh.archive(PORTFOLIO, item, PORTFOLIO_STATE_LIMIT)
+        with portfolio_members(files) as (names, read):
+            receipts = [path for path in names
+                        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}/portfolio/report\.receipt\.json", path)]
+            if not receipts:
+                raise ValueError("Portfolio state archive has no formal report receipts")
+            for path in receipts:
+                day = path.split("/")[0]
+                if not floor <= day <= ceiling:
+                    continue
+                raw = read(path)
+                receipt = json.loads(raw)
+                generation = receipt["generation"]
+                if not re.fullmatch(r"generations/report-[a-zA-Z0-9_-]+", generation):
+                    raise ValueError("Unexpected portfolio archive generation")
+                folder = f"{day}/portfolio/{generation}"
+                report_raw = read(folder + "/report.json")
+                report_sha = hash_bytes(report_raw)
+                if (date.fromisoformat(day).isoformat() != day or receipt["date"] != day
+                        or read(folder + "/receipt.json") != raw or receipt["hashes"]["report.json"] != report_sha):
+                    raise ValueError("Original portfolio report receipt differs")
+                report = json.loads(report_raw)
+                if report["date"] != day:
+                    raise ValueError("Original portfolio report date differs")
+                if (day, report_sha) in seen:
+                    continue
+                seen.add((day, report_sha))
+                if targets:
+                    report["return_streams"] = {leg: {target: values[target] for target in targets if target in values}
+                                                for leg, values in report.get("return_streams", {}).items()
+                                                if leg in VERSIONS}
+                reports.append((day, item["id"], run["id"], report))
     return reports
 
 
 def consumer_readback(target, eligible, reports):
     for day, report_id, run_id, report in sorted(reports, key=lambda item: item[0]):
-        if day < target:
+        if day < target or MICROCAP_CONFLICTS.intersection(report.get("return_conflicts", {})):
             continue
         source = report.get("return_source_proofs", {})
         returns = report.get("return_streams", {})
         for item, daily_returns in eligible:
-            if all(source.get(version, {}).get("validation_artifact_id") == item["artifact_id"]
+            if all(isinstance(source.get(version), dict)
+                   and source[version].get("validation_artifact_id") == item["artifact_id"]
                    and source[version].get("artifact_digest") == item["digest"]
                    and source[version].get("manifest_sha256") == item["manifest_sha256"]
                    and source[version].get("verification_sha256") == item["verification_sha256"]
                    and source[version].get("sha256") == item["archive_sha256"]
-                   and source[version].get("data_date") == item["archive_date"]
+                   and source[version].get("source_data_date", source[version].get("data_date")) == item["archive_date"]
                    and same_return(returns.get(version, {}).get(target), daily_returns[version])
                    for version in VERSIONS):
                 return consumption(day, report_id, run_id, report, item["artifact_id"], target)
@@ -657,7 +709,7 @@ def reconcile(gh, target, state=None, inspect_consumer=False, *, current_artifac
                 daily[day] = candidates
     reports = None
     if inspect_consumer:
-        reports = consumer_reports(gh, target) if found or daily else []
+        reports = consumer_reports(gh, target, targets) if found or daily else []
     result = {day: readback_target(day, found, reports) for day in targets}
     for day, candidates in daily.items():
         formal = result[day]

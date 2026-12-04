@@ -85,6 +85,35 @@ def test_rollover_blocks_missing_or_wrong_target_return(bad):
     assert actual["status"] == "awaiting_portfolio_readback"
 
 
+def test_later_increment_keeps_whole_archive_identity_for_prior_day():
+    item = snapshot()
+    report = report_proof(item)
+    for proof in report["return_source_proofs"].values():
+        proof.update(data_date="2026-12-08", source_data_date=NEXT)
+    reports = [("2026-12-08", 7, 8, report)]
+    found = [(item, projected_returns())]
+    assert handoff.readback_target(DAY, found, reports)["status"] == "closed"
+    report["return_source_proofs"]["v20"]["source_data_date"] = DAY
+    assert handoff.readback_target(DAY, found, reports)["status"] == "awaiting_portfolio_readback"
+
+
+def test_conflict_in_one_component_is_not_global_consumption():
+    item = snapshot()
+    report = report_proof(item)
+    report.update(performance={"asof": DAY}, performance_status="CONFLICT_REFERENCE",
+                  return_conflicts={"handoff_ICIM": "conflicting"})
+    reports = [(DAY, 7, 8, report)]
+    found = [(item, projected_returns())]
+    current = handoff.readback_target(DAY, found, reports)
+    assert current["status"] == "closed"
+    assert not current["consumer"]["portfolio_performance_covers_target"]
+    report["return_conflicts"]["published_v25"] = "conflicting"
+    assert handoff.readback_target(DAY, found, reports)["status"] == "awaiting_portfolio_readback"
+    report["return_conflicts"].clear()
+    report["return_source_proofs"]["v20"] = None
+    assert handoff.readback_target(DAY, found, reports)["status"] == "awaiting_portfolio_readback"
+
+
 def state_gateway(monkeypatch, raw, *, flat=False):
     class State:
         def artifacts(self, *_):
@@ -96,7 +125,7 @@ def state_gateway(monkeypatch, raw, *, flat=False):
         def archive(self, *_):
             return raw if flat else {"portfolio-state.zip": raw}
 
-    monkeypatch.setattr(handoff, "authority", lambda *_: True)
+    monkeypatch.setattr(handoff, "portfolio_authority", lambda *_: True)
     return State()
 
 
@@ -120,6 +149,40 @@ def test_real_state_envelope_layout_and_receipt_integrity(monkeypatch):
         handoff.consumer_reports(state_gateway(monkeypatch, files, flat=True), DAY)
     with pytest.raises(ValueError, match="no formal report receipts"):
         handoff.consumer_reports(state_gateway(monkeypatch, {"other": b""}, flat=True), DAY)
+    monkeypatch.setattr(handoff, "PORTFOLIO_EXPANDED_LIMIT", 1)
+    with pytest.raises(ValueError, match="oversized"):
+        handoff.consumer_reports(state_gateway(monkeypatch, inner.getvalue()), DAY)
+
+
+@pytest.mark.parametrize("asof", [None, "未确认", "2099-02-30", "20261204", "2026-W49-5"])
+def test_consumer_coverage_requires_canonical_trade_date(asof):
+    report = {"performance": {"asof": asof}, "status": "PARTIAL"}
+    assert not handoff.consumption(DAY, 7, 8, report, 9, DAY)["portfolio_performance_covers_target"]
+
+
+def test_formal_upload_is_distinct_from_later_delivery_failure():
+    run = {"repository": {"full_name": handoff.PORTFOLIO, "id": 6},
+           "head_repository": {"full_name": handoff.PORTFOLIO, "id": 6},
+           "event": "workflow_dispatch", "path": ".github/workflows/" + handoff.PORTFOLIO_WORKFLOW,
+           "status": "completed", "conclusion": "failure", "head_branch": "main",
+           "id": 8, "run_attempt": 2, "head_sha": "2" * 40}
+    item = {"expired": False, "digest": "sha256:" + "4" * 64,
+            "workflow_run": {"head_branch": "main", "id": 8, "head_sha": run["head_sha"],
+                             "repository_id": 6, "head_repository_id": 6}}
+    upload = {"name": "Archive portfolio state", "conclusion": "success"}
+    jobs = [{"run_id": 8, "run_attempt": 2, "head_sha": run["head_sha"], "steps": [upload]}]
+
+    class GitHub:
+        def items(self, path, field):
+            assert path.endswith("/8/attempts/2/jobs") and field == "jobs"
+            return jobs
+
+    assert handoff.portfolio_authority(GitHub(), run, item)
+    upload["conclusion"] = "skipped"
+    assert not handoff.portfolio_authority(GitHub(), run, item)
+    upload["conclusion"] = "success"
+    jobs[0]["run_attempt"] = 1
+    assert not handoff.portfolio_authority(GitHub(), run, item)
 
 
 def test_pending_date_is_rechecked_and_closed_by_original_task(monkeypatch, tmp_path):
@@ -291,6 +354,9 @@ def test_daily_close_requires_exact_receipt_and_actual_portfolio_coverage(monkey
     monkeypatch.setattr(handoff, "consumer_reports", lambda *_: [(DAY, 9, 10, report)])
     current = handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]
     assert current["status"] == "closed" and not current["consumer"]["portfolio_performance_covers_target"]
+    report["return_conflicts"] = {"cloud_Microcap_returns": "conflicting"}
+    assert handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]["status"] == "awaiting_portfolio_readback"
+    report["return_conflicts"] = {"handoff_A": "conflicting"}
     proof = report["return_source_proofs"]["v25"]["daily_nav_sources"]
     for key in ("period_sha256", "strategy_sha"):
         proof[0] = dict(identity, **{key: "f" * len(identity[key])})
