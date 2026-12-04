@@ -13,7 +13,7 @@ spec.loader.exec_module(probe)
 
 def test_readiness_never_uploads_formal_ledger_or_delivery_marker():
     text = (ROOT / '.github/workflows/ic-im-v1-4-delivery-readiness.yml').read_text()
-    assert 'workflow_dispatch:' in text and 'schedule:' not in text
+    assert 'workflow_dispatch:' in text and '- cron: "17 9 * * 1-5"' in text
     assert 'family: icim' in text
     assert 'send_report.py' not in text
     assert 'name: ic-im-v1-4-r1-ledger\n' not in text

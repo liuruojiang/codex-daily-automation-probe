@@ -71,6 +71,8 @@ jobs:
     outputs:
       run_required: ${{ steps.plan.outputs.run_required }}
       target_date: ${{ steps.slot.outputs.target_date }}
+      route: ${{ steps.slot.outputs.route }}
+      delivered_run: ${{ steps.slot.outputs.delivered_run_id }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -153,6 +155,9 @@ jobs:
     needs: [preflight, regression]
     runs-on: ubuntu-latest
     timeout-minutes: 85
+    outputs:
+      target_date: ${{ steps.calendar.outputs.target_day }}
+      delivery_proof: ${{ steps.send_intent.outcome == 'success' && steps.upload_ledger.outcome == 'success' && steps.send_gmail.outcome == 'success' && steps.smtp_receipt.outcome == 'success' && steps.delivered_marker.outcome == 'success' && 'delivered' || '' }}
     env:
       TZ: Asia/Shanghai
       PLANNED_BJ: "20:00 Asia/Shanghai"
@@ -222,7 +227,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: liuruojiang/ic-im-rolling-arbitrage
-          ref: bc57aa01f6b4e70c2c19810f7cfd63da534fa118
+          ref: b0a4f799722222219820362d8ff44808c2850fe0
           path: strategy
 
       - name: Record exact ICIM strategy revision
@@ -237,7 +242,7 @@ jobs:
         if: steps.delivery_gate.outputs.should_send == 'true'
         run: >-
           python automation/scripts/verify_icim_source_release.py
-          --strategy-root strategy --expected-strategy-sha bc57aa01f6b4e70c2c19810f7cfd63da534fa118
+          --strategy-root strategy --expected-strategy-sha b0a4f799722222219820362d8ff44808c2850fe0
           --output strategy-artifacts/program-source.json
 
       - name: Install strategy dependencies
@@ -480,8 +485,8 @@ jobs:
         run: |
           python automation/scripts/build_ic_im_v1_4_digest.py \
             --result strategy-artifacts/result.json \
-            --source-provenance strategy-artifacts/program-source.json --expected-source-sha bc57aa01f6b4e70c2c19810f7cfd63da534fa118 \
-            --expected-source-release 20261204-510500-sina-close-identity-v1 \
+            --source-provenance strategy-artifacts/program-source.json --expected-source-sha b0a4f799722222219820362d8ff44808c2850fe0 \
+            --expected-source-release 20261204-510500-quote-contract-v1 \
             --out-dir mail-artifacts \
             --subject-prefix "${{ steps.calendar.outputs.catchup == 'true' && '补跑' || steps.delivery_gate.outputs.subject_prefix }}"
 
@@ -637,6 +642,7 @@ jobs:
           retention-days: 30
 
       - name: Mark digest delivered
+        id: delivered_marker
         if: steps.attempt.outcome == 'success' && steps.attempt.outputs.final_attempt == 'true' && steps.attempt.outputs.ledger_only == 'false' && steps.attempt.outputs.smtp_enabled == 'true' && steps.send_gmail.outcome == 'success' && steps.smtp_receipt.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
@@ -688,6 +694,38 @@ jobs:
       - name: Ledger-only recovery cannot declare a pending close complete
         if: always() && steps.attempt.outputs.ledger_only == 'true' && steps.run_signal.outputs.pending_close == 'true'
         run: exit 1
+
+  close_status:
+    needs: [preflight, regression, send]
+    if: always() && !cancelled() && needs.preflight.result != 'skipped' && inputs.ledger_only != true && inputs.correction != true && inputs.publication_mode != 'realtime'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Record close status and same-day readiness evidence
+        id: status
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MARKET_DATE: ${{ needs.preflight.outputs.target_date || needs.send.outputs.target_date }}
+          ROUTE: ${{ needs.preflight.outputs.route }}
+          DELIVERY_PROOF: ${{ needs.preflight.outputs.delivered_run != '' && 'already_delivered' || needs.send.outputs.delivery_proof }}
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          REGRESSION_RESULT: ${{ needs.regression.result }}
+          SEND_RESULT: ${{ needs.send.result }}
+        run: python automation/scripts/icim_close_delivery_status.py close
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.status.outputs.artifact }}
+          path: icim-status/status.json
+          if-no-files-found: error
+          retention-days: 30
 
 
 

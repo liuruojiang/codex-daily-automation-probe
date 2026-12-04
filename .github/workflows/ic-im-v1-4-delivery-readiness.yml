@@ -1,6 +1,9 @@
 name: IC IM v1.4-r1 Delivery Readiness (no send)
 
 on:
+  schedule:
+    # 09:17 UTC = 17:17 Beijing time, ahead of the unchanged 20:00 close.
+    - cron: "17 9 * * 1-5"
   workflow_dispatch:
     inputs:
       publication_mode:
@@ -16,14 +19,14 @@ permissions:
   actions: read
 
 jobs:
-  regression:
-    uses: ./.github/workflows/delivery-regression.yml
-    with:
-      family: icim
-  readiness:
-    needs: regression
+  scope:
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 5
+    outputs:
+      route: ${{ steps.slot.outputs.route || 'manual' }}
+      market_date: ${{ steps.slot.outputs.market_date || steps.request.outputs.market_date }}
+      mode: ${{ steps.request.outputs.mode }}
+      export_handoff: ${{ steps.request.outputs.export_handoff }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -32,28 +35,66 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
+      - name: Bind scheduled readiness to its original trading day
+        if: github.event_name == 'schedule'
+        id: slot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python automation/scripts/icim_close_delivery_status.py slot
       - name: Resolve the bounded no-send validation request
+        if: github.event_name != 'schedule' || steps.slot.outputs.route == 'due'
         id: request
         env:
           INPUT_MODE: ${{ inputs.publication_mode }}
         run: |
           python - <<'PY'
-          import json, os
+          import json, os, sys
           from datetime import datetime
           from pathlib import Path
           from zoneinfo import ZoneInfo
+          sys.path.insert(0, 'automation/scripts')
+          from icim_close_delivery_status import is_market_session
+          clock = datetime.now(ZoneInfo('Asia/Shanghai'))
           export = False
           if os.environ['GITHUB_EVENT_NAME'] == 'push':
               req = json.loads(Path('automation/docs/icim-readiness-requests/current.json').read_text())
-              assert req['date'] == datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
+              assert req['date'] == clock.date().isoformat()
               assert req['scope'] == 'verified_research_handoff_no_send'
               mode, export = req['mode'], req.get('export_handoff') is True
           else:
               mode = os.environ.get('INPUT_MODE') or 'close'
           assert mode in {'close','realtime'}
+          day = clock.date().isoformat()
+          market_date = day if mode == 'close' and clock.hour >= 15 and is_market_session({'market_date': day}) else ''
           with open(os.environ['GITHUB_OUTPUT'],'a') as f:
-              f.write(f'mode={mode}\nexport_handoff={str(export).lower()}\n')
+              f.write(f'mode={mode}\nexport_handoff={str(export).lower()}\nmarket_date={market_date}\n')
           PY
+  regression:
+    needs: scope
+    if: needs.scope.outputs.route == 'due' || needs.scope.outputs.route == 'manual'
+    uses: ./.github/workflows/delivery-regression.yml
+    with:
+      family: icim
+  readiness:
+    needs: [scope, regression]
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    outputs:
+      market_date: ${{ steps.market.outputs.market_date }}
+      qualification: ${{ steps.qualify.outputs.status }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Reject late scheduled starts independently of the regression
+        if: github.event_name == 'schedule'
+        env:
+          MARKET_DATE: ${{ needs.scope.outputs.market_date }}
+        run: python automation/scripts/icim_close_delivery_status.py verify-window
       - name: Resolve the exact production strategy pin
         id: pin
         run: |
@@ -82,10 +123,12 @@ jobs:
           python automation/scripts/restore_ic_im_v1_4_ledger.py
           --state-dir readiness-state --artifact-name ic-im-v1-4-r1-ledger --required
       - name: Verify producer identity, migration and completed-session coverage
+        id: market
         env:
           ICIM_STATE_DIR: readiness-state
           ICIM_REQUIRE_MIGRATION: '1'
           EXPECTED_STRATEGY_SHA: ${{ steps.pin.outputs.sha }}
+          SCHEDULED_MARKET_DATE: ${{ github.event_name == 'schedule' && needs.scope.outputs.market_date || '' }}
         run: |
           python - <<'PY'
           import sys, os, json, subprocess
@@ -115,8 +158,13 @@ jobs:
           proof = json.loads(Path('readiness-state/migration_record.json').read_text())
           assert proof['new_ledger']['digest'] == store.load_sequence(0)['digest']
           clock = datetime.now(ZoneInfo('Asia/Shanghai'))
-          mode = '${{ steps.request.outputs.mode }}'
+          mode = '${{ needs.scope.outputs.mode }}'
           expected_market = clock.date() if mode == 'realtime' else bot._latest_completed_exchange_day(clock)
+          if os.environ['SCHEDULED_MARKET_DATE']:
+              sys.path.insert(0, 'automation/scripts')
+              from icim_close_delivery_status import verify_readiness_window
+              verify_readiness_window(os.environ['SCHEDULED_MARKET_DATE'], clock)
+              assert os.environ['SCHEDULED_MARKET_DATE'] == expected_market.isoformat()
           if mode == 'realtime':
               assert bot._market_phase(clock) == '\u76d8\u4e2d'
           completed = bot._latest_completed_exchange_day(clock)
@@ -131,6 +179,8 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a') as env:
               env.write('COMPLETED_DAY=' + completed.isoformat() + '\n')
               env.write('EXPECTED_MARKET_DAY=' + expected_market.isoformat() + '\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('market_date=' + expected_market.isoformat() + '\n')
           PY
       - name: Verify audited execution source inventory
         run: >-
@@ -147,17 +197,23 @@ jobs:
           ICIM_REQUIRE_MIGRATION: '1'
           ICIM_LEGULEGU_DAILY_SNAPSHOT: ${{ secrets.ICIM_LEGULEGU_DAILY_SNAPSHOT }}
           ICIM_CHINABOND_SNAPSHOT_FILE: readiness-artifacts/chinabond.json
+          MARKET_DATE: ${{ needs.scope.outputs.market_date }}
+          SCHEDULED: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
         run: |
           # Match the production rate source and its explicitly disclosed fallback.
           timeout --foreground 90s python -B -X utf8 -u strategy/ic_im_chinabond.py \
             --expected-date "$COMPLETED_DAY" \
             --output readiness-artifacts/chinabond.json || echo "ChinaBond fetch unavailable; use disclosed frozen fallback"
+          if [[ "$SCHEDULED" == 'true' ]]; then
+            python automation/scripts/icim_close_delivery_status.py verify-window
+          fi
           timeout --foreground 65m python -B -X utf8 strategy/run_ic_im_v1_4_github_digest.py \
-            --state-dir readiness-state --out-dir readiness-artifacts --mode "${{ steps.request.outputs.mode }}" \
+            --state-dir readiness-state --out-dir readiness-artifacts --mode "${{ needs.scope.outputs.mode }}" \
             --max-sessions 20 --network-budget-per-product 180 --expected-market-date "$EXPECTED_MARKET_DAY"
       - name: Validate the normal digest and dated marker without publishing
+        id: qualify
         run: |
-          python automation/scripts/build_ic_im_v1_4_digest.py --result readiness-artifacts/result.json --source-provenance readiness-artifacts/program-source.json --expected-source-sha ${{ steps.pin.outputs.sha }} --expected-source-release 20261204-510500-sina-close-identity-v1 --out-dir readiness-mail
+          python automation/scripts/build_ic_im_v1_4_digest.py --result readiness-artifacts/result.json --source-provenance readiness-artifacts/program-source.json --expected-source-sha ${{ steps.pin.outputs.sha }} --expected-source-release 20261204-510500-quote-contract-v1 --out-dir readiness-mail
           if python -c 'import json,sys;sys.exit(json.load(open("readiness-artifacts/result.json")).get("pending_fear_digest") is None)'; then
             python automation/scripts/icim_pending_fear_artifact.py --state-dir readiness-state --target-day "$COMPLETED_DAY" --strategy-root strategy --verify-only --result readiness-artifacts/result.json
             python - <<'PY'
@@ -176,7 +232,7 @@ jobs:
             python automation/scripts/prepare_ic_im_v1_4_marker.py --result readiness-artifacts/result.json --marker-dir readiness-marker
           fi
           python - <<'PY'
-          import sys, json
+          import sys, json, os
           from pathlib import Path
           sys.path.insert(0, 'automation/scripts')
           import check_ic_im_v1_4_delivery as gate
@@ -185,6 +241,9 @@ jobs:
           assert result['build'] == gate.expected_identity_for_day(__import__('datetime').date.fromisoformat(result['market_date']))[0]
           metadata = json.loads(Path('readiness-mail/metadata.json').read_text())
           assert metadata['subject'] and metadata['body']
+          pending = result['status'] != 'ok' or result.get('pending_fear_digest') is not None
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('status=' + ('pending' if pending else 'ready') + '\n')
           PY
       - name: Authenticate SMTP and validate envelopes without DATA
         env:
@@ -197,7 +256,7 @@ jobs:
           MAIL_USE_SSL: ${{ secrets.MAIL_USE_SSL }}
         run: python automation/scripts/check_mail_transport.py --output readiness-artifacts/mail-transport.json
       - name: Export verified research handoff when explicitly requested
-        if: steps.request.outputs.export_handoff == 'true'
+        if: needs.scope.outputs.export_handoff == 'true'
         env:
           ICIM_STATE_DIR: readiness-state
           ICIM_REQUIRE_MIGRATION: '1'
@@ -207,7 +266,7 @@ jobs:
           --source-artifact "${{ steps.restore.outputs.artifact_id }}"
           --state-dir readiness-state --artifact-dir readiness-artifacts
       - name: Observe public Fear feeds without sending
-        if: always()
+        if: always() && github.event_name != 'schedule'
         run: |
           python - <<'PY'
           import json, sys
@@ -248,6 +307,40 @@ jobs:
             readiness-mail/
           if-no-files-found: error
           retention-days: 30
+
+  readiness_status:
+    needs: [scope, regression, readiness]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Record readiness and the first failed stage in Actions
+        id: status
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MARKET_DATE: ${{ needs.scope.outputs.mode == 'close' && (needs.readiness.outputs.market_date || needs.scope.outputs.market_date) || '' }}
+          ROUTE: ${{ needs.scope.outputs.route }}
+          QUALIFICATION: ${{ needs.readiness.outputs.qualification }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          REGRESSION_RESULT: ${{ needs.regression.result }}
+          READINESS_RESULT: ${{ needs.readiness.result }}
+        run: python automation/scripts/icim_close_delivery_status.py readiness
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.status.outputs.artifact }}
+          path: icim-status/status.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Keep an incomplete scheduled readiness actionable
+        if: github.event_name == 'schedule' && (steps.status.outputs.status == 'pending' || steps.status.outputs.status == 'incomplete' || steps.status.outputs.status == 'outside_window')
+        run: exit 1
 
 
 

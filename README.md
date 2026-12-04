@@ -10,7 +10,11 @@ IC/IM uses the v1.4-r1 post-close workflow at 20:00 Asia/Shanghai, with Cloudfla
 
 Microcap's three checkouts use `6d09f4c3ad47f536fd76cce0990a6665f300269e`, including final-stream rollback protection. Its previously approved October 12 whole-state seed remains byte-for-byte unchanged and compatible. The 21-file local cumulative gate and cloud strategy gate retain all recovery counterexamples. The independent audit and scheduling boundaries are recorded in [the October 13 release](docs/ic_im_microcap_adversarial_readiness_20261013.md).
 
-The manual v1.4 delivery-readiness workflow resolves the same production pin and checks the official producer, digest, TLS, SMTP authentication and envelopes without DATA or production delivery uploads. Readiness is not proof of an actual send or inbox receipt. Historical v1.2 realtime workflows retain their separate versioned state and delivery namespace. The public strategy checkout needs no access token; Gmail continues to use the existing protected `MAIL_*` secrets. Never place credentials or private information in source, workflow logs, or public artifacts.
+The v1.4 delivery-readiness workflow runs at 17:17 Asia/Shanghai on exchange sessions and accepts manual requests. The scheduled producer must start before 18:30 on its original market date. That leaves time for the job to finish before the 20:00 close workflow even at its execution limit. It uses the production strategy pin with an isolated ledger to check the official producer, digest, TLS, SMTP authentication and envelopes. It submits no SMTP DATA and publishes no formal ledger or delivery marker.
+
+If readiness fails or produces a pending result, open its Actions run summary to find the blocking stage and diagnostic artifact. After fixing the cause, run the readiness workflow in close mode to record the same-day recovery under the current strategy pin. The independent 20:00 workflow records its own outcome and links same-day readiness attempts. Its delivery evidence remains the normal send intent, SMTP receipt, delivery marker and formal ledger. Readiness and GitHub status alone cannot establish Gmail inbox receipt. GitHub notification delivery follows the scheduled actor's Actions notification settings.
+
+Historical v1.2 realtime workflows retain their separate versioned state and delivery namespace. The public strategy checkout needs no access token. Gmail uses the existing protected `MAIL_*` secrets. Never place credentials or private information in source, workflow logs, or public artifacts.
 
 Run the regression suite with:
 

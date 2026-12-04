@@ -31,3 +31,4 @@ tests/fixtures/icim/calendar_render_20261112/** -text
 tests/fixtures/microcap_p5_published_pointer_20261116.json -text
 docs/ic_im_fix12_adversarial_repair_20261203_v4_manifest.json -text
 docs/icim_510500_sina_close_identity_20261204_v1_manifest.json -text
+docs/icim_510500_quote_contract_20261204_v1_manifest.json -text
