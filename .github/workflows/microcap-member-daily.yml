@@ -7,6 +7,10 @@ on:
         description: 'Scheduled slot identity for read-only dispatch reconciliation'
         type: string
         default: ''
+      portfolio_nav_replay_date:
+        description: 'Dated portfolio NAV readback using published checkpoints, with no mail'
+        type: string
+        default: ''
       validation_only:
         type: boolean
         default: true
@@ -47,7 +51,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   reconcile_marker:
-    if: inputs.reconcile_delivery_date != '' || inputs.reconcile_delivery_phase != '' || inputs.reconcile_receipt_id != ''
+    if: inputs.portfolio_nav_replay_date == '' && (inputs.reconcile_delivery_date != '' || inputs.reconcile_delivery_phase != '' || inputs.reconcile_receipt_id != '')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -83,8 +87,82 @@ jobs:
           path: marker-recovery.json
           if-no-files-found: error
           retention-days: 30
+  portfolio_nav_replay:
+    if: inputs.portfolio_nav_replay_date != '' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      TZ: Asia/Shanghai
+      TARGET: ${{ inputs.portfolio_nav_replay_date }}
+      VALIDATION: ${{ inputs.validation_only }}
+      DISPATCH_KEY: ${{ inputs.dispatch_key }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: automation
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Pin the checkout and classify the no-mail replay
+        id: pin
+        run: |
+          python -B - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re
+          from datetime import date, datetime
+          from zoneinfo import ZoneInfo
+          e = os.environ
+          day = date.fromisoformat(e["TARGET"])
+          assert day.isoformat() == e["TARGET"] and day <= datetime.now(ZoneInfo("Asia/Shanghai")).date()
+          validation = e["VALIDATION"] == "true"
+          prefix = "microcap-nav-validation-" if validation else "microcap-nav-replay-"
+          assert e["DISPATCH_KEY"] == prefix + e["TARGET"]
+          assert validation or day >= date(2026, 12, 4)
+          sha = json.load(open("automation/config/microcap_member_runtime.json"))["strategy_sha"]
+          assert re.fullmatch("[0-9a-f]{40}", sha)
+          name = "a-share-microcap-daily-net-validation-v1" if validation else "a-share-microcap-daily-net-v1"
+          print(f"sha={sha}\nname={name}-{day}")
+          PY
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: ${{ steps.pin.outputs.sha }}
+          path: microcap
+      - run: python -m pip install numpy 'pandas<3' requests matplotlib 'akshare==1.18.46'
+      - name: Restore exact published daily checkpoints for portfolio NAV
+        env:
+          STRATEGY: ${{ steps.pin.outputs.sha }}
+        run: |
+          loader=automation/scripts/restore_microcap_member_checkpoint.py
+          python -B "$loader" --strategy-sha "$STRATEGY" --expected-date "$TARGET" --current-only --out current > checkpoint-source.json
+          previous=$(python -B - <<'PY'
+          import csv, json
+          source = json.load(open("checkpoint-source.json"))
+          assert source["source"] == "published_checkpoint_artifact"
+          rows = list(csv.DictReader(open("current/history.csv", encoding="utf-8-sig")))
+          print(rows[-2]["date"])
+          PY
+          )
+          python -B "$loader" --strategy-sha "$STRATEGY" --expected-date "$previous" --current-only --out prior > prior-source.json
+          python -B -c 'import json; assert json.load(open("prior-source.json"))["source"] == "published_checkpoint_artifact"'
+      - name: Verify replayed portfolio daily net returns
+        env:
+          STRATEGY: ${{ steps.pin.outputs.sha }}
+        run: |
+          id=$(python -c 'import json; print(json.load(open("checkpoint-source.json"))["artifact_id"])')
+          run_id=$(python -c 'import json; print(json.load(open("checkpoint-source.json"))["run_id"])')
+          options=()
+          if [[ "$VALIDATION" == "true" ]]; then options+=(--validation); fi
+          python -B automation/scripts/stage_microcap_daily_nav.py --root microcap --previous prior/checkpoint.json --current current/checkpoint.json --date "$TARGET" --strategy "$STRATEGY" --checkpoint-artifact "$id" --checkpoint-run "$run_id" --out daily-nav.json "${options[@]}"
+      - name: Publish replayed portfolio daily net returns
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.pin.outputs.name }}
+          path: daily-nav.json
+          if-no-files-found: error
+          retention-days: 90
   send:
-    if: inputs.reconcile_delivery_date == '' && inputs.reconcile_delivery_phase == '' && inputs.reconcile_receipt_id == ''
+    if: inputs.portfolio_nav_replay_date == '' && inputs.reconcile_delivery_date == '' && inputs.reconcile_delivery_phase == '' && inputs.reconcile_receipt_id == ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -332,14 +410,37 @@ jobs:
             daily-inputs
           if-no-files-found: warn
           retention-days: 90
+      - name: Verify original portfolio daily net returns
+        id: daily_nav
+        if: always() && inputs.external_schedule && inputs.publication_mode == 'close_confirmed' && steps.compute.outcome == 'success' && steps.checkpoint_upload.outputs.artifact-id != ''
+        continue-on-error: true
+        env:
+          TARGET: ${{ steps.session.outputs.date }}
+          STRATEGY: ${{ steps.runtime.outputs.sha }}
+          CHECKPOINT: ${{ steps.checkpoint_upload.outputs.artifact-id }}
+        run: |
+          python -B automation/scripts/stage_microcap_daily_nav.py --root microcap --previous checkpoint/checkpoint.json --current daily-result/checkpoint.json --result daily-result/result.json --date "$TARGET" --strategy "$STRATEGY" --checkpoint-artifact "$CHECKPOINT" --checkpoint-run "$GITHUB_RUN_ID" --out "$RUNNER_TEMP/daily-nav.json"
+      - name: Publish original portfolio daily net returns
+        id: daily_nav_upload
+        if: always() && steps.daily_nav.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: a-share-microcap-daily-net-v1-${{ steps.session.outputs.date }}
+          path: ${{ runner.temp }}/daily-nav.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Check the portfolio NAV handoff at the original close
         id: portfolio_nav_handoff
         if: always() && inputs.external_schedule && inputs.publication_mode == 'close_confirmed' && steps.session.outputs.trading == 'true'
         continue-on-error: true
         env:
           TARGET: ${{ steps.session.outputs.date }}
+          DAILY_ARTIFACT: ${{ steps.daily_nav_upload.outputs.artifact-id }}
         run: |
-          python -B automation/scripts/check_microcap_portfolio_handoff.py --target "$TARGET" --out "$RUNNER_TEMP/microcap-portfolio-closeout.json"
+          args=()
+          if [[ -n "$DAILY_ARTIFACT" ]]; then args+=(--current-daily-artifact "$DAILY_ARTIFACT" --current-daily-receipt "$RUNNER_TEMP/daily-nav.json"); fi
+          python -B automation/scripts/check_microcap_portfolio_handoff.py --target "$TARGET" --out "$RUNNER_TEMP/microcap-portfolio-closeout.json" "${args[@]}"
           python -B - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           from pathlib import Path

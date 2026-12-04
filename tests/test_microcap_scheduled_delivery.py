@@ -196,4 +196,7 @@ def test_workflow_marker_job_is_disjoint_from_the_smtp_job():
     assert '--marker-only "$PHASE" --receipt-id "$RECEIPT"' in marker
     assert 'send_report.py' not in marker and 'secrets.MAIL_' not in marker
     assert 'steps.original.outputs.write_marker' in marker
-    assert "if: inputs.reconcile_delivery_date == '' && inputs.reconcile_delivery_phase == '' && inputs.reconcile_receipt_id == ''" in normal
+    first = normal.splitlines()[0]
+    for field in ("portfolio_nav_replay_date", "reconcile_delivery_date", "reconcile_delivery_phase", "reconcile_receipt_id"):
+        assert f"inputs.{field} == ''" in first
+    assert first.count(" && ") == 3
