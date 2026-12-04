@@ -41,6 +41,16 @@ def hex_value(value, size=64):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{%d}" % size, value) is not None
 
 
+def compact_zip(raw):
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        members = [item for item in archive.infolist() if not item.is_dir()]
+        names = {item.filename for item in members}
+        if (len(names) != len(members) or len(members) > 2048
+                or sum(item.file_size for item in members) > 64 * 2**20):
+            raise ValueError("Ambiguous or oversized compact artifact")
+        return {item.filename: archive.read(item) for item in members}
+
+
 def atomic(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
@@ -95,11 +105,7 @@ class Github:
         raw = self.body(f"repos/{repo}/actions/artifacts/{item['id']}/zip")
         if len(raw) != size or item["digest"] != "sha256:" + hash_bytes(raw):
             raise ValueError("GitHub artifact digest differs")
-        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            names = [i.filename for i in archive.infolist() if not i.is_dir()]
-            if len(names) != len(set(names)) or sum(i.file_size for i in archive.infolist()) > 64 * 2**20:
-                raise ValueError("Ambiguous or oversized compact artifact")
-            return {name: archive.read(name) for name in names}
+        return compact_zip(raw)
 
     def dispatch(self, key, ready):
         subprocess.run(["gh", "workflow", "run", MAINTENANCE, "-R", MICROCAP, "--ref", "main",
@@ -240,7 +246,8 @@ def validated_daily(gh, item, run, day, *, current_receipt=None):
             or hash_bytes(source_files["period.json"]) != data["period_sha256"]):
         raise ValueError("Original daily checkpoint contents do not bind the net returns")
     identity = {"date": day, "artifact_id": item["id"], "run_id": run["id"], "digest": item["digest"],
-                "checkpoint_sha256": data["checkpoint_sha256"]}
+                "checkpoint_sha256": data["checkpoint_sha256"],
+                "period_sha256": data["period_sha256"], "strategy_sha": data["strategy_sha"]}
     return data, identity
 
 
@@ -260,19 +267,32 @@ def daily_projection(gh, day):
     return candidates
 
 
+def same_return(observed, expected):
+    return type(observed) in (int, float) and abs(observed - expected) <= 1e-12
+
+
+def consumption(day, report_id, run_id, report, artifact_id, target):
+    asof = report.get("performance", {}).get("asof")
+    return {"report_date": day, "report_artifact_id": report_id,
+            "report_run_id": run_id, "producer_artifact_id": artifact_id,
+            "portfolio_status": report.get("status"), "portfolio_performance_asof": asof,
+            "portfolio_performance_covers_target": isinstance(asof, str) and asof >= target}
+
+
 def daily_consumer(target, candidates, reports):
     for day, report_id, run_id, report in sorted(reports, key=lambda item: item[0]):
-        if day < target or report.get("performance", {}).get("asof", "") < target:
+        if day < target:
             continue
         proofs = report.get("return_source_proofs", {})
         returns = report.get("return_streams", {})
         for data, identity in candidates:
             if all(proofs.get(leg, {}).get("classification") == "verified_member_daily_net_extension_v1"
-                   and identity in proofs[leg].get("daily_nav_sources", [])
-                   and type(returns.get(leg, {}).get(target)) in (int, float)
-                   and abs(returns[leg][target] - data["returns"][leg]) <= 1e-12 for leg in VERSIONS):
-                return {"report_date": day, "report_artifact_id": report_id, "report_run_id": run_id,
-                        "producer_artifact_id": identity["artifact_id"]}
+                   and any(all(type(proof.get(key)) is type(value) and proof[key] == value
+                               for key, value in identity.items())
+                           for proof in proofs[leg].get("daily_nav_sources", []))
+                   and same_return(returns.get(leg, {}).get(target), data["returns"][leg])
+                   for leg in VERSIONS):
+                return consumption(day, report_id, run_id, report, identity["artifact_id"], target)
     return None
 
 def projection(files, mode):
@@ -321,7 +341,7 @@ def projection(files, mode):
         archive_sha = whole["archive_sha256"]
     if not hex_value(archive_sha):
         raise ValueError("Compact projection has no formal archive digest")
-    series = []
+    series = {}
     for name in sorted(FILES):
         raw_csv = files[name]
         info = streams[name]
@@ -337,12 +357,15 @@ def projection(files, mode):
                     or any(not math.isfinite(float(row["return_net"])) or float(row["return_net"]) <= -1
                            for row in rows)):
                 raise ValueError("Certified Microcap NAV dates differ: " + name)
-            series.append(set(dates))
+            leg = next(key for key, version in VERSIONS.items() if name.endswith(f"_v{version}_nav.csv"))
+            series[leg] = {row["date"]: float(row["return_net"]) for row in rows}
         elif (len(rows) != 1 or rows[0]["signal_timing"] != "close_confirmed"
               or rows[0]["official_close_confirmed_signal"].lower() != "true"):
             raise ValueError("Certified Microcap signal is not an official closing signal")
     return {"archive_date": day, "archive_sha256": archive_sha, "release_sha": release,
-            "manifest_sha256": hash_bytes(raw), "verification_sha256": hash_bytes(check_raw)}, set.intersection(*series)
+            "manifest_sha256": hash_bytes(raw), "verification_sha256": hash_bytes(check_raw)}, {
+                day: {leg: values[day] for leg, values in series.items()}
+                for day in set.intersection(*(set(values) for values in series.values()))}
 
 
 def publication_mode(gh, run):
@@ -390,9 +413,16 @@ def consumer_reports(gh, ceiling):
         if not authority(run, item, PORTFOLIO, PORTFOLIO_WORKFLOW) or run["event"] != "workflow_dispatch":
             continue
         files = gh.archive(PORTFOLIO, item, 16 * 2**20)
-        for path, raw in files.items():
-            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}/portfolio/report\.receipt\.json", path):
-                continue
+        if "portfolio-state.zip" in files:
+            if set(files) != {"portfolio-state.zip"}:
+                raise ValueError("Ambiguous portfolio state envelope")
+            files = compact_zip(files["portfolio-state.zip"])
+        receipts = [path for path in files
+                    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}/portfolio/report\.receipt\.json", path)]
+        if not receipts:
+            raise ValueError("Portfolio state archive has no formal report receipts")
+        for path in receipts:
+            raw = files[path]
             day = path.split("/")[0]
             if day > ceiling:
                 continue
@@ -403,7 +433,7 @@ def consumer_reports(gh, ceiling):
             folder = f"{day}/portfolio/{generation}"
             report_raw = files[folder + "/report.json"]
             report = json.loads(report_raw)
-            if (receipt["date"] != day or report["date"] != day
+            if (date.fromisoformat(day).isoformat() != day or receipt["date"] != day or report["date"] != day
                     or files[folder + "/receipt.json"] != raw
                     or receipt["hashes"]["report.json"] != hash_bytes(report_raw)):
                 raise ValueError("Original portfolio report receipt differs")
@@ -416,27 +446,30 @@ def consumer_readback(target, eligible, reports):
         if day < target:
             continue
         source = report.get("return_source_proofs", {})
-        for item in eligible:
+        returns = report.get("return_streams", {})
+        for item, daily_returns in eligible:
             if all(source.get(version, {}).get("validation_artifact_id") == item["artifact_id"]
                    and source[version].get("artifact_digest") == item["digest"]
                    and source[version].get("manifest_sha256") == item["manifest_sha256"]
                    and source[version].get("verification_sha256") == item["verification_sha256"]
                    and source[version].get("sha256") == item["archive_sha256"]
-                   and source[version].get("data_date") == item["archive_date"] for version in VERSIONS):
-                return {"report_date": day, "report_artifact_id": report_id,
-                        "report_run_id": run_id, "producer_artifact_id": item["artifact_id"]}
+                   and source[version].get("data_date") == item["archive_date"]
+                   and same_return(returns.get(version, {}).get(target), daily_returns[version])
+                   for version in VERSIONS):
+                return consumption(day, report_id, run_id, report, item["artifact_id"], target)
     return None
 
 
 def readback_target(target, found, reports=None):
-    candidates = [meta for meta, coverage in found if target in coverage]
+    eligible = [(meta, coverage[target]) for meta, coverage in found if target in coverage]
+    candidates = [meta for meta, _ in eligible]
     if not candidates:
         latest = max((meta["archive_date"] for meta, _ in found), default=None)
         return {"status": "waiting_for_formal_nav", "latest_formal_nav": latest}
     selected = max(candidates, key=lambda item: (item["archive_date"], item["artifact_id"]))
     if reports is None:
         return {"status": "producer_ready", "producer": selected}
-    consumer = consumer_readback(target, candidates, reports)
+    consumer = consumer_readback(target, eligible, reports)
     return {"status": "closed" if consumer else "awaiting_portfolio_readback",
             "producer": next((entry for entry in candidates
                               if consumer and entry["artifact_id"] == consumer["producer_artifact_id"]), selected),
