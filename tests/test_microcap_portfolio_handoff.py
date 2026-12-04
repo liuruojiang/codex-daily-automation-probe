@@ -1,8 +1,10 @@
 """Cross-task regressions for the original Microcap portfolio follow-up."""
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
+import zipfile
 
 import pytest
 
@@ -45,24 +47,142 @@ def snapshot():
 
 
 def report_proof(meta):
-    return {"return_source_proofs": {version: {
+    return {"status": "PARTIAL", "performance": {"asof": OLD},
+            "return_streams": {leg: {DAY: 0.02, NEXT: -0.01} for leg in handoff.VERSIONS},
+            "return_source_proofs": {version: {
         "validation_artifact_id": meta["artifact_id"], "artifact_digest": meta["digest"],
         "manifest_sha256": meta["manifest_sha256"], "data_date": meta["archive_date"],
         "sha256": meta["archive_sha256"], "verification_sha256": meta["verification_sha256"],
     } for version in handoff.VERSIONS}}
 
 
+def projected_returns():
+    return {day: {leg: value for leg in handoff.VERSIONS}
+            for day, value in ((DAY, 0.02), (NEXT, -0.01))}
+
+
 def test_rollover_checks_all_three_streams_and_actual_consumer():
     item = snapshot()
     wrong = report_proof(item)
     wrong["return_source_proofs"]["v25"]["artifact_digest"] = "different"
-    found = [(item, {DAY, NEXT})]
+    found = [(item, projected_returns())]
     assert handoff.readback_target(DAY, found, [(NEXT, 7, 8, wrong)])["status"] == "awaiting_portfolio_readback"
     assert handoff.readback_target("2026-12-05", found, [])["status"] == "waiting_for_formal_nav"
     actual = handoff.readback_target(DAY, found, [(NEXT, 7, 8, report_proof(item))])
     assert actual["status"] == "closed"
     assert actual["consumer"] == {"report_date": NEXT, "report_artifact_id": 7,
-                                  "report_run_id": 8, "producer_artifact_id": 15}
+                                  "report_run_id": 8, "producer_artifact_id": 15,
+                                  "portfolio_status": "PARTIAL", "portfolio_performance_asof": OLD,
+                                  "portfolio_performance_covers_target": False}
+
+
+@pytest.mark.parametrize("bad", [None, False, -0.01, float("nan"), float("inf")])
+def test_rollover_blocks_missing_or_wrong_target_return(bad):
+    item = snapshot()
+    report = report_proof(item)
+    report["return_streams"]["v25"][DAY] = bad
+    actual = handoff.readback_target(DAY, [(item, projected_returns())], [(NEXT, 7, 8, report)])
+    assert actual["status"] == "awaiting_portfolio_readback"
+
+
+def test_later_increment_keeps_whole_archive_identity_for_prior_day():
+    item = snapshot()
+    report = report_proof(item)
+    for proof in report["return_source_proofs"].values():
+        proof.update(data_date="2026-12-08", source_data_date=NEXT)
+    reports = [("2026-12-08", 7, 8, report)]
+    found = [(item, projected_returns())]
+    assert handoff.readback_target(DAY, found, reports)["status"] == "closed"
+    report["return_source_proofs"]["v20"]["source_data_date"] = DAY
+    assert handoff.readback_target(DAY, found, reports)["status"] == "awaiting_portfolio_readback"
+
+
+def test_conflict_in_one_component_is_not_global_consumption():
+    item = snapshot()
+    report = report_proof(item)
+    report.update(performance={"asof": DAY}, performance_status="CONFLICT_REFERENCE",
+                  return_conflicts={"handoff_ICIM": "conflicting"})
+    reports = [(DAY, 7, 8, report)]
+    found = [(item, projected_returns())]
+    current = handoff.readback_target(DAY, found, reports)
+    assert current["status"] == "closed"
+    assert not current["consumer"]["portfolio_performance_covers_target"]
+    report["return_conflicts"]["published_v25"] = "conflicting"
+    assert handoff.readback_target(DAY, found, reports)["status"] == "awaiting_portfolio_readback"
+    report["return_conflicts"].clear()
+    report["return_source_proofs"]["v20"] = None
+    assert handoff.readback_target(DAY, found, reports)["status"] == "awaiting_portfolio_readback"
+
+
+def state_gateway(monkeypatch, raw, *, flat=False):
+    class State:
+        def artifacts(self, *_):
+            return [{"id": 7, "workflow_run": {"id": 8}}]
+
+        def run(self, *_):
+            return {"id": 8, "event": "workflow_dispatch"}
+
+        def archive(self, *_):
+            return raw if flat else {"portfolio-state.zip": raw}
+
+    monkeypatch.setattr(handoff, "portfolio_authority", lambda *_: True)
+    return State()
+
+
+def test_real_state_envelope_layout_and_receipt_integrity(monkeypatch):
+    report = json.dumps(dict(date=DAY, **report_proof(snapshot()))).encode()
+    generation = "generations/report-fixture"
+    receipt = json.dumps(dict(date=DAY, generation=generation, hashes={"report.json": handoff.hash_bytes(report)})).encode()
+    prefix = f"{DAY}/portfolio/"
+    files = {prefix + "report.receipt.json": receipt, prefix + generation + "/receipt.json": receipt,
+             prefix + generation + "/report.json": report}
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w") as archive:
+        for name, raw in files.items():
+            archive.writestr(name, raw)
+    expected = [(DAY, 7, 8, json.loads(report))]
+    assert handoff.consumer_reports(state_gateway(monkeypatch, inner.getvalue()), DAY) == expected
+    assert handoff.consumer_reports(state_gateway(monkeypatch, files, flat=True), DAY) == expected
+    assert handoff.consumer_reports(state_gateway(monkeypatch, inner.getvalue()), OLD) == []
+    files[prefix + generation + "/report.json"] = report + b" "
+    with pytest.raises(ValueError, match="report receipt differs"):
+        handoff.consumer_reports(state_gateway(monkeypatch, files, flat=True), DAY)
+    with pytest.raises(ValueError, match="no formal report receipts"):
+        handoff.consumer_reports(state_gateway(monkeypatch, {"other": b""}, flat=True), DAY)
+    monkeypatch.setattr(handoff, "PORTFOLIO_EXPANDED_LIMIT", 1)
+    with pytest.raises(ValueError, match="oversized"):
+        handoff.consumer_reports(state_gateway(monkeypatch, inner.getvalue()), DAY)
+
+
+@pytest.mark.parametrize("asof", [None, "未确认", "2099-02-30", "20261204", "2026-W49-5"])
+def test_consumer_coverage_requires_canonical_trade_date(asof):
+    report = {"performance": {"asof": asof}, "status": "PARTIAL"}
+    assert not handoff.consumption(DAY, 7, 8, report, 9, DAY)["portfolio_performance_covers_target"]
+
+
+def test_formal_upload_is_distinct_from_later_delivery_failure():
+    run = {"repository": {"full_name": handoff.PORTFOLIO, "id": 6},
+           "head_repository": {"full_name": handoff.PORTFOLIO, "id": 6},
+           "event": "workflow_dispatch", "path": ".github/workflows/" + handoff.PORTFOLIO_WORKFLOW,
+           "status": "completed", "conclusion": "failure", "head_branch": "main",
+           "id": 8, "run_attempt": 2, "head_sha": "2" * 40}
+    item = {"expired": False, "digest": "sha256:" + "4" * 64,
+            "workflow_run": {"head_branch": "main", "id": 8, "head_sha": run["head_sha"],
+                             "repository_id": 6, "head_repository_id": 6}}
+    upload = {"name": "Archive portfolio state", "conclusion": "success"}
+    jobs = [{"run_id": 8, "run_attempt": 2, "head_sha": run["head_sha"], "steps": [upload]}]
+
+    class GitHub:
+        def items(self, path, field):
+            assert path.endswith("/8/attempts/2/jobs") and field == "jobs"
+            return jobs
+
+    assert handoff.portfolio_authority(GitHub(), run, item)
+    upload["conclusion"] = "skipped"
+    assert not handoff.portfolio_authority(GitHub(), run, item)
+    upload["conclusion"] = "success"
+    jobs[0]["run_attempt"] = 1
+    assert not handoff.portfolio_authority(GitHub(), run, item)
 
 
 def test_pending_date_is_rechecked_and_closed_by_original_task(monkeypatch, tmp_path):
@@ -77,7 +197,7 @@ def test_pending_date_is_rechecked_and_closed_by_original_task(monkeypatch, tmp_
     first = handoff.reconcile(gateway, DAY, tmp_path, True)
     assert first["current"]["status"] == "waiting_for_formal_nav" and not gateway.calls
     item = snapshot()
-    found.append((item, {DAY, NEXT}))
+    found.append((item, projected_returns()))
     reports.append((NEXT, 7, 8, report_proof(item)))
     last = handoff.reconcile(gateway, NEXT, tmp_path, True)
     assert last["current"]["status"] == "closed"
@@ -232,7 +352,18 @@ def test_daily_close_requires_exact_receipt_and_actual_portfolio_coverage(monkey
     }
     monkeypatch.setattr(handoff, "projections", lambda *_: ([], []))
     monkeypatch.setattr(handoff, "consumer_reports", lambda *_: [(DAY, 9, 10, report)])
+    current = handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]
+    assert current["status"] == "closed" and not current["consumer"]["portfolio_performance_covers_target"]
+    report["return_conflicts"] = {"cloud_Microcap_returns": "conflicting"}
     assert handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]["status"] == "awaiting_portfolio_readback"
+    report["return_conflicts"] = {"handoff_A": "conflicting"}
+    proof = report["return_source_proofs"]["v25"]["daily_nav_sources"]
+    for key in ("period_sha256", "strategy_sha"):
+        proof[0] = dict(identity, **{key: "f" * len(identity[key])})
+        assert handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]["status"] == "awaiting_portfolio_readback"
+    proof[0] = {key: value for key, value in identity.items() if key not in ("period_sha256", "strategy_sha")}
+    assert handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]["status"] == "awaiting_portfolio_readback"
+    proof[0] = dict(identity, extra_metadata="allowed")
     report["performance"]["asof"] = DAY
     report["return_streams"]["v25"][DAY] = 0.02
     assert handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]["status"] == "awaiting_portfolio_readback"
