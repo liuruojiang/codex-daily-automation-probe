@@ -29,6 +29,9 @@ It must be authenticated as the repository owner with Actions read/write on
 and uses the same close-window guards, archive verification and mail receipts
 as the native schedule. The Worker checks for the day's archive before a
 dispatch and reconciles an ambiguous POST by its date and scheduled slot.
+At 18:30, a successful archive with no verified SMTP result triggers GitHub's
+Sub-A mail recovery. GitHub checks the exact report identity and unresolved
+send intent before any new SMTP transaction.
 
 Both portfolio slots submit the current Beijing date. GitHub serializes them
 and suppresses an unchanged edition by checking its previous send receipts.
