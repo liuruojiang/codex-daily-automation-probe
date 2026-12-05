@@ -10,6 +10,7 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -90,6 +91,76 @@ class EtfBuildAdversarialTests(unittest.TestCase):
                     dr.build_etf(Path(temp))
         self.assertIsNone(dr.ETF_BUILD_CUTOFF.get())
         self.assertIsNone(dr.ETF_COLLECTION_SNAPSHOT.get())
+
+    def test_bad_feed_link_and_carryover_rows_do_not_block_good_items(self):
+        source = "Bogleheads.org Forum"
+        feed_url = "https://example.invalid/forum/feed"
+        forum_title = "Retirement portfolio ETF diversification and rebalancing"
+        good_forum_url = "https://example.invalid/forum/valid-retirement"
+        good_carryover_url = "https://example.invalid/forum/prior-bond"
+        broken_host = "https://[example.invalid/forum/broken"
+        broken_path = "https://example.invalid/forum/broken path"
+        summary = ("Replies 53 Views 8520. The original poster compares a global equity ETF with a split "
+                   "between US stocks and international stocks in a retirement account. They discuss rebalancing "
+                   "their bond allocation annually and request estimates of past drawdowns.")
+        feed = ("<rss><channel>" + "".join(
+            f"<item><title>{escape(title)}</title><link>{escape(url)}</link>"
+            "<pubDate>Sun, 06 Sep 2026 12:00:00 +0000</pubDate>"
+            f"<description>{escape(summary)}</description></item>"
+            for title, url in [(forum_title, good_forum_url), ("Malformed RSS link", broken_host)]
+        ) + "</channel></rss>").encode()
+        good_carryover = {
+            "origin_run_id": "prior-run", "origin_report_date": "2026-09-06", "source": source,
+            "title": "Bond duration and retirement withdrawal", "zh_title": "债券久期和退休提款",
+            "url": good_carryover_url, "published": "2026-09-06T03:00:00+00:00", "summary": summary,
+            "zh_summary": "楼主比较退休预算与债券敞口。", "evidence_level": "forum_original_post",
+            "verify_next": "核对退休现金流。",
+        }
+        carryovers = [
+            dict(good_carryover, title="Malformed carryover link", url=broken_path),
+            dict(good_carryover, title="Malformed carryover date", origin_report_date="not-a-date"),
+            dict(good_carryover, title=forum_title, url="https://example.invalid/forum/unrenderable",
+                 zh_summary="正文\n- 链接：https://example.invalid/extra"),
+            good_carryover,
+        ]
+
+        def fixture_fetch(url, *args, **kwargs):
+            if url == feed_url:
+                return feed
+            raise OSError("article unavailable in offline fixture")
+
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            old_cwd = Path.cwd()
+            os.chdir(temp)
+            stack.callback(os.chdir, old_cwd)
+            Path("digest_history").mkdir()
+            Path("digest_history/etf_confirmed_omissions.json").write_text(
+                json.dumps({"schema_version": 1, "items": carryovers}), encoding="utf-8")
+            stack.enter_context(patch.object(dr, "now_bj", return_value=self.cutoff))
+            for name in ("ETF_RESEARCH_FEEDS", "ETF_FIXED_MONITOR_FEEDS", "ETF_FIXED_PAGE_MONITORS", "ETF_FORUM_SUBREDDITS"):
+                stack.enter_context(patch.object(dr, name, ()))
+            stack.enter_context(patch.object(dr, "ETF_EXTERNAL_FORUM_FEEDS", ((source, feed_url, 20),)))
+            stack.enter_context(patch.object(dr, "fetch_bytes", side_effect=fixture_fetch))
+            stack.enter_context(patch.object(dr.time, "sleep"))
+            out = Path("artifacts")
+            dr.build_etf(out)
+            metadata = json.loads((out / "metadata.json").read_text(encoding="utf-8"))
+            manifest = json.loads((out / "collection_manifest.json").read_text(encoding="utf-8"))
+            before = json.loads((out / "history_before.json").read_text(encoding="utf-8"))
+            audit = json.loads((out / "candidate_audit.json").read_text(encoding="utf-8"))
+            history = json.loads(Path("digest_history/etf.json").read_text(encoding="utf-8"))
+            self.assertEqual(validate(metadata, manifest, before, require_candidate_audit=True), [])
+            expected_urls = [good_forum_url, good_carryover_url]
+            self.assertEqual(rendered_urls(metadata["body"]), set(expected_urls))
+            self.assertEqual([row["url"] for row in manifest["selected_items"]], expected_urls)
+            self.assertEqual(manifest["history_added_items"], manifest["selected_items"])
+            self.assertEqual([row["url"] for row in history["items"]], expected_urls)
+            self.assertEqual(
+                {row["reason"] for row in audit["gaps"] if row.get("title")},
+                {"candidate_url_invalid", "carryover_record_invalid", "carryover_card_unrenderable"},
+            )
+            self.assertIn("跳过「Malformed RSS link」", metadata["body"])
+            self.assertIn("跳过「Malformed carryover link」", metadata["html_body"])
 
     def test_bad_individual_etf_does_not_block_research_or_delivery(self):
         cutoff = datetime(2026, 11, 10, 5, 30, tzinfo=dr.BJ)

@@ -10,7 +10,7 @@ import sys
 from html.parser import HTMLParser
 from pathlib import Path
 
-from etf_preflight import canonical, rendered_urls
+from etf_preflight import canonical
 from etf_candidate_audit import audit_candidates
 
 
@@ -18,15 +18,38 @@ class LinkParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.links: set[str] = set()
+        self.article_links: list[str] = []
+        self._list_item_prefix: list[str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag.lower() == "a":
+        if tag == "li":
+            self._list_item_prefix = []
+        if tag == "a":
+            is_article_link = self._list_item_prefix is not None and "".join(self._list_item_prefix).strip() in {
+                "链接：", "原文链接：",
+            }
+            self._list_item_prefix = None
             for name, value in attrs:
-                if name.lower() == "href" and value and value.startswith(("https://", "http://")):
-                    self.links.add(canonical(value))
+                if name == "href" and value and value.startswith(("https://", "http://")):
+                    url = canonical(value)
+                    self.links.add(url)
+                    if is_article_link:
+                        self.article_links.append(url)
+                    break
+
+    def handle_data(self, data: str) -> None:
+        if self._list_item_prefix is not None:
+            self._list_item_prefix.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "li":
+            self._list_item_prefix = None
 
 
-def validate(metadata: dict, manifest: dict, history_before: dict | None = None, *, require_candidate_audit: bool = False) -> list[str]:
+def validate(
+    metadata: dict, manifest: dict, history_before: dict | None = None, *,
+    require_candidate_audit: bool = False, require_html_integrity: bool = False,
+) -> list[str]:
     errors: list[str] = []
     body = metadata.get("body")
     if not isinstance(body, str) or not body.strip():
@@ -35,8 +58,10 @@ def validate(metadata: dict, manifest: dict, history_before: dict | None = None,
         errors.append("body_sha256 does not match the exact email text")
     if "attachment" not in metadata or metadata["attachment"] is not None:
         errors.append("attachment must explicitly be null")
-    actual = rendered_urls(body)
     raw_links = re.findall(r"(?m)^- (?:链接|原文链接)：\s*(https?://\S+)\s*$", body)
+    ordered_links = [canonical(url) for url in raw_links]
+    actual = set(ordered_links)
+    check_article_plan = require_html_integrity or "html_body_sha256" in manifest
     if len(raw_links) != len(actual):
         errors.append("the same article is rendered more than once")
     for field in ("selected_items", "history_added_items"):
@@ -44,18 +69,25 @@ def validate(metadata: dict, manifest: dict, history_before: dict | None = None,
         if not isinstance(records, list) or any(not isinstance(row, dict) or not isinstance(row.get("url"), str) or not row["url"].startswith(("http://", "https://")) for row in records):
             errors.append(f"{field} must be an explicit list of URL-bearing items")
             continue
-        recorded = {canonical(row["url"]) for row in records}
+        ordered_records = [canonical(row["url"]) for row in records]
+        recorded = set(ordered_records)
         if len(records) != len(recorded):
             errors.append(f"{field} contains duplicate articles")
         if recorded != actual:
             missing = sorted(actual - recorded)
             extra = sorted(recorded - actual)
             errors.append(f"{field} differs from the actual email article links; missing={missing}, extra={extra}")
+        elif check_article_plan and ordered_records != ordered_links:
+            errors.append(f"{field} differs from the email article order")
+    if manifest.get("selected_items") != manifest.get("history_added_items"):
+        errors.append("selected_items and history_added_items must contain identical records")
     html = metadata.get("html_body")
     parser = LinkParser()
     if not isinstance(html, str) or not html.strip():
         errors.append("html_body must contain the complete report")
     else:
+        if check_article_plan and manifest.get("html_body_sha256") != hashlib.sha256(html.encode("utf-8")).hexdigest():
+            errors.append("html_body_sha256 does not match the exact HTML email")
         try:
             parser.feed(html)
         except Exception as exc:
@@ -63,6 +95,8 @@ def validate(metadata: dict, manifest: dict, history_before: dict | None = None,
         missing = actual - parser.links
         if missing:
             errors.append(f"html_body is missing clickable article links: {sorted(missing)}")
+        elif check_article_plan and parser.article_links != ordered_links:
+            errors.append("html_body article links differ from the plain-text article list or order")
     market_data = manifest.get("market_data")
     if isinstance(market_data, dict) and market_data.get("included"):
         expected_session = market_data.get("us_expected_session")
@@ -126,6 +160,7 @@ def main() -> int:
     parser.add_argument("metadata", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--history-before", type=Path)
+    parser.add_argument("--require-html-integrity", action="store_true")
     args = parser.parse_args()
     manifest_path = args.manifest or args.metadata.with_name("collection_manifest.json")
     candidate_result = None
@@ -137,7 +172,10 @@ def main() -> int:
         history_before = json.loads(history_path.read_text(encoding="utf-8-sig"))
         if not isinstance(metadata, dict) or not isinstance(manifest, dict):
             raise ValueError("metadata and manifest must be JSON objects")
-        errors = validate(metadata, manifest, history_before, require_candidate_audit=True)
+        errors = validate(
+            metadata, manifest, history_before,
+            require_candidate_audit=True, require_html_integrity=args.require_html_integrity,
+        )
         market_data = manifest.get("market_data")
         missing_codes = market_data.get("us_strategy_missing_codes") if isinstance(market_data, dict) else None
         if isinstance(missing_codes, list):
