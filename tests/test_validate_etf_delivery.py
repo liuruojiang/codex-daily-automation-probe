@@ -1,4 +1,5 @@
 import hashlib
+import html
 import json
 import subprocess
 import sys
@@ -117,6 +118,40 @@ class DeliveryGateTests(unittest.TestCase):
         self.metadata["html_body"] = f"<p>{self.url}</p>"
         self.assertTrue(any("clickable" in e for e in validate(self.metadata, self.manifest)))
 
+    def test_article_link_in_html_audit_is_not_a_rendered_article(self):
+        article = f'<li>链接：<a href="{html.escape(self.url)}">原文</a></li>'
+        self.metadata["html_body"] = f"<ul>{article}</ul>"
+        self.assertTrue(any("html_body_sha256" in error for error in validate(
+            self.metadata, self.manifest, require_html_integrity=True,
+        )))
+        self.manifest["html_body_sha256"] = hashlib.sha256(self.metadata["html_body"].encode()).hexdigest()
+        self.assertEqual(validate(self.metadata, self.manifest, require_html_integrity=True), [])
+
+        self.metadata["html_body"] = self.metadata["html_body"].replace("链接：", "待核验：")
+        self.assertTrue(any("html_body_sha256" in error for error in validate(self.metadata, self.manifest)))
+        self.manifest["html_body_sha256"] = hashlib.sha256(self.metadata["html_body"].encode()).hexdigest()
+        self.assertTrue(any("article links differ" in error for error in validate(self.metadata, self.manifest)))
+
+    def test_exact_records_and_article_order_are_checked(self):
+        urls = [self.url, "https://example.com/second"]
+        self.metadata["body"] = "\n".join(f"- 链接：{url}" for url in urls)
+        self.metadata["html_body"] = "<ul>" + "".join(
+            f'<li>链接：<a href="{html.escape(url)}">原文</a></li>' for url in urls
+        ) + "</ul>"
+        rows = [{"url": url, "title": str(index)} for index, url in enumerate(urls)]
+        self.manifest.update(
+            body_sha256=hashlib.sha256(self.metadata["body"].encode()).hexdigest(),
+            html_body_sha256=hashlib.sha256(self.metadata["html_body"].encode()).hexdigest(),
+            selected_items=rows,
+            history_added_items=[row.copy() for row in rows],
+        )
+        self.assertEqual(validate(self.metadata, self.manifest), [])
+        self.manifest["history_added_items"][0]["title"] = "Different title"
+        self.assertTrue(any("identical records" in error for error in validate(self.metadata, self.manifest)))
+
+        self.manifest["history_added_items"] = self.manifest["selected_items"] = list(reversed(rows))
+        self.assertTrue(any("article order" in error for error in validate(self.metadata, self.manifest)))
+
     def test_attachments_and_missing_attachment_declaration_are_blocked(self):
         self.metadata["attachment"] = "report.md"
         self.assertTrue(validate(self.metadata, self.manifest))
@@ -202,7 +237,7 @@ class WorkflowDeliveryGateTests(unittest.TestCase):
             self.assertIn(guard, block)
         validation = workflow.split("- name: Validate ETF delivery artifacts", 1)[1].split("\n      - ", 1)[0]
         self.assertNotIn("if:", validation)
-        self.assertIn("python scripts/validate_etf_delivery.py artifacts/metadata.json", validation)
+        self.assertIn("python scripts/validate_etf_delivery.py artifacts/metadata.json --require-html-integrity", validation)
         self.assertIn("if: always()", workflow)
 
 

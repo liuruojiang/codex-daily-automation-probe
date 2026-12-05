@@ -24,6 +24,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import etf_movers as broad_etf_movers
+from etf_candidate_audit import is_usable_article_url
 
 
 BJ = ZoneInfo("Asia/Shanghai")
@@ -1376,7 +1377,8 @@ def norm_title(title: str) -> str:
 def exclude_selected_etf_items(items: list[Item], selected: list[Item]) -> list[Item]:
     urls = {canonical_url(item.url) for item in selected}
     titles = {norm_title(item.title) for item in selected} - {""}
-    return [item for item in items if canonical_url(item.url) not in urls and norm_title(item.title) not in titles]
+    return [item for item in items if is_usable_article_url(item.url)
+            and canonical_url(item.url) not in urls and norm_title(item.title) not in titles]
 
 
 def load_digest_history(kind: str) -> dict[str, object]:
@@ -1432,7 +1434,11 @@ def update_digest_history(kind: str, items: list[Item], days: int = 10) -> None:
             continue
         records.append({k: str(v) for k, v in rec.items() if k in {"sent_date", "source", "title", "url"}})
     today = report_date()
-    existing = {(canonical_url(r.get("url", "")), norm_title(r.get("title", ""))) for r in records}
+    # The ETF retention window also preserves older deliveries outside the selection window.
+    existing = {
+        (canonical_url(record.get("url", "")), norm_title(record.get("title", "")))
+        for record in records if kind != "etf" or record.get("sent_date") == today
+    }
     for item in items:
         key = (canonical_url(item.url), norm_title(item.title))
         if key in existing:
@@ -3314,11 +3320,16 @@ def etf_article_links(text: str) -> list[str]:
     return re.findall(r"(?m)^- (?:链接|原文链接)：\s*(https?://\S+)\s*$", text)
 
 
+def is_renderable_etf_article_card(item: Item, card: list[str]) -> bool:
+    href = f'href="{html.escape(item.url, quote=True)}"'
+    return (is_usable_article_url(item.url) and etf_article_links("\n".join(card)) == [item.url]
+            and href in email_inline_markdown(item.url))
+
+
 def append_etf_article_card(
     lines: list[str], item: Item, card: list[str], article_cards: list[EtfArticleCard] | None
 ) -> bool:
-    href = f'href="{html.escape(item.url, quote=True)}"'
-    if etf_article_links("\n".join(card)) != [item.url] or href not in email_inline_markdown(item.url):
+    if not is_renderable_etf_article_card(item, card):
         title = " ".join(item.title.split())
         lines += [f"> 数据缺口：跳过「{title}」，原文链接无法正常呈现。", ""]
         return False
@@ -3772,7 +3783,8 @@ def collect_etf_fixed_monitor_updates_with_audit(
     for feed in ETF_FIXED_MONITOR_FEEDS:
         raw = feed_results.get(feed.source, [])
         record_etf_source("fixed_feed", feed.source, feed.url, raw)
-        recent = filter_recent_published(sort_recent(dedupe_items(raw)), ETF_ARTICLE_MAX_AGE_HOURS)
+        usable = [item for item in raw if is_usable_article_url(item.url)]
+        recent = filter_recent_published(sort_recent(dedupe_items(usable)), ETF_ARTICLE_MAX_AGE_HOURS)
         unseen = filter_previously_sent("etf", recent, days=ETF_DEDUPE_DAYS)
         verified: list[Item] = []
         for item in unseen:
@@ -3814,7 +3826,8 @@ def collect_etf_fixed_monitor_updates_with_audit(
     for monitor in ETF_FIXED_PAGE_MONITORS:
         raw = page_results.get(monitor.source, [])
         record_etf_source("fixed_page", monitor.source, monitor.url, raw)
-        recent = filter_recent_published(sort_recent(dedupe_items(raw)), ETF_ARTICLE_MAX_AGE_HOURS)
+        usable = [item for item in raw if is_usable_article_url(item.url)]
+        recent = filter_recent_published(sort_recent(dedupe_items(usable)), ETF_ARTICLE_MAX_AGE_HOURS)
         unseen = filter_previously_sent("etf", recent, days=ETF_DEDUPE_DAYS)
         verified = [prepared for item in unseen if (prepared := fixed_monitor_item_with_evidence(item))]
         page_items.extend(verified)
@@ -5924,13 +5937,16 @@ def record_etf_source(kind: str, source: str, url: str, items: list[Item]) -> No
         "evidence": {"url": url, "captured_count": len(items)},
     })
     for item in items:
-        snapshot["candidates"].append({
+        candidate = {
             **asdict(item), "source_id": source_id,
             "independent_eligible": None,
             "exclusion_reason": "requires_independent_review",
             "is_aggregator": "quantocracy.com" in item.url,
             "children_checked": False,
-        })
+        }
+        if not is_usable_article_url(item.url):
+            candidate.update(url="", raw_url=item.url, input_issue="candidate_url_invalid")
+        snapshot["candidates"].append(candidate)
 
 
 def load_etf_confirmed_omissions(history_before: dict) -> list[tuple[Item, dict]]:
@@ -5949,20 +5965,36 @@ def load_etf_confirmed_omissions(history_before: dict) -> list[tuple[Item, dict]
     seen_urls = {canonical_url(str(row["url"])) for row in prior if row.get("url")}
     seen_titles = {norm_title(str(row["title"])) for row in prior if row.get("title")}
     selected: list[tuple[Item, dict]] = []
+    rejected = []
     queued_urls: set[str] = set()
-    for row in payload["items"]:
-        if not isinstance(row, dict) or any(not row.get(k) for k in (
-                "origin_run_id", "origin_report_date", "source", "title", "zh_title", "url",
-                "published", "summary", "zh_summary", "evidence_level", "verify_next")):
-            raise ValueError("incomplete confirmed ETF omission record")
-        stamp = parse_date(str(row["published"]))
-        if stamp is None or stamp > cutoff or date.fromisoformat(row["origin_report_date"]) >= today:
+    required = ("origin_run_id", "origin_report_date", "source", "title", "zh_title", "url",
+                "published", "summary", "zh_summary", "evidence_level", "verify_next")
+    for i, raw_row in enumerate(payload["items"], start=1):
+        row = raw_row if isinstance(raw_row, dict) else {}
+        item = Item(str(row.get("source") or "Confirmed prior-mail omissions"),
+                    str(row.get("title") or f"补送记录 #{i}"), str(row.get("url") or ""),
+                    str(row.get("published") or ""), str(row.get("summary") or ""))
+        issue = ""
+        stamp = parse_date(item.published)
+        try:
+            origin = date.fromisoformat(str(row.get("origin_report_date", "")))
+        except ValueError:
+            origin = None
+        if not stamp or not origin or any(not isinstance(row.get(k), str) or not row[k].strip() for k in required):
+            issue = "carryover_record_invalid"
+        elif stamp > cutoff or origin >= today:
             continue
-        url = canonical_url(str(row["url"]))
-        if url in seen_urls or norm_title(str(row["title"])) in seen_titles or url in queued_urls:
+        elif not is_usable_article_url(item.url):
+            issue = "candidate_url_invalid"
+        elif not is_renderable_etf_article_card(item, etf_confirmed_omission_card(item, row, 1)):
+            issue = "carryover_card_unrenderable"
+        if issue:
+            rejected.append({**asdict(item), "url": "", "raw_url": item.url, "source_id": source_id,
+                             "independent_eligible": None, "input_issue": issue, "confirmed_omission": True})
             continue
-        item = Item(str(row["source"]), str(row["title"]), str(row["url"]),
-                    str(row["published"]), str(row["summary"]))
+        url = canonical_url(item.url)
+        if url in seen_urls or norm_title(item.title) in seen_titles or url in queued_urls:
+            continue
         selected.append((item, row))
         queued_urls.add(url)
         seen_titles.add(norm_title(item.title))
@@ -5972,8 +6004,9 @@ def load_etf_confirmed_omissions(history_before: dict) -> list[tuple[Item, dict]
             "source_id": source_id, "coverage": "complete" if file_present else "partial",
             "status": "curated_queue_read" if file_present else "curated_queue_missing",
             "evidence": {"path": path.as_posix(), "queued_count": len(payload["items"]),
-                         "captured_count": len(selected)},
+                         "captured_count": len(selected) + len(rejected)},
         })
+        snapshot["candidates"].extend(rejected)
         for item, row in selected:
             snapshot["candidates"].append({
                 **asdict(item), "source_id": source_id, "independent_eligible": True,
@@ -5986,6 +6019,20 @@ def load_etf_confirmed_omissions(history_before: dict) -> list[tuple[Item, dict]
     return selected
 
 
+def etf_confirmed_omission_card(item: Item, row: dict, position: int) -> list[str]:
+    return [
+        f"### {position}. {row['zh_title']}",
+        f"- 原邮件：{row['origin_report_date']}（GitHub run {row['origin_run_id']}）",
+        f"- 原文标题：{item.title}",
+        f"- 来源及发布时间：{item.source}｜{item.published}",
+        f"- 链接：{item.url}",
+        f"- 证据范围：{row['evidence_level']}",
+        f"- 原文事实：{row['zh_summary']}",
+        f"- 后续验证：{row['verify_next']}",
+        "",
+    ]
+
+
 def append_etf_confirmed_omissions(
     lines: list[str], entries: list[tuple[Item, dict]], article_cards: list[EtfArticleCard] | None = None
 ) -> None:
@@ -5995,18 +6042,7 @@ def append_etf_confirmed_omissions(
               "以下为前期已发送邮件的确认漏项，原邮件并未正式收录；仅按已核实的原文可见范围补送，不作为今日新发表文章或买卖建议。", ""]
     position = 1
     for item, row in entries:
-        card = [
-            f"### {position}. {row['zh_title']}",
-            f"- 原邮件：{row['origin_report_date']}（GitHub run {row['origin_run_id']}）",
-            f"- 原文标题：{item.title}",
-            f"- 来源及发布时间：{item.source}｜{item.published}",
-            f"- 链接：{item.url}",
-            f"- 证据范围：{row['evidence_level']}",
-            f"- 原文事实：{row['zh_summary']}",
-            f"- 后续验证：{row['verify_next']}",
-            "",
-        ]
-        if append_etf_article_card(lines, item, card, article_cards):
+        if append_etf_article_card(lines, item, etf_confirmed_omission_card(item, row, position), article_cards):
             position += 1
 
 
@@ -6021,6 +6057,10 @@ def finalize_etf_candidate_decisions(snapshot: dict, rendered_items: list[Item],
     seen_urls = {canonical_url(row.get("url", "")) for row in prior}
     seen_titles = {norm_title(row.get("title", "")) for row in prior}
     for row in snapshot["candidates"]:
+        if issue := row.get("input_issue"):
+            row["pipeline_decision"] = {"reason": issue, "score": None, "evidence_gate": False}
+            row["exclusion_reason"] = issue
+            continue
         item = Item(row["source"], row["title"], row["url"], row["published"], row.get("enrichment", {}).get("summary") or row["summary"])
         stamp = parse_date(item.published)
         kind = row["source_id"].split("|", 1)[0]
@@ -6241,7 +6281,7 @@ def _build_etf(out_dir: Path) -> None:
     forum_items = [item for item in forum_items if not parse_date(item.published)
                    or parse_date(item.published) <= started.astimezone(timezone.utc)]
     # A forum RSS entry may point to a newer reply with the same topic title.
-    forum_items = exclude_selected_etf_items(forum_items, confirmed_items + picked + fixed_monitor_updates)
+    forum_items = exclude_selected_etf_items(forum_items, confirmed_items)
     today = report_date()
     fresh_forum_items = filter_previously_sent("etf", forum_items, days=ETF_DEDUPE_DAYS)
     forum_picked = select_etf_forum_items(fresh_forum_items, limit=ETF_FORUM_DISPLAY_LIMIT)
@@ -6418,8 +6458,14 @@ def _build_etf(out_dir: Path) -> None:
                 f"**今日采集提醒：{candidate_audit['status']}；缺漏/内容警报 {len(candidate_audit['failures'])} 项，待核验缺口 {len(candidate_audit['gaps'])} 项。**",
                 "内容缺漏和来源访问问题按带警报方式发送，不代表完整性检查通过；具体来源与候选见文末清单。", "",
             ]
-        review = [row for row in [*candidate_audit["failures"], *candidate_audit["gaps"]] if row.get("url")]
+        review = [*candidate_audit["failures"], *candidate_audit["gaps"]]
         review_urls: set[str] = set()
+        rejected_items: set[tuple[str, str, str]] = set()
+        input_issue_labels = {
+            "candidate_url_invalid": "原文链接无法正常呈现",
+            "carryover_record_invalid": "补送记录缺少有效字段或日期",
+            "carryover_card_unrenderable": "补送条目无法正常排版",
+        }
         review_labels = {
             "unexplained_priority_omission": "重点候选未入正文，需排查",
             "candidate_needs_independent_review": "未入选原因待独立核验",
@@ -6432,7 +6478,15 @@ def _build_etf(out_dir: Path) -> None:
                   f"- 发送前缺漏检查：{candidate_audit['status']}；这是独立规则复核，不代表所有来源已完整覆盖。",
                   "- 来源访问或有界列表覆盖不足仍保留为缺口，不能表述为全部来源无更新；下列条目仅为审计线索，不计入已发送文章历史。"]
         for row in review:
-            if row["url"] not in review_urls:
+            if row["reason"] in input_issue_labels:
+                label = input_issue_labels[row["reason"]]
+                source = " ".join(row.get("source", "").split())
+                title = " ".join(row.get("title", "").split())
+                key = source, title, label
+                if key not in rejected_items:
+                    rejected_items.add(key)
+                    lines.append(f"- 数据缺口：跳过「{title}」，{label}。来源：{source}")
+            elif row.get("url") and row["url"] not in review_urls:
                 review_urls.add(row["url"])
                 label = review_labels.get(row["reason"], "完整性异常待核验")
                 lines.append(f"- 待核验：{row.get('source', '')}｜原题：{row.get('title', '')}｜{row.get('published', '')}｜{label}｜{row['url']}")
@@ -6466,6 +6520,7 @@ def _build_etf(out_dir: Path) -> None:
         snapshot.update({
             "captured_at_utc": now_bj().astimezone(timezone.utc).isoformat(),
             "body_sha256": hashlib.sha256(report_text.encode("utf-8")).hexdigest(),
+            "html_body_sha256": hashlib.sha256(html_body.encode("utf-8")).hexdigest(),
             "history_added_items": snapshot["selected_items"],
             "market_data": {
                 "included": include_market_summary,

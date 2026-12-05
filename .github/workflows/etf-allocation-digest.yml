@@ -42,7 +42,7 @@ jobs:
       - name: Build US ETF and asset allocation digest
         run: python scripts/daily_reports.py etf --out-dir artifacts
       - name: Validate ETF delivery artifacts
-        run: python scripts/validate_etf_delivery.py artifacts/metadata.json
+        run: python scripts/validate_etf_delivery.py artifacts/metadata.json --require-html-integrity
       - name: Check daily delivery evidence
         id: delivery_gate
         env:

@@ -174,6 +174,49 @@ class ConfirmedOmissionTests(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
+    def test_delivery_outside_dedupe_window_records_today_and_suppresses_later_builds(self) -> None:
+        row = {
+            "origin_run_id": "prior-run", "origin_report_date": "2026-09-22",
+            "source": "Publisher", "title": "Long-term ETF portfolio construction",
+            "url": "https://example.com/long-term-etf-portfolio",
+            "zh_title": "长期 ETF 组合构建", "published": "2026-09-21T20:00:00+00:00",
+            "summary": (
+                "The publisher compares portfolio weights, regional allocation and historical ETF costs. "
+                "It also documents differences in benchmark composition across global stock funds."
+            ),
+            "zh_summary": "比较全球股票 ETF 的指数覆盖、地域权重和费用差异。",
+            "evidence_level": "publisher_full_article", "verify_next": "复核指数规则和实际费率。",
+        }
+        first_delivery = datetime(2026, 9, 27, 5, tzinfo=dr.BJ)
+        next_day = datetime(2026, 9, 28, 5, tzinfo=dr.BJ)
+        old_date = "2025-09-22"
+        expected_dates = [old_date, first_delivery.date().isoformat()]
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            original_cwd = Path.cwd()
+            os.chdir(temp)
+            stack.callback(os.chdir, original_cwd)
+            history_path = Path("digest_history/etf.json")
+            history_path.parent.mkdir()
+            history_path.write_text(json.dumps({"items": [{
+                "sent_date": old_date, "source": row["source"], "title": row["title"], "url": row["url"],
+            }]}), encoding="utf-8")
+            Path("digest_history/etf_confirmed_omissions.json").write_text(
+                json.dumps({"schema_version": 1, "items": [row]}), encoding="utf-8")
+            for name in ("ETF_RESEARCH_FEEDS", "ETF_FIXED_MONITOR_FEEDS", "ETF_FIXED_PAGE_MONITORS",
+                         "ETF_FORUM_SUBREDDITS", "ETF_EXTERNAL_FORUM_FEEDS"):
+                stack.enter_context(patch.object(dr, name, ()))
+            stack.enter_context(patch.object(dr, "collect_etf_forum_items", return_value=[]))
+
+            cases = (("first", first_delivery, [row["url"]]), ("retry", first_delivery, []), ("next", next_day, []))
+            for label, started, expected_urls in cases:
+                with self.subTest(run=label), patch.object(dr, "now_bj", return_value=started):
+                    out = Path(label)
+                    dr.build_etf(out)
+                    manifest = json.loads((out / "collection_manifest.json").read_text(encoding="utf-8"))
+                    history = json.loads(history_path.read_text(encoding="utf-8"))
+                    self.assertEqual([item["url"] for item in manifest["history_added_items"]], expected_urls)
+                    self.assertEqual([item["sent_date"] for item in history["items"]], expected_dates)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from datetime import date, timedelta, timezone
+from urllib.parse import urlsplit
 
 from etf_preflight import canonical, utc
 
@@ -17,6 +18,17 @@ TOPIC = re.compile(r"\b(?:portfolio|allocation|diversification|concentration|tre
 NOISE = re.compile(r"subscribe (?:now|today|to)|sign (?:up|in)|log in|accept (?:all )?cookies|privacy policy|all rights reserved|buy now|limited.time offer|sponsored content|click here|javascript (?:is )?required", re.I)
 # Exposure type alone does not exclude research about its risks or mechanics.
 EXCLUDED_PRODUCT = re.compile(r"\b(?:single.stock|yieldmax|weeklypay|incomemax|kurv|meme stock)\b", re.I)
+CARRYOVER_INPUT_ISSUES = {"carryover_record_invalid", "carryover_card_unrenderable"}
+
+
+def is_usable_article_url(value: object) -> bool:
+    if not isinstance(value, str) or not re.fullmatch(r"https?://[^\s\x00-\x1f\x7f<>\"'，。；、）]+", value):
+        return False
+    try:
+        parts = urlsplit(value)
+        return bool(parts.hostname) and parts.port != 0
+    except ValueError:
+        return False
 
 
 def prose_evidence(value: str) -> bool:
@@ -66,6 +78,19 @@ def audit_candidates(manifest: dict, history_before: dict | None = None) -> dict
     if not isinstance(candidates, list):
         failures.append({"reason": "candidate_ledger_missing"})
         return result()
+    counts = Counter(row.get("source_id") for row in candidates)
+    usable_candidates = []
+    for row in candidates:
+        if is_usable_article_url(row.get("url", "")):
+            usable_candidates.append(row)
+            continue
+        issue = row.get("input_issue")
+        if not (row.get("confirmed_omission") and issue in CARRYOVER_INPUT_ISSUES):
+            issue = "candidate_url_invalid"
+        detail = {key: row.get(key, "") for key in ("source", "title", "published")}
+        gaps.append({"reason": issue, **detail})
+        decisions.append({"decision": issue, **detail})
+    candidates = usable_candidates
     selected = {canonical(row["url"]) for row in manifest.get("selected_items", [])}
     verified_carryovers = {
         canonical(row.get("url", "")) for row in candidates
@@ -92,7 +117,6 @@ def audit_candidates(manifest: dict, history_before: dict | None = None) -> dict
     captured = {canonical(row.get("url", "")) for row in candidates}
     for url in sorted(selected - captured):
         failures.append({"reason": "selected_without_capture", "url": url})
-    counts = Counter(row.get("source_id") for row in candidates)
     sources = manifest.get("configured_sources", [])
     audits = manifest.get("source_audit", [])
     audit_ids = [row.get("source_id") for row in audits]
