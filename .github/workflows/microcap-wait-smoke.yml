@@ -1,0 +1,16 @@
+name: Isolated Microcap wait timer smoke
+on:
+  push:
+    branches: [codex/microcap-shadow-clock-smoke-20261205]
+permissions:
+  contents: read
+jobs:
+  wait-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: microcap-shadow-clock-smoke-20261205
+      deployment: false
+    steps:
+      - name: Record runner admission time
+        run: date -u +%FT%TZ
