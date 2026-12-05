@@ -1,0 +1,95 @@
+name: ICIM Legulegu shadow
+run-name: icim-legulegu-shadow:${{ inputs.dispatch_key }}
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_key:
+        type: string
+        required: true
+      mode:
+        type: choice
+        options: [preflight, scheduled]
+        required: true
+      expected_date:
+        type: string
+        required: true
+      triggered_at:
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: icim-legulegu-shadow-${{ inputs.dispatch_key }}
+  cancel-in-progress: false
+
+jobs:
+  shadow:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.0-noble@sha256:57b65fdc9ceabe0ef613124c7bbe2babcf9362c4d85e382fe3b03604e84b428a
+    env:
+      EXPECTED_DATE: ${{ inputs.expected_date }}
+      RUN_MODE: ${{ inputs.mode }}
+      DISPATCH_KEY: ${{ inputs.dispatch_key }}
+      TRIGGERED_AT: ${{ inputs.triggered_at }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Validate this one-off dispatch and install the pinned client
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUN_MODE/$EXPECTED_DATE/$DISPATCH_KEY" in
+            preflight/2026-12-04/preflight-20261204*) ;;
+            scheduled/2026-12-07/icim-legulegu-shadow-20261207)
+              [[ "$TRIGGERED_AT" =~ ^2026-12-07T11:(3[0-9]|4[0-9]):[0-5][0-9]\.[0-9]{3}Z$ ]]
+              echo "Cloudflare dispatch time $TRIGGERED_AT"
+              ;;
+            *) echo "Invalid shadow identity"; exit 1 ;;
+          esac
+          scratch="$(mktemp -d "$RUNNER_TEMP/icim-legulegu.XXXXXX")"
+          printf 'SHADOW_TMP=%s\nSHADOW_OBSERVATIONS=%s/observations.json\n' "$scratch" "$scratch" >> "$GITHUB_ENV"
+          npm install --prefix "$scratch" --no-audit --no-fund --no-package-lock playwright@1.61.0
+          cp scripts/icim_legulegu_shadow.cjs "$scratch/"
+      - name: Read the four rendered valuation pages
+        shell: bash
+        run: node "$SHADOW_TMP/icim_legulegu_shadow.cjs"
+      - name: Check the four fields and any same-day local reference
+        shell: bash
+        env:
+          REFERENCE_SNAPSHOT: ${{ secrets.ICIM_LEGULEGU_DAILY_SNAPSHOT }}
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+          const observed = JSON.parse(fs.readFileSync(process.env.SHADOW_OBSERVATIONS, "utf8"));
+          let reference;
+          try { reference = JSON.parse(process.env.REFERENCE_SNAPSHOT || "null"); }
+          catch { console.log("Formal snapshot could not be decoded as an optional reference"); }
+          if (observed.valuation_date !== process.env.EXPECTED_DATE) throw new Error("wrong shadow date");
+          const sameDay = reference?.valuation_date === observed.valuation_date;
+          for (const code of ["000905", "000852"]) {
+            for (const field of ["pe_aggregate_ttm", "pb_aggregate"]) {
+              const value = observed.indices?.[code]?.[field];
+              if (!Number.isFinite(value) || value <= 0) throw new Error("missing shadow " + code + " " + field);
+              if (sameDay && value !== reference.indices?.[code]?.[field]) {
+                throw new Error("same-day reference differs for " + code + " " + field);
+              }
+            }
+          }
+          if (!sameDay && process.env.RUN_MODE === "preflight") throw new Error("same-day reference is required for preflight");
+          const referenceStatus = sameDay ? "all four match" : "same-day reference unavailable (optional in scheduled mode)";
+          console.log("Data date " + observed.valuation_date + ", reference " + referenceStatus);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+            "### Legulegu shadow passed\n\n" +
+            "- Date " + observed.valuation_date + "\n" +
+            "- Four visible aggregate PE TTM/PB values validated\n" +
+            "- Browser UTC " + observed.browser_started_at + " to " + observed.browser_finished_at + "\n" +
+            "- Local comparison " + referenceStatus + "\n");
+          NODE
+      - name: Remove private temporary observations
+        if: always() && env.SHADOW_TMP != ''
+        shell: bash
+        run: rm -f -- "$SHADOW_OBSERVATIONS"

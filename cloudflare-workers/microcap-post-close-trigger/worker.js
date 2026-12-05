@@ -21,10 +21,12 @@ const INPUTS_BY_WORKFLOW = {
 const MAX_ATTEMPTS = 3;
 const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 const ICIM_WORKFLOW = "ic-im-v1-4-daily-digest.yml";
+const LEGULEGU_SHADOW_WORKFLOW = "icim-legulegu-shadow.yml";
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 function dispatchKey(workflow, inputs, scheduledTime) {
+  if (workflow === LEGULEGU_SHADOW_WORKFLOW) return "icim-legulegu-shadow-20261207";
   if (workflow === SUBA_WORKFLOW || workflow === PORTFOLIO_WORKFLOW) {
     // All A-share close slots share the same UTC and Beijing calendar date.
     return new Date(scheduledTime).toISOString().slice(0, 10);
@@ -62,7 +64,8 @@ async function reconcileDispatch(env, workflow, key, scheduledTime, inputs) {
   // retry; another dispatch is not. Match the exact title and workflow slot.
   const since = new Date(scheduledTime - 60000).toISOString();
   const { repo, headers } = githubTarget(env, workflow);
-  const displayTitle = workflow === SUBA_WORKFLOW ? `Sub-A same-session recovery ${key}`
+  const displayTitle = workflow === LEGULEGU_SHADOW_WORKFLOW ? `icim-legulegu-shadow:${key}`
+    : workflow === SUBA_WORKFLOW ? `Sub-A same-session recovery ${key}`
     : workflow === PORTFOLIO_WORKFLOW && inputs.deliver_suba ? `Sub-A mail delivery ${key}`
     : workflow === PORTFOLIO_WORKFLOW ? `A-share portfolio delivery ${key}`
     : `${workflow === ICIM_WORKFLOW ? "icim" : "microcap"}-dispatch:${key}`;
@@ -212,6 +215,14 @@ async function dispatchSuba(env, scheduledTime) {
     }
   }
   return dispatchWorkflow(env, SUBA_WORKFLOW, {}, scheduledTime);
+}
+
+export function dispatchLeguleguShadow(env, scheduledTime, releasedAt) {
+  return dispatchWorkflow(env, LEGULEGU_SHADOW_WORKFLOW, {
+    mode: "scheduled",
+    expected_date: "2026-12-07",
+    triggered_at: releasedAt,
+  }, scheduledTime);
 }
 
 export default {
