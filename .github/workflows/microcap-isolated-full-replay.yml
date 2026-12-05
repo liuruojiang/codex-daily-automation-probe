@@ -1,0 +1,52 @@
+name: Isolated Microcap full historical replay
+on:
+  push:
+    branches: [codex/microcap-cloud-full-replay-20261205]
+permissions:
+  contents: read
+jobs:
+  full-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: "1"
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: 1c67da62445f1252deeffe5e1ed887f8625e2096
+          path: producer
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/codex-daily-automation-probe
+          ref: 0f31ab856c6c57ab5caa3600e06eeba6815eef47
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14.4"
+      - name: Record runner and install pinned reader dependencies
+        run: |
+          mkdir -p evidence
+          { df -B1 -P "$RUNNER_TEMP" "$GITHUB_WORKSPACE"; df -Pi "$RUNNER_TEMP"; uname -srm; python --version; } | tee evidence/runner.txt
+          stat -c '%d %n' "$RUNNER_TEMP" "$GITHUB_WORKSPACE" | tee -a evidence/runner.txt
+          test "$(stat -c %d "$RUNNER_TEMP")" = "$(stat -c %d "$GITHUB_WORKSPACE")"
+          python -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46 baostock==0.9.1 requests matplotlib
+          python -m pip freeze > evidence/dependencies.txt
+      - name: Run fixed-date restore, historical recompute, archive pack and standalone receiver
+        run: TMPDIR="$RUNNER_TEMP" python -B replay.py evidence producer automation
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: microcap-isolated-full-replay-evidence
+          path: |
+            evidence/*.json
+            evidence/*.txt
+          if-no-files-found: error
+          retention-days: 14
