@@ -13,24 +13,38 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import daily_reports as dr
 from etf_candidate_audit import audit_candidates
 from etf_preflight import rendered_urls
-from validate_etf_delivery import validate
+from validate_etf_delivery import LinkParser, validate
 
 
 class ConfirmedOmissionTests(unittest.TestCase):
-    def test_next_weekend_email_includes_carryover_and_sent_history(self) -> None:
+    def test_duplicate_and_unrenderable_forum_posts_do_not_block_delivery(self) -> None:
         row = {
             "origin_run_id": "old-run", "origin_report_date": "2026-09-22",
-            "source": "Publisher", "title": "ETF research missed in prior email",
-            "zh_title": "前期遗漏的 ETF 研究", "url": "https://example.com/missed-etf",
+            "source": "Bogleheads.org Forum", "title": "Personal Investments • A minimalist portfolio in retirement",
+            "zh_title": "养老金覆盖支出时如何构造极简退休组合",
+            "url": "https://www.bogleheads.org/forum/viewtopic.php?p=8911245",
             "published": "2026-09-21T20:00:00+00:00",
             "summary": (
-                "The publisher explains that this ETF follows an industry classification that excludes several prominent companies. "
-                "It also describes how adding the fund to a broad portfolio changes concentration rather than necessarily increasing diversification."
+                "The forum member discusses a retirement budget mostly covered by pension and Social Security income. "
+                "They compare broad US equity funds with a globally diversified fund and consider keeping a cash buffer for spending."
             ),
-            "zh_summary": "原文核对了行业分类和组合持仓重合。",
-            "evidence_level": "publisher_full_article",
-            "verify_next": "复核基金持仓。",
+            "zh_summary": "楼主比较养老金覆盖支出后的股票地域配置和现金缓冲。",
+            "evidence_level": "forum_original_post",
+            "verify_next": "核对退休现金流及地域敞口。",
         }
+        reply = dr.Item(row["source"], row["title"], "https://www.bogleheads.org/forum/viewtopic.php?p=8911915#p8911915",
+                        "2026-09-27T20:00:00+00:00", row["summary"])
+        broken = dr.Item("Bogleheads.org Forum", "Invalid forum link", "https://example.com/broken link",
+                         reply.published, row["summary"])
+        valid = dr.Item("Bogleheads.org Forum", "Another portfolio discussion", "https://example.com/valid-forum",
+                        reply.published, row["summary"])
+        feed_url = "https://example.com/forum/feed"
+
+        def collect_forum():
+            items = [reply, broken, valid]
+            dr.record_etf_source("forum", reply.source, feed_url, items)
+            return items
+
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
             old_cwd = Path.cwd()
             os.chdir(temp)
@@ -42,20 +56,34 @@ class ConfirmedOmissionTests(unittest.TestCase):
             stack.enter_context(patch.dict(os.environ, {"GITHUB_RUN_ID": "new-run", "GITHUB_SHA": "new-sha"}))
             stack.enter_context(patch.object(dr, "now_bj", return_value=datetime(2026, 9, 28, 5, tzinfo=dr.BJ)))
             for name in ("ETF_RESEARCH_FEEDS", "ETF_FIXED_MONITOR_FEEDS", "ETF_FIXED_PAGE_MONITORS",
-                         "ETF_FORUM_SUBREDDITS", "ETF_EXTERNAL_FORUM_FEEDS"):
+                         "ETF_FORUM_SUBREDDITS"):
                 stack.enter_context(patch.object(dr, name, ()))
-            stack.enter_context(patch.object(dr, "collect_etf_forum_items", return_value=[]))
+            stack.enter_context(patch.object(dr, "ETF_EXTERNAL_FORUM_FEEDS", ((reply.source, feed_url, 3),)))
+            stack.enter_context(patch.object(dr, "collect_etf_forum_items", side_effect=collect_forum))
+            stack.enter_context(patch.object(dr, "select_etf_forum_items", side_effect=lambda items, **_: items))
+            stack.enter_context(patch.object(dr, "ensure_non_reddit_forum_mix", side_effect=lambda picked, *_args, **_kwargs: picked))
+            stack.enter_context(patch.object(dr, "forum_thread_summary_points", return_value=[row["summary"]]))
+            stack.enter_context(patch.object(dr, "forum_has_specific_summary_evidence", return_value=True))
+            stack.enter_context(patch.object(dr, "forum_has_lightweight_summary_evidence", return_value=True))
             out = Path(temp) / "artifacts"
             dr.build_etf(out)
             metadata = json.loads((out / "metadata.json").read_text(encoding="utf-8"))
             manifest = json.loads((out / "collection_manifest.json").read_text(encoding="utf-8"))
             history = json.loads(Path("digest_history/etf.json").read_text(encoding="utf-8"))
-            self.assertEqual(validate(metadata, manifest), [])
+            before = json.loads((out / "history_before.json").read_text(encoding="utf-8"))
+            self.assertEqual(validate(metadata, manifest, before), [])
             self.assertIn("前期确认漏项补送", metadata["body"])
-            self.assertIn(row["url"], rendered_urls(metadata["body"]))
-            self.assertIn(row["url"], {item["url"] for item in manifest["selected_items"]})
-            self.assertIn(row["url"], {item["url"] for item in history["items"]})
-            self.assertEqual(json.loads((out / "candidate_audit.json").read_text(encoding="utf-8"))["status"], "PASS")
+            self.assertIn("跳过「Invalid forum link」", metadata["body"])
+            self.assertIn("跳过「Invalid forum link」", metadata["html_body"])
+            accepted = {row["url"], valid.url}
+            self.assertEqual(rendered_urls(metadata["body"]), accepted)
+            html_links = LinkParser()
+            html_links.feed(metadata["html_body"])
+            self.assertTrue(accepted <= html_links.links)
+            self.assertNotIn(dr.canonical_url(reply.url), html_links.links)
+            self.assertEqual({item["url"] for item in manifest["selected_items"]}, accepted)
+            self.assertEqual({item["url"] for item in manifest["history_added_items"]}, accepted)
+            self.assertEqual({item["url"] for item in history["items"]}, accepted)
 
     def test_queue_renders_once_and_audits_after_primary_window(self) -> None:
         row = {

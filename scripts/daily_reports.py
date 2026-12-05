@@ -46,6 +46,13 @@ class Item:
 
 
 @dataclass(frozen=True)
+class EtfArticleCard:
+    item: Item
+    position: int
+    lines: list[str]
+
+
+@dataclass(frozen=True)
 class ResearchFeed:
     source: str
     url: str
@@ -1364,6 +1371,12 @@ def canonical_url(url: str) -> str:
 
 def norm_title(title: str) -> str:
     return re.sub(r"\W+", " ", title.lower()).strip()
+
+
+def exclude_selected_etf_items(items: list[Item], selected: list[Item]) -> list[Item]:
+    urls = {canonical_url(item.url) for item in selected}
+    titles = {norm_title(item.title) for item in selected} - {""}
+    return [item for item in items if canonical_url(item.url) not in urls and norm_title(item.title) not in titles]
 
 
 def load_digest_history(kind: str) -> dict[str, object]:
@@ -3297,9 +3310,34 @@ def etf_regime_observation(rows: list[dict[str, object]], data_date_s: str = "")
     return observations
 
 
-def append_scored_item(lines: list[str], scored: ScoredResearchItem, idx: int) -> None:
+def etf_article_links(text: str) -> list[str]:
+    return re.findall(r"(?m)^- (?:链接|原文链接)：\s*(https?://\S+)\s*$", text)
+
+
+def append_etf_article_card(
+    lines: list[str], item: Item, card: list[str], article_cards: list[EtfArticleCard] | None
+) -> bool:
+    href = f'href="{html.escape(item.url, quote=True)}"'
+    if etf_article_links("\n".join(card)) != [item.url] or href not in email_inline_markdown(item.url):
+        title = " ".join(item.title.split())
+        lines += [f"> 数据缺口：跳过「{title}」，原文链接无法正常呈现。", ""]
+        return False
+    url = canonical_url(item.url)
+    if article_cards is None:
+        lines.extend(card)
+    else:
+        if any(canonical_url(other.item.url) == url for other in article_cards):
+            return False
+        article_cards.append(EtfArticleCard(item, len(lines), card))
+        lines.append("")  # Reserve the article's place in the email layout.
+    return True
+
+
+def append_scored_item(
+    lines: list[str], scored: ScoredResearchItem, idx: int, article_cards: list[EtfArticleCard] | None = None
+) -> bool:
     item = scored.item
-    lines += [
+    card = [
         f"### {idx}. {etf_display_title(item)}",
         f"- 来源：{item.source} | {scored.tier} | score={scored.score}",
         f"- 角色：{scored.role}",
@@ -3309,13 +3347,14 @@ def append_scored_item(lines: list[str], scored: ScoredResearchItem, idx: int) -
         f"**事实层**：{etf_chinese_fact(item)}",
         "",
     ]
-    append_article_detail_points(lines, item)
-    lines += [
+    append_article_detail_points(card, item)
+    card += [
         f"**配置/策略映射**：{etf_follow_up_point(item.title, item.summary)}",
         "",
         f"**可测试假设**：{etf_hypothesis_for_item(scored)}",
         "",
     ]
+    return append_etf_article_card(lines, item, card, article_cards)
 
 
 def primary_etf_section(scored: ScoredResearchItem) -> str:
@@ -3334,52 +3373,61 @@ def append_etf_research_sections(
     mover_rows: list[dict[str, object]] | None = None,
     data_date_s: str = "",
     include_market_summary: bool = True,
+    article_cards: list[EtfArticleCard] | None = None,
 ) -> int:
     if include_market_summary:
         market_rows = [*(strategy_rows or []), *(mover_rows or [])]
         lines += ["", "---", "", "## 市场 regime 是否变化", ""]
         lines.extend(etf_regime_observation(market_rows, data_date_s))
 
+    visible_research = []
     for section in [ASSET_ALLOCATION_SECTION, QUANT_STRATEGY_SECTION, CHINA_HK_SECTION]:
         section_items = [x for x in scored_items if primary_etf_section(x) == section]
         lines += ["", "---", "", f"## {section}", ""]
         if not section_items:
             lines.append("今日没有足够高相关、未重复的新内容进入本段；不从低质量新闻里硬写。")
             continue
-        for i, scored in enumerate(section_items, 1):
-            append_scored_item(lines, scored, i)
+        position = 1
+        for scored in section_items:
+            if append_scored_item(lines, scored, position, article_cards):
+                visible_research.append(scored)
+                position += 1
 
     lines += ["", "---", "", "## 论坛与社区 idea mining", "", "论坛和社区只用于发现待验证问题，不是事实结论，也不进入一句话结论。", ""]
     if not forum_items:
         lines.append("今日没有进入筛选口径的论坛补充。")
     visible_forum_count = 0
+    attempted_forum_count = 0
     for item in forum_items[:ETF_FORUM_DISPLAY_LIMIT]:
         full_summary = forum_thread_summary_points(item)
         has_specific_summary = forum_has_specific_summary_evidence(item, full_summary)
         summary_points = full_summary if has_specific_summary else forum_lightweight_summary_points(item)
         if not forum_has_lightweight_summary_evidence(item, summary_points):
             continue
-        visible_forum_count += 1
-        lines += [
-            f"### {visible_forum_count}. {forum_display_title(item)}",
+        attempted_forum_count += 1
+        card = [
+            f"### {visible_forum_count + 1}. {forum_display_title(item)}",
             f"- 来源：{item.source}",
             f"- 标题：{forum_display_title(item)}",
             f"- 链接：{item.url}",
             "",
         ]
-        lines.append("**全文总结**：" if has_specific_summary else "**线索摘要**：")
+        card.append("**全文总结**：" if has_specific_summary else "**线索摘要**：")
         for point in summary_points:
-            lines.append(f"- {point}")
-        lines.append("")
-        lines += [
+            card.append(f"- {point}")
+        card += [
+            "",
             f"**可研究问题**：{forum_research_question(item)}",
             "",
         ]
-    if forum_items and visible_forum_count == 0:
+        if append_etf_article_card(lines, item, card, article_cards):
+            visible_forum_count += 1
+    if forum_items and attempted_forum_count == 0:
         lines.append("今日论坛/RSS 补充在打开链接后仍缺少可核验正文细节，已从正文剔除；不再用标题硬写总结。")
 
     lines += ["", "---", "", "## 待验证假设", ""]
-    for i, hypothesis in enumerate(build_etf_testable_hypotheses(scored_items, limit=3), 1):
+    hypothesis_items = [scored for scored in scored_items if scored in visible_research]
+    for i, hypothesis in enumerate(build_etf_testable_hypotheses(hypothesis_items, limit=3), 1):
         lines.append(f"{i}. {hypothesis}")
 
     lines += [
@@ -3390,7 +3438,7 @@ def append_etf_research_sections(
         "",
         "- 文章筛选规则：优先机构研究、官方数据、学术论文和可复现量化研究；降权 ETF 产品营销、单股新闻、重复转载和不可验证宏观预测。",
         "- 核心中低频页面源：AQR、Research Affiliates、BlackRock、Vanguard、J.P. Morgan、GMO 等不强行 RSS 化；有新内容才写入正文。",
-        f"- 本次进入研究框架的文章数量：{len(scored_items)}；论坛补充入正文数量：{visible_forum_count}。",
+        f"- 本次进入研究框架的文章数量：{len(visible_research)}；论坛补充入正文数量：{visible_forum_count}。",
     ]
 
     return visible_forum_count
@@ -3808,7 +3856,8 @@ def fixed_monitor_update_summary(item: Item) -> str:
 
 
 def append_etf_fixed_monitor_section(
-    lines: list[str], updates: list[Item], audit: list[tuple[str, str, int]] | None = None
+    lines: list[str], updates: list[Item], audit: list[tuple[str, str, int]] | None = None,
+    article_cards: list[EtfArticleCard] | None = None,
 ) -> int:
     lines += [
         "",
@@ -3829,11 +3878,12 @@ def append_etf_fixed_monitor_section(
             lines.append(f"过去 {ETF_ARTICLE_MAX_AGE_HOURS} 小时确认没有未推送过的新内容；不补旧文。")
         lines.append("")
 
-    for idx, item in enumerate(updates[:ETF_FIXED_MONITOR_DISPLAY_LIMIT], 1):
+    visible_count = 0
+    for item in updates[:ETF_FIXED_MONITOR_DISPLAY_LIMIT]:
         published = parse_date(item.published)
         published_s = published.astimezone(BJ).strftime("%Y-%m-%d %H:%M %Z") if published else "无标准 RSS 日期"
-        lines += [
-            f"### {idx}. {etf_display_title(item)}",
+        card = [
+            f"### {visible_count + 1}. {etf_display_title(item)}",
             f"- 来源：{item.source}",
             f"- 发布时间：{published_s}",
             f"- 链接：{item.url}",
@@ -3841,12 +3891,14 @@ def append_etf_fixed_monitor_section(
             f"- 配置关注点：{etf_follow_up_point(item.title, item.summary)}",
             "",
         ]
+        if append_etf_article_card(lines, item, card, article_cards):
+            visible_count += 1
     if audit:
         lines += ["### 固定来源覆盖审计", "", "| 来源 | 状态 | 新增数 |", "|---|---|---:|"]
         for source, status, count in audit:
             lines.append(f"| {source} | {status} | {count} |")
         lines.append("")
-    return len(updates[:ETF_FIXED_MONITOR_DISPLAY_LIMIT])
+    return visible_count
 
 
 def append_etf_research_feed_audit(lines: list[str], audit: list[tuple[str, str, int]]) -> None:
@@ -5913,6 +5965,7 @@ def load_etf_confirmed_omissions(history_before: dict) -> list[tuple[Item, dict]
                     str(row["published"]), str(row["summary"]))
         selected.append((item, row))
         queued_urls.add(url)
+        seen_titles.add(norm_title(item.title))
     snapshot = ETF_COLLECTION_SNAPSHOT.get()
     if snapshot is not None:
         snapshot["source_audit"].append({
@@ -5933,14 +5986,17 @@ def load_etf_confirmed_omissions(history_before: dict) -> list[tuple[Item, dict]
     return selected
 
 
-def append_etf_confirmed_omissions(lines: list[str], entries: list[tuple[Item, dict]]) -> None:
+def append_etf_confirmed_omissions(
+    lines: list[str], entries: list[tuple[Item, dict]], article_cards: list[EtfArticleCard] | None = None
+) -> None:
     if not entries:
         return
     lines += ["", "---", "", "## 前期确认漏项补送", "",
               "以下为前期已发送邮件的确认漏项，原邮件并未正式收录；仅按已核实的原文可见范围补送，不作为今日新发表文章或买卖建议。", ""]
-    for index, (item, row) in enumerate(entries, 1):
-        lines += [
-            f"### {index}. {row['zh_title']}",
+    position = 1
+    for item, row in entries:
+        card = [
+            f"### {position}. {row['zh_title']}",
             f"- 原邮件：{row['origin_report_date']}（GitHub run {row['origin_run_id']}）",
             f"- 原文标题：{item.title}",
             f"- 来源及发布时间：{item.source}｜{item.published}",
@@ -5950,6 +6006,8 @@ def append_etf_confirmed_omissions(lines: list[str], entries: list[tuple[Item, d
             f"- 后续验证：{row['verify_next']}",
             "",
         ]
+        if append_etf_article_card(lines, item, card, article_cards):
+            position += 1
 
 
 def finalize_etf_candidate_decisions(snapshot: dict, rendered_items: list[Item], history_before: dict) -> dict:
@@ -6168,18 +6226,22 @@ def _build_etf(out_dir: Path) -> None:
     items, research_feed_audit = collect_etf_research_sources()
     history_before = json.loads((out_dir / "history_before.json").read_text(encoding="utf-8"))
     confirmed_omissions = load_etf_confirmed_omissions(history_before)
+    confirmed_items = [item for item, _row in confirmed_omissions]
     confirmed_urls = {canonical_url(item.url) for item, _row in confirmed_omissions}
     # Rank for presentation, not silent truncation of qualifying research.
-    regular_items = [item for item in items if canonical_url(item.url) not in confirmed_urls]
+    regular_items = exclude_selected_etf_items(items, confirmed_items)
     scored_picked = select_etf_research_items(regular_items, limit=max(len(regular_items), 9))
     picked = [x.item for x in scored_picked]
     fixed_monitor_updates, fixed_monitor_audit = collect_etf_fixed_monitor_updates_with_audit(
         exclude_urls={canonical_url(item.url) for item in picked} | confirmed_urls
     )
+    fixed_monitor_updates = exclude_selected_etf_items(fixed_monitor_updates, confirmed_items + picked)
 
     forum_items = collect_etf_forum_items()
     forum_items = [item for item in forum_items if not parse_date(item.published)
                    or parse_date(item.published) <= started.astimezone(timezone.utc)]
+    # A forum RSS entry may point to a newer reply with the same topic title.
+    forum_items = exclude_selected_etf_items(forum_items, confirmed_items + picked + fixed_monitor_updates)
     today = report_date()
     fresh_forum_items = filter_previously_sent("etf", forum_items, days=ETF_DEDUPE_DAYS)
     forum_picked = select_etf_forum_items(fresh_forum_items, limit=ETF_FORUM_DISPLAY_LIMIT)
@@ -6308,6 +6370,7 @@ def _build_etf(out_dir: Path) -> None:
             lines += ["", f"### {label}跌幅前 10", "", f"共同交易日：{period_movers['market_date'] or '数据不足'}。"]
             append_mover_table(lines, broad_mover_rows(period_block["losers"]))
 
+    article_cards: list[EtfArticleCard] = []
     forum_rendered_count = append_etf_research_sections(
         lines,
         scored_picked,
@@ -6316,10 +6379,12 @@ def _build_etf(out_dir: Path) -> None:
         mover_rows,
         data_date_s,
         include_market_summary=include_market_summary,
+        article_cards=article_cards,
     )
-    append_etf_confirmed_omissions(lines, confirmed_omissions)
+    research_rendered_count = len(article_cards) - forum_rendered_count
+    append_etf_confirmed_omissions(lines, confirmed_omissions, article_cards)
     append_etf_research_feed_audit(lines, research_feed_audit)
-    fixed_monitor_rendered_count = append_etf_fixed_monitor_section(lines, fixed_monitor_updates, fixed_monitor_audit)
+    fixed_monitor_rendered_count = append_etf_fixed_monitor_section(lines, fixed_monitor_updates, fixed_monitor_audit, article_cards)
     market_audit_line = (
         f"- ETF 排行宇宙：扫描 {daily_movers.universe_count} 只美国上市 ETF，流动性及产品结构过滤后合格 {daily_movers.eligible_count} 只；"
         f"共同交易日 {market_session_date or '数据不足'}，剔除日期不一致或缺少时间戳的报价 {stale_quote_count} 只；已识别经济驱动的 ETF 按主题去重，未分类 ETF 保留原名并标注待核验。"
@@ -6331,7 +6396,7 @@ def _build_etf(out_dir: Path) -> None:
         "",
         f"- 去重窗口：最近 {ETF_DEDUPE_DAYS} 天；按 canonical URL 和标题去重，历史记录写入 `digest_history/etf.json`。",
         f"- RSS/研究文章新鲜度：优先使用最近 {ETF_ARTICLE_MAX_AGE_HOURS} 小时内发布的条目；若高证据文章不足 {ETF_MIN_RESEARCH_ITEMS} 篇，按严格证据门槛回填近 {ETF_ARTICLE_BACKFILL_MAX_AGE_HOURS // 24} 天文章，但仍使用完整 {ETF_BACKFILL_DEDUPE_DAYS} 天去重窗口，不重复旧邮件。",
-        f"- RSS/研究文章数量：{len(scored_picked)}",
+        f"- RSS/研究文章数量：{research_rendered_count}",
         f"- 固定关注博客/播客更新数量：{fixed_monitor_rendered_count}",
         f"- 论坛/社区 idea mining 数量：{forum_rendered_count}",
         market_audit_line,
@@ -6339,21 +6404,14 @@ def _build_etf(out_dir: Path) -> None:
     ]
     lines.append(f"- 回填去重：文章与论坛回填均排除最近 {ETF_BACKFILL_DEDUPE_DAYS} 天已推送内容，并只统计真正进入正文的条目。")
     lines += audit_lines("05:30 Asia/Shanghai", started)
+    final_items = [card.item for card in article_cards]
+    for card in reversed(article_cards):
+        lines[card.position:card.position + 1] = card.lines
     report_text = "\n".join(lines)
-    displayed_urls = {canonical_url(url) for url in re.findall(r"(?m)^- 链接：\s*(https?://\S+)\s*$", report_text)}
-    rendered_items = dedupe_items([
-        item for item in [*picked, *fixed_monitor_updates, *forum_picked,
-                          *(item for item, _row in confirmed_omissions)]
-        if canonical_url(item.url) in displayed_urls
-    ])
-    required_urls = {canonical_url(item.url) for item in [*picked, *fixed_monitor_updates,
-                                                          *(item for item, _row in confirmed_omissions)]}
-    if not required_urls <= displayed_urls:
-        raise ValueError("ETF selected research/fixed item missing from rendered email")
     snapshot = ETF_COLLECTION_SNAPSHOT.get()
     if snapshot is not None:
         before = json.loads((out_dir / "history_before.json").read_text(encoding="utf-8"))
-        candidate_audit = finalize_etf_candidate_decisions(snapshot, rendered_items, before)
+        candidate_audit = finalize_etf_candidate_decisions(snapshot, final_items, before)
         (out_dir / "candidate_audit.json").write_text(json.dumps(candidate_audit, ensure_ascii=False, indent=2), encoding="utf-8")
         if candidate_audit["status"] != "PASS":
             lines[2:2] = [
@@ -6379,7 +6437,7 @@ def _build_etf(out_dir: Path) -> None:
                 label = review_labels.get(row["reason"], "完整性异常待核验")
                 lines.append(f"- 待核验：{row.get('source', '')}｜原题：{row.get('title', '')}｜{row.get('published', '')}｜{label}｜{row['url']}")
         report_text = "\n".join(lines)
-    update_digest_history("etf", rendered_items, days=ETF_HISTORY_DAYS)
+    update_digest_history("etf", final_items, days=ETF_HISTORY_DAYS)
     md.write_text(report_text, encoding="utf-8")
 
     top_preview = "; ".join(
@@ -6408,8 +6466,7 @@ def _build_etf(out_dir: Path) -> None:
         snapshot.update({
             "captured_at_utc": now_bj().astimezone(timezone.utc).isoformat(),
             "body_sha256": hashlib.sha256(report_text.encode("utf-8")).hexdigest(),
-            "selected_items": [asdict(item) for item in rendered_items],
-            "history_added_items": [asdict(item) for item in rendered_items],
+            "history_added_items": snapshot["selected_items"],
             "market_data": {
                 "included": include_market_summary,
                 "us_expected_session": us_session_date,
