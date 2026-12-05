@@ -31,7 +31,6 @@ function dispatchKey(workflow, inputs, scheduledTime) {
     const beijing = new Date(scheduledTime + 8 * 60 * 60 * 1000);
     return `etf-${beijing.toISOString().slice(0, 10)}`;
   }
-  if (workflow === LEGULEGU_SHADOW_WORKFLOW) return "icim-legulegu-shadow-20261207";
   if (workflow === SUBA_WORKFLOW || workflow === PORTFOLIO_WORKFLOW) {
     // All A-share close slots share the same UTC and Beijing calendar date.
     return new Date(scheduledTime).toISOString().slice(0, 10);
@@ -70,7 +69,6 @@ async function reconcileDispatch(env, workflow, key, scheduledTime, inputs) {
   const since = new Date(scheduledTime - 60000).toISOString();
   const { repo, headers } = githubTarget(env, workflow);
   const displayTitle = workflow === ETF_WORKFLOW ? `etf-dispatch:${key}`
-    : workflow === LEGULEGU_SHADOW_WORKFLOW ? `icim-legulegu-shadow:${key}`
     : workflow === SUBA_WORKFLOW ? `Sub-A same-session recovery ${key}`
     : workflow === PORTFOLIO_WORKFLOW && inputs.deliver_suba ? `Sub-A mail delivery ${key}`
     : workflow === PORTFOLIO_WORKFLOW ? `A-share portfolio delivery ${key}`
@@ -223,12 +221,82 @@ async function dispatchSuba(env, scheduledTime) {
   return dispatchWorkflow(env, SUBA_WORKFLOW, {}, scheduledTime);
 }
 
-export function dispatchLeguleguShadow(env, scheduledTime, releasedAt) {
-  return dispatchWorkflow(env, LEGULEGU_SHADOW_WORKFLOW, {
-    mode: "scheduled",
-    expected_date: "2026-12-07",
-    triggered_at: releasedAt,
-  }, scheduledTime);
+async function findLeguleguShadowRun(url, headers, title, notBefore, deadline, repo) {
+  const recent = encodeURIComponent(">=" + new Date(notBefore).toISOString());
+  const query = url.replace(/\/dispatches$/, "/runs") +
+    "?event=workflow_dispatch&branch=main&per_page=100&created=" + recent;
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    let matches;
+    try {
+      const response = await fetch(query, { headers, signal: AbortSignal.timeout(12000) });
+      if ([401, 403, 404, 422].includes(response.status)) break;
+      if (response.ok) {
+        const payload = await response.json();
+        if (!Array.isArray(payload.workflow_runs) || payload.total_count !== payload.workflow_runs.length) break;
+        matches = payload.workflow_runs.filter((run) => {
+          const created = Date.parse(run?.created_at);
+          return Number.isSafeInteger(run?.id) && run.id > 0 &&
+            run.display_title === title && run.head_branch === "main" &&
+            run.event === "workflow_dispatch" &&
+            run.path === ".github/workflows/" + LEGULEGU_SHADOW_WORKFLOW &&
+            run.repository?.full_name === repo &&
+            created >= notBefore && created < deadline;
+        });
+      }
+    } catch {
+      // Read back only. A lost dispatch response is not grounds for another POST.
+    }
+    if (matches?.length === 1) return matches[0].id;
+    if (matches?.length > 1) break;
+    if (attempt < MAX_ATTEMPTS) await sleep(1000 * attempt);
+  }
+  return null;
+}
+
+export async function dispatchLeguleguShadow(env, scheduledTime, releasedAt) {
+  const requestTime = Date.parse(releasedAt);
+  const deadline = scheduledTime + 20 * 60 * 1000;
+  if (!Number.isFinite(requestTime) || requestTime < scheduledTime || requestTime >= deadline) {
+    throw new Error("Legulegu shadow dispatch time is outside its window");
+  }
+  const date = new Date(scheduledTime).toISOString().slice(0, 10);
+  const key = "icim-legulegu-shadow-" + date.replaceAll("-", "");
+  const title = "icim-legulegu-shadow:" + key + ":" + releasedAt;
+  const { headers, repo } = githubTarget(env, LEGULEGU_SHADOW_WORKFLOW);
+  const url = "https://api.github.com/repos/" + repo + "/actions/workflows/" + LEGULEGU_SHADOW_WORKFLOW + "/dispatches";
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      signal: AbortSignal.timeout(30000),
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ ref: "main", inputs: {
+        mode: "scheduled",
+        expected_date: date,
+        triggered_at: releasedAt,
+        dispatch_key: key,
+      } }),
+    });
+  } catch {
+    // The request may have been accepted before the response was lost.
+  }
+  if (response && !response.ok && response.status !== 408 && response.status < 500) {
+    throw new Error("Legulegu shadow dispatch rejected by GitHub (" + response.status + ")");
+  }
+  if (response?.ok && response.status === 200) {
+    const payload = await response.json().catch(() => null);
+    const runId = payload?.workflow_run_id;
+    if (Number.isSafeInteger(runId) && runId > 0) {
+      return { github_run_id: runId, acceptance: "response" };
+    }
+  }
+  // GitHub's run creation timestamp may be rounded down to whole seconds.
+  const notBefore = Math.max(scheduledTime, Math.floor(requestTime / 1000) * 1000);
+  const runId = await findLeguleguShadowRun(url, headers, title, notBefore, deadline, repo);
+  if (runId !== null) return { github_run_id: runId, acceptance: "reconciled" };
+  if (response?.ok) return { github_run_id: null, acceptance: "response" };
+  throw new Error("Legulegu shadow dispatch acceptance unknown; no repeat POST");
 }
 
 export default {

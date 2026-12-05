@@ -1,5 +1,5 @@
 name: ICIM Legulegu shadow
-run-name: icim-legulegu-shadow:${{ inputs.dispatch_key }}
+run-name: icim-legulegu-shadow:${{ inputs.dispatch_key }}${{ inputs.mode == 'scheduled' && format(':{0}', inputs.triggered_at) || '' }}
 on:
   workflow_dispatch:
     inputs:
