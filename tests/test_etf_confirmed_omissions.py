@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import daily_reports as dr
 from etf_candidate_audit import audit_candidates
 from etf_preflight import rendered_urls
-from validate_etf_delivery import validate
+from validate_etf_delivery import LinkParser, validate
 
 
 class ConfirmedOmissionTests(unittest.TestCase):
@@ -77,6 +77,10 @@ class ConfirmedOmissionTests(unittest.TestCase):
             self.assertIn("跳过「Invalid forum link」", metadata["html_body"])
             accepted = {row["url"], valid.url}
             self.assertEqual(rendered_urls(metadata["body"]), accepted)
+            html_links = LinkParser()
+            html_links.feed(metadata["html_body"])
+            self.assertTrue(accepted <= html_links.links)
+            self.assertNotIn(dr.canonical_url(reply.url), html_links.links)
             self.assertEqual({item["url"] for item in manifest["selected_items"]}, accepted)
             self.assertEqual({item["url"] for item in manifest["history_added_items"]}, accepted)
             self.assertEqual({item["url"] for item in history["items"]}, accepted)

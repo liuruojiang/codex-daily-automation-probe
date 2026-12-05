@@ -46,6 +46,13 @@ class Item:
 
 
 @dataclass(frozen=True)
+class EtfArticleCard:
+    item: Item
+    position: int
+    lines: list[str]
+
+
+@dataclass(frozen=True)
 class ResearchFeed:
     source: str
     url: str
@@ -3308,7 +3315,7 @@ def etf_article_links(text: str) -> list[str]:
 
 
 def append_etf_article_card(
-    lines: list[str], item: Item, card: list[str], rendered_items: list[Item] | None
+    lines: list[str], item: Item, card: list[str], article_cards: list[EtfArticleCard] | None
 ) -> bool:
     href = f'href="{html.escape(item.url, quote=True)}"'
     if etf_article_links("\n".join(card)) != [item.url] or href not in email_inline_markdown(item.url):
@@ -3316,16 +3323,18 @@ def append_etf_article_card(
         lines += [f"> 数据缺口：跳过「{title}」，原文链接无法正常呈现。", ""]
         return False
     url = canonical_url(item.url)
-    if rendered_items is not None and any(canonical_url(other.url) == url for other in rendered_items):
-        return False
-    lines.extend(card)
-    if rendered_items is not None:
-        rendered_items.append(item)
+    if article_cards is None:
+        lines.extend(card)
+    else:
+        if any(canonical_url(other.item.url) == url for other in article_cards):
+            return False
+        article_cards.append(EtfArticleCard(item, len(lines), card))
+        lines.append("")  # Reserve the article's place in the email layout.
     return True
 
 
 def append_scored_item(
-    lines: list[str], scored: ScoredResearchItem, idx: int, rendered_items: list[Item] | None = None
+    lines: list[str], scored: ScoredResearchItem, idx: int, article_cards: list[EtfArticleCard] | None = None
 ) -> bool:
     item = scored.item
     card = [
@@ -3345,7 +3354,7 @@ def append_scored_item(
         f"**可测试假设**：{etf_hypothesis_for_item(scored)}",
         "",
     ]
-    return append_etf_article_card(lines, item, card, rendered_items)
+    return append_etf_article_card(lines, item, card, article_cards)
 
 
 def primary_etf_section(scored: ScoredResearchItem) -> str:
@@ -3364,7 +3373,7 @@ def append_etf_research_sections(
     mover_rows: list[dict[str, object]] | None = None,
     data_date_s: str = "",
     include_market_summary: bool = True,
-    rendered_items: list[Item] | None = None,
+    article_cards: list[EtfArticleCard] | None = None,
 ) -> int:
     if include_market_summary:
         market_rows = [*(strategy_rows or []), *(mover_rows or [])]
@@ -3380,7 +3389,7 @@ def append_etf_research_sections(
             continue
         position = 1
         for scored in section_items:
-            if append_scored_item(lines, scored, position, rendered_items):
+            if append_scored_item(lines, scored, position, article_cards):
                 visible_research.append(scored)
                 position += 1
 
@@ -3411,7 +3420,7 @@ def append_etf_research_sections(
             f"**可研究问题**：{forum_research_question(item)}",
             "",
         ]
-        if append_etf_article_card(lines, item, card, rendered_items):
+        if append_etf_article_card(lines, item, card, article_cards):
             visible_forum_count += 1
     if forum_items and attempted_forum_count == 0:
         lines.append("今日论坛/RSS 补充在打开链接后仍缺少可核验正文细节，已从正文剔除；不再用标题硬写总结。")
@@ -3848,7 +3857,7 @@ def fixed_monitor_update_summary(item: Item) -> str:
 
 def append_etf_fixed_monitor_section(
     lines: list[str], updates: list[Item], audit: list[tuple[str, str, int]] | None = None,
-    rendered_items: list[Item] | None = None,
+    article_cards: list[EtfArticleCard] | None = None,
 ) -> int:
     lines += [
         "",
@@ -3882,7 +3891,7 @@ def append_etf_fixed_monitor_section(
             f"- 配置关注点：{etf_follow_up_point(item.title, item.summary)}",
             "",
         ]
-        if append_etf_article_card(lines, item, card, rendered_items):
+        if append_etf_article_card(lines, item, card, article_cards):
             visible_count += 1
     if audit:
         lines += ["### 固定来源覆盖审计", "", "| 来源 | 状态 | 新增数 |", "|---|---|---:|"]
@@ -5978,7 +5987,7 @@ def load_etf_confirmed_omissions(history_before: dict) -> list[tuple[Item, dict]
 
 
 def append_etf_confirmed_omissions(
-    lines: list[str], entries: list[tuple[Item, dict]], rendered_items: list[Item] | None = None
+    lines: list[str], entries: list[tuple[Item, dict]], article_cards: list[EtfArticleCard] | None = None
 ) -> None:
     if not entries:
         return
@@ -5997,7 +6006,7 @@ def append_etf_confirmed_omissions(
             f"- 后续验证：{row['verify_next']}",
             "",
         ]
-        if append_etf_article_card(lines, item, card, rendered_items):
+        if append_etf_article_card(lines, item, card, article_cards):
             position += 1
 
 
@@ -6361,7 +6370,7 @@ def _build_etf(out_dir: Path) -> None:
             lines += ["", f"### {label}跌幅前 10", "", f"共同交易日：{period_movers['market_date'] or '数据不足'}。"]
             append_mover_table(lines, broad_mover_rows(period_block["losers"]))
 
-    rendered_items: list[Item] = []
+    article_cards: list[EtfArticleCard] = []
     forum_rendered_count = append_etf_research_sections(
         lines,
         scored_picked,
@@ -6370,12 +6379,12 @@ def _build_etf(out_dir: Path) -> None:
         mover_rows,
         data_date_s,
         include_market_summary=include_market_summary,
-        rendered_items=rendered_items,
+        article_cards=article_cards,
     )
-    research_rendered_count = len(rendered_items) - forum_rendered_count
-    append_etf_confirmed_omissions(lines, confirmed_omissions, rendered_items)
+    research_rendered_count = len(article_cards) - forum_rendered_count
+    append_etf_confirmed_omissions(lines, confirmed_omissions, article_cards)
     append_etf_research_feed_audit(lines, research_feed_audit)
-    fixed_monitor_rendered_count = append_etf_fixed_monitor_section(lines, fixed_monitor_updates, fixed_monitor_audit, rendered_items)
+    fixed_monitor_rendered_count = append_etf_fixed_monitor_section(lines, fixed_monitor_updates, fixed_monitor_audit, article_cards)
     market_audit_line = (
         f"- ETF 排行宇宙：扫描 {daily_movers.universe_count} 只美国上市 ETF，流动性及产品结构过滤后合格 {daily_movers.eligible_count} 只；"
         f"共同交易日 {market_session_date or '数据不足'}，剔除日期不一致或缺少时间戳的报价 {stale_quote_count} 只；已识别经济驱动的 ETF 按主题去重，未分类 ETF 保留原名并标注待核验。"
@@ -6395,11 +6404,14 @@ def _build_etf(out_dir: Path) -> None:
     ]
     lines.append(f"- 回填去重：文章与论坛回填均排除最近 {ETF_BACKFILL_DEDUPE_DAYS} 天已推送内容，并只统计真正进入正文的条目。")
     lines += audit_lines("05:30 Asia/Shanghai", started)
+    final_items = [card.item for card in article_cards]
+    for card in reversed(article_cards):
+        lines[card.position:card.position + 1] = card.lines
     report_text = "\n".join(lines)
     snapshot = ETF_COLLECTION_SNAPSHOT.get()
     if snapshot is not None:
         before = json.loads((out_dir / "history_before.json").read_text(encoding="utf-8"))
-        candidate_audit = finalize_etf_candidate_decisions(snapshot, rendered_items, before)
+        candidate_audit = finalize_etf_candidate_decisions(snapshot, final_items, before)
         (out_dir / "candidate_audit.json").write_text(json.dumps(candidate_audit, ensure_ascii=False, indent=2), encoding="utf-8")
         if candidate_audit["status"] != "PASS":
             lines[2:2] = [
@@ -6425,7 +6437,7 @@ def _build_etf(out_dir: Path) -> None:
                 label = review_labels.get(row["reason"], "完整性异常待核验")
                 lines.append(f"- 待核验：{row.get('source', '')}｜原题：{row.get('title', '')}｜{row.get('published', '')}｜{label}｜{row['url']}")
         report_text = "\n".join(lines)
-    update_digest_history("etf", rendered_items, days=ETF_HISTORY_DAYS)
+    update_digest_history("etf", final_items, days=ETF_HISTORY_DAYS)
     md.write_text(report_text, encoding="utf-8")
 
     top_preview = "; ".join(
@@ -6454,8 +6466,7 @@ def _build_etf(out_dir: Path) -> None:
         snapshot.update({
             "captured_at_utc": now_bj().astimezone(timezone.utc).isoformat(),
             "body_sha256": hashlib.sha256(report_text.encode("utf-8")).hexdigest(),
-            "selected_items": [asdict(item) for item in rendered_items],
-            "history_added_items": [asdict(item) for item in rendered_items],
+            "history_added_items": snapshot["selected_items"],
             "market_data": {
                 "included": include_market_summary,
                 "us_expected_session": us_session_date,
