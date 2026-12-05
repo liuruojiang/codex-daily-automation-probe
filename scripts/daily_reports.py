@@ -3417,7 +3417,8 @@ def append_etf_research_sections(
         lines.append("今日论坛/RSS 补充在打开链接后仍缺少可核验正文细节，已从正文剔除；不再用标题硬写总结。")
 
     lines += ["", "---", "", "## 待验证假设", ""]
-    for i, hypothesis in enumerate(build_etf_testable_hypotheses(visible_research, limit=3), 1):
+    hypothesis_items = [scored for scored in scored_items if scored in visible_research]
+    for i, hypothesis in enumerate(build_etf_testable_hypotheses(hypothesis_items, limit=3), 1):
         lines.append(f"{i}. {hypothesis}")
 
     lines += [
