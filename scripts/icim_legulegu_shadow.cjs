@@ -7,31 +7,6 @@ const pages = [
   { slug: "zz500-ttm-lyr", index: "中证500", field: "pe_aggregate_ttm", code: "000905" },
 ];
 
-function visibleHeadline(spec, text) {
-  const label = spec.field === "pb_aggregate" ? "市净率" : /滚动市盈率\s*\(\s*TTM\s*\)/.source;
-  const expression = new RegExp(
-    /(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日\s*\|?\s*/.source +
-    spec.index + /\s*/.source + label +
-    /\s*[:：]?\s*([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\d.,])/.source,
-    "igu",
-  );
-  const matches = [...text.normalize("NFKC").matchAll(expression)];
-  if (!matches.length) return null;
-
-  const observations = matches.map((match) => ({
-    date: [match[1], match[2].padStart(2, "0"), match[3].padStart(2, "0")].join("-"),
-    value: Number(match[4].replaceAll(",", "")),
-  }));
-  const first = observations[0];
-  if (!observations.every(({ date, value }) => date === first.date && value === first.value)) {
-    throw new Error("ambiguous visible index headline");
-  }
-  if (!Number.isFinite(first.value) || first.value <= 0) {
-    throw new Error("non-positive or invalid visible value");
-  }
-  return first;
-}
-
 async function readPage(browser, spec, expectedDate) {
   const page = await browser.newPage({ locale: "zh-CN" });
   try {
@@ -41,24 +16,34 @@ async function readPage(browser, spec, expectedDate) {
     if (status !== 200 || page.url() !== url) {
       throw new Error("unexpected HTTP or destination (" + status + ")");
     }
-    const body = page.locator("body");
-    const readHeadline = async () => visibleHeadline(spec, await body.innerText({ timeout: 6000 }));
-    let observation = await readHeadline();
-    if (!observation && spec.field === "pe_aggregate_ttm") {
-      const rollingOption = page.getByText("滚动市盈率", { exact: true }).filter({ visible: true });
-      if (await rollingOption.count() === 1) await rollingOption.click({ timeout: 3000 });
-    }
 
-    const deadline = Date.now() + 8500;
-    while (!observation && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      observation = await readHeadline();
+    const isPB = spec.field === "pb_aggregate";
+    const title = spec.index + (isPB ? "市净率走势图" : "市盈率走势图");
+    await page.getByRole("heading", { name: title, exact: true }).waitFor({ timeout: 8000 });
+    const dateWidget = page.locator(".data-view-head-updated-time").filter({ visible: true });
+    const date = (await dateWidget.innerText({ timeout: 8000 })).trim();
+    if (date !== expectedDate) throw new Error("visible date " + date + " instead of " + expectedDate);
+
+    const metric = isPB ? "市净率" : "滚动市盈率";
+    if (!isPB) await page.getByRole("button", { name: metric, exact: true }).click({ timeout: 8000 });
+    const header = page.getByRole("columnheader", { name: metric, exact: true });
+    const table = page.getByRole("table").filter({ has: header, visible: true });
+    await table.waitFor({ timeout: 8000 });
+
+    const headers = (await table.getByRole("columnheader").allTextContents()).map((label) => label.trim());
+    const row = table.getByRole("row").filter({
+      has: page.getByRole("cell", { name: /^当前值\s*\|\s*百分位$/ }),
+    });
+    const cells = row.getByRole("cell");
+    if (await row.count() !== 1 || await cells.count() !== headers.length ||
+        headers.filter((label) => label === metric).length !== 1) {
+      throw new Error("visible aggregate table or column is ambiguous");
     }
-    if (!observation) throw new Error("visible aggregate headline missing");
-    if (observation.date !== expectedDate) {
-      throw new Error("visible date " + observation.date + " instead of " + expectedDate);
-    }
-    return { ...observation, status };
+    const cell = (await cells.nth(headers.indexOf(metric)).innerText()).normalize("NFKC").trim();
+    const match = cell.match(/^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*\|/);
+    const value = match ? Number(match[1].replaceAll(",", "")) : NaN;
+    if (!Number.isFinite(value) || value <= 0) throw new Error("non-positive or invalid visible value");
+    return { date, value, status };
   } finally {
     await page.close();
   }
@@ -114,7 +99,7 @@ async function main() {
   }
 }
 
-module.exports = { pages, visibleHeadline };
+module.exports = { pages, readPage };
 if (require.main === module) {
   main().catch((error) => {
     console.error(error.message);
