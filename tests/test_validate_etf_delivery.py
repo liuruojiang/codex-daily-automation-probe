@@ -232,9 +232,11 @@ class WorkflowDeliveryGateTests(unittest.TestCase):
         self.assertIn("inputs.send_email == false && 'true' || 'false'", workflow)
         self.assertIn('--validation-only', workflow)
         guard = "if: steps.delivery_gate.outputs.should_send == 'true'"
-        for step in ("Send Gmail", "Persist digest history"):
-            block = workflow.split(f"- name: {step}", 1)[1].split("\n      - ", 1)[0]
-            self.assertIn(guard, block)
+        send = workflow.split("- name: Send Gmail", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn(guard, send)
+        history = workflow.split("- name: Persist digest history", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("steps.delivery_gate.outputs.should_send == 'true'", history)
+        self.assertIn("steps.smtp_receipt.outcome == 'success'", history)
         validation = workflow.split("- name: Validate ETF delivery artifacts", 1)[1].split("\n      - ", 1)[0]
         self.assertNotIn("if:", validation)
         self.assertIn("python scripts/validate_etf_delivery.py artifacts/metadata.json --require-html-integrity", validation)

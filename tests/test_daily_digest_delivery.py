@@ -197,5 +197,16 @@ def test_workflows_serialize_and_preserve_no_send_validation(file, cron, family)
     assert intent["if"] == send["if"]
     assert steps.index(intent) < steps.index(send)
     if family == "etf":
+        assert "etf-allocation-digest-validation" in workflow["concurrency"]["group"]
+        assert workflow["concurrency"]["queue"] == "max"
+        recover = next(s for s in steps if s.get("name") == "Reconcile accepted ETF history before collection")
+        build = next(s for s in steps if s.get("name") == gate.ETF_BUILD_STEP)
+        proof = next(s for s in steps if s.get("id") == "smtp_receipt")
         history = next(s for s in steps if s.get("name") == "Persist digest history")
-        assert history["if"] == send["if"]
+        assert steps.index(recover) < steps.index(build)
+        assert "--read-only" in recover["run"]
+        assert "--etf-send-intent" in send["run"]
+        assert steps.index(send) < steps.index(proof) < steps.index(history)
+        assert "hashFiles('artifacts/delivery_receipt.json')" in proof["if"]
+        assert "steps.smtp_receipt.outcome == 'success'" in history["if"]
+        assert "--current-artifacts artifacts" in history["run"]
