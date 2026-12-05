@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 import smtplib
 import ssl
+import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import format_datetime, getaddresses, make_msgid
@@ -30,6 +32,8 @@ def send_mail(
     body: str,
     attachment: str | Path | None = None,
     html_body: str | None = None,
+    *,
+    on_accepted: Callable[[str], None] | None = None,
 ) -> str:
     required = [
         "MAIL_SERVER",
@@ -69,17 +73,26 @@ def send_mail(
     port = int(os.environ["MAIL_PORT"])
     use_ssl = os.environ.get("MAIL_USE_SSL", "").strip().lower() in {"1", "true", "yes"} or port == 465
     context = ssl.create_default_context()
-    if use_ssl:
-        with smtplib.SMTP_SSL(server, port, context=context, timeout=30) as smtp:
+    connection = (
+        smtplib.SMTP_SSL(server, port, context=context, timeout=30)
+        if use_ssl else smtplib.SMTP(server, port, timeout=30)
+    )
+    acceptance_recorded = False
+    try:
+        with connection as smtp:
+            if not use_ssl:
+                smtp.starttls(context=context)
             smtp.login(os.environ["MAIL_USERNAME"], os.environ["MAIL_PASSWORD"])
             refused = smtp.send_message(message)
             if refused:
                 raise smtplib.SMTPRecipientsRefused(refused)
-    else:
-        with smtplib.SMTP(server, port, timeout=30) as smtp:
-            smtp.starttls(context=context)
-            smtp.login(os.environ["MAIL_USERNAME"], os.environ["MAIL_PASSWORD"])
-            refused = smtp.send_message(message)
-            if refused:
-                raise smtplib.SMTPRecipientsRefused(refused)
+            if on_accepted is not None:
+                on_accepted(message_id)
+                acceptance_recorded = True
+    except OSError:
+        # The DATA transaction has already completed when only QUIT fails.
+        # A receipt write failure or partial recipient acceptance never reaches this state.
+        if not acceptance_recorded:
+            raise
+        print("SMTP teardown reported an error after acceptance was recorded.", file=sys.stderr)
     return message_id

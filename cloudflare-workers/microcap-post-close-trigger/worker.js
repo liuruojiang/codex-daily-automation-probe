@@ -5,16 +5,17 @@ const PORTFOLIO_WORKFLOW = "a-share-portfolio-close.yml";
 const LEGACY_SUBA_CRON = "30 9,10 * * MON-FRI";
 const ASHARE_CRON = "30,50 9,10,12 * * MON-FRI";
 const EXISTING_CHINA_CLOSES_CRON = "0 8,12 * * MON-FRI";
+const ETF_WORKFLOW = "etf-allocation-digest.yml";
 const WORKFLOWS_BY_CRON = {
   "0 8 * * MON-FRI": ["microcap-realtime-digest.yml"],
   "0 12 * * MON-FRI": ["ic-im-v1-4-daily-digest.yml"],
-  "30 23 * * *": ["etf-allocation-digest.yml"],
+  "30 23 * * *": [ETF_WORKFLOW],
   "0 1 * * *": ["ai-hot-digest.yml"],
 };
 const INPUTS_BY_WORKFLOW = {
   "microcap-realtime-digest.yml": { correction: false, external_schedule: true, publication_mode: "close_confirmed" },
   "ic-im-v1-4-daily-digest.yml": { correction: false, external_schedule: true, publication_mode: "close_confirmed" },
-  "etf-allocation-digest.yml": { send_email: true },
+  [ETF_WORKFLOW]: { send_email: true },
   "ai-hot-digest.yml": { send_email: true },
   "microcap-member-daily.yml": { validation_only: false, external_schedule: true, publication_mode: "close_confirmed" },
 };
@@ -26,6 +27,10 @@ const LEGULEGU_SHADOW_WORKFLOW = "icim-legulegu-shadow.yml";
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 function dispatchKey(workflow, inputs, scheduledTime) {
+  if (workflow === ETF_WORKFLOW) {
+    const beijing = new Date(scheduledTime + 8 * 60 * 60 * 1000);
+    return `etf-${beijing.toISOString().slice(0, 10)}`;
+  }
   if (workflow === SUBA_WORKFLOW || workflow === PORTFOLIO_WORKFLOW) {
     // All A-share close slots share the same UTC and Beijing calendar date.
     return new Date(scheduledTime).toISOString().slice(0, 10);
@@ -63,7 +68,8 @@ async function reconcileDispatch(env, workflow, key, scheduledTime, inputs) {
   // retry; another dispatch is not. Match the exact title and workflow slot.
   const since = new Date(scheduledTime - 60000).toISOString();
   const { repo, headers } = githubTarget(env, workflow);
-  const displayTitle = workflow === SUBA_WORKFLOW ? `Sub-A same-session recovery ${key}`
+  const displayTitle = workflow === ETF_WORKFLOW ? `etf-dispatch:${key}`
+    : workflow === SUBA_WORKFLOW ? `Sub-A same-session recovery ${key}`
     : workflow === PORTFOLIO_WORKFLOW && inputs.deliver_suba ? `Sub-A mail delivery ${key}`
     : workflow === PORTFOLIO_WORKFLOW ? `A-share portfolio delivery ${key}`
     : `${workflow === ICIM_WORKFLOW ? "icim" : "microcap"}-dispatch:${key}`;

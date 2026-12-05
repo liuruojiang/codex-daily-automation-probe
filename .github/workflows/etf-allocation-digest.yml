@@ -1,4 +1,9 @@
 name: US ETF & Asset Allocation Digest
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && inputs.send_email == false
+      && 'US ETF & Asset Allocation Digest (validation only)'
+      || inputs.dispatch_key && format('etf-dispatch:{0}', inputs.dispatch_key)
+      || 'US ETF & Asset Allocation Digest' }}
 
 on:
   # Cloudflare is the only scheduler: 07:30 Asia/Shanghai every day.
@@ -8,9 +13,14 @@ on:
         description: "Send the validated email and persist sent history (false runs collection and validation only)"
         type: boolean
         default: true
+      dispatch_key:
+        description: "Cloudflare scheduled slot (etf-YYYY-MM-DD in Asia/Shanghai)"
+        type: string
+        required: false
 
 concurrency:
-  group: etf-allocation-digest
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.send_email == false && 'etf-allocation-digest-validation' || 'etf-allocation-digest' }}
+  queue: max
   cancel-in-progress: false
 
 permissions:
@@ -23,6 +33,7 @@ jobs:
     env:
       TZ: Asia/Shanghai
       VALIDATION_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.send_email == false && 'true' || 'false' }}
+      ETF_DISPATCH_KEY: ${{ inputs.dispatch_key }}
       GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Enforce the daily ETF delivery window
@@ -39,6 +50,19 @@ jobs:
           python-version: "3.11"
       - name: Install ETF market-data dependency
         run: python -m pip install "yfinance==0.2.66"
+      - name: Reconcile accepted ETF history before collection
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          evidence_dir="$RUNNER_TEMP/etf-history-recovery"
+          read_args=()
+          write_args=()
+          if [ "$VALIDATION_ONLY" == "true" ]; then
+            read_args+=(--validation-only)
+            write_args+=(--read-only)
+          fi
+          python scripts/check_daily_digest_delivery.py --family etf --collect-etf-recovery "$evidence_dir" "${read_args[@]}"
+          python scripts/recover_etf_delivery_history.py --evidence-dir "$evidence_dir" --history digest_history/etf.json "${write_args[@]}"
       - name: Build US ETF and asset allocation digest
         run: python scripts/daily_reports.py etf --out-dir artifacts
       - name: Validate ETF delivery artifacts
@@ -59,6 +83,8 @@ jobs:
           path: |
             artifacts/metadata.json
             artifacts/send_intent.json
+            artifacts/collection_manifest.json
+            artifacts/history_before.json
           if-no-files-found: error
           retention-days: 30
       - name: Send Gmail
@@ -71,27 +97,29 @@ jobs:
           MAIL_FROM: ${{ secrets.MAIL_FROM }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           MAIL_USE_SSL: ${{ secrets.MAIL_USE_SSL }}
-        run: python scripts/send_report.py artifacts/metadata.json --receipt artifacts/delivery_receipt.json
+        run: python scripts/send_report.py artifacts/metadata.json --receipt artifacts/delivery_receipt.json --etf-send-intent artifacts/send_intent.json
+      - name: Archive accepted ETF delivery
+        id: smtp_receipt
+        if: always() && steps.delivery_gate.outputs.should_send == 'true' && hashFiles('artifacts/delivery_receipt.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: etf-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/metadata.json
+            artifacts/send_intent.json
+            artifacts/collection_manifest.json
+            artifacts/history_before.json
+            artifacts/delivery_receipt.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Persist digest history
-        if: steps.delivery_gate.outputs.should_send == 'true'
-        run: |
-          if [ -n "$(git status --porcelain digest_history)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add digest_history
-            git commit -m "Update US ETF allocation digest history [skip ci]"
-            for attempt in 1 2 3; do
-              git pull --rebase origin "${GITHUB_REF_NAME:-main}"
-              if git push; then
-                exit 0
-              fi
-              sleep $((attempt * 5))
-            done
-            exit 1
-          fi
+        if: always() && steps.delivery_gate.outputs.should_send == 'true' && steps.smtp_receipt.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/recover_etf_delivery_history.py --current-artifacts artifacts --history digest_history/etf.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: us-etf-allocation-digest
+          name: ${{ github.run_attempt == '1' && 'us-etf-allocation-digest' || format('us-etf-allocation-digest-{0}-{1}', github.run_id, github.run_attempt) }}
           path: artifacts/
           retention-days: 30

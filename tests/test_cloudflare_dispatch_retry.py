@@ -22,7 +22,8 @@ globalThis.fetch = async (url, options) => {
     reads.push(url);
     const sent = calls[0];
     const stamp = scenario.scheduledTime || Date.parse('2026-11-06T01:00:00Z');
-    const family = sent?.url.includes('/ic-im-v1-4-daily-digest.yml/') ? 'icim' : 'microcap';
+    const family = sent?.url.includes('/etf-allocation-digest.yml/') ? 'etf' :
+      sent?.url.includes('/ic-im-v1-4-daily-digest.yml/') ? 'icim' : 'microcap';
     const run = sent && {display_title: family + '-dispatch:' + sent.body.inputs.dispatch_key,
       head_branch: 'main', event: 'workflow_dispatch',
       path: '.github/workflows/' + sent.url.split('/').at(-2),
@@ -181,7 +182,27 @@ def test_daily_digests_receive_only_their_supported_inputs(cron, workflow):
     assert len(result["calls"]) == 1
     call = result["calls"][0]
     assert call["url"].endswith(f"/{workflow}/dispatches")
-    assert call["body"] == {"ref": "main", "inputs": {"send_email": True}}
+    inputs = {"send_email": True}
+    if workflow == "etf-allocation-digest.yml":
+        inputs["dispatch_key"] = "etf-2026-11-06"
+    assert call["body"] == {"ref": "main", "inputs": inputs}
+
+
+@pytest.mark.parametrize("scenario", [{"acceptThenLose": True}, {"status": 502, "acceptedHttpError": True}])
+def test_etf_recovers_the_exact_accepted_beijing_slot_without_another_dispatch(scenario):
+    value = execute(cron="30 23 * * *", scheduledTime=1796513400000, **scenario)
+    assert len(value["calls"]) == len(value["reads"]) == 1
+    assert value["calls"][0]["body"]["inputs"] == {"send_email": True, "dispatch_key": "etf-2026-12-06"}
+    assert "/etf-allocation-digest.yml/runs?" in value["reads"][0]
+    assert not value["error"]
+
+
+@pytest.mark.parametrize("status", [408, 500, 502, 503, 504])
+def test_etf_does_not_repeat_an_ambiguous_dispatch_without_exact_slot_evidence(status):
+    value = execute(cron="30 23 * * *", status=status, acceptedHttpError=True,
+                    lookupMutation={"display_title": "etf-dispatch:etf-2026-11-05"})
+    assert len(value["calls"]) == 1 and len(value["reads"]) == 3
+    assert "acceptance unknown" in value["error"]
 
 
 @pytest.mark.parametrize('stamp,count', [('2026-11-06T01:00:00Z',2),('2026-11-07T01:00:00Z',1)])
