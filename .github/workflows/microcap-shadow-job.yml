@@ -1,0 +1,78 @@
+name: Isolated member-source or raw-rebuild job
+on:
+  workflow_call:
+    inputs:
+      mode:
+        required: true
+        type: string
+      environment_name:
+        required: true
+        type: string
+      strategy:
+        required: true
+        type: string
+      automation:
+        required: true
+        type: string
+      timeout_minutes:
+        required: true
+        type: number
+permissions:
+  contents: read
+  actions: read
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    environment:
+      name: ${{ inputs.environment_name }}
+      deployment: false
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: "1"
+      MPLBACKEND: Agg
+      MICROCAP_SHADOW_MODE: ${{ inputs.mode }}
+    steps:
+      - name: Check trial admission and record runner time
+        run: |
+          mkdir -p evidence
+          if [[ "$MICROCAP_SHADOW_MODE" != preflight ]]; then
+            test "$(date +%F)" = '2026-12-07'
+          fi
+          date +"%Y-%m-%dT%H:%M:%S%:z" | tee "$RUNNER_TEMP/shadow-runner-admitted.txt"
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          clean: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: ${{ inputs.strategy }}
+          path: strategy
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/codex-daily-automation-probe
+          ref: ${{ inputs.automation }}
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Install pinned source and native validation dependencies
+        run: |
+          mkdir -p evidence
+          cp "$RUNNER_TEMP/shadow-runner-admitted.txt" evidence/runner-admitted.txt
+          python -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46 baostock==0.9.1 requests matplotlib
+      - name: Run shadow stage on the actual market clock
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: TMPDIR="$RUNNER_TEMP" python -B shadow.py "$MICROCAP_SHADOW_MODE" strategy automation evidence
+      - name: Preserve only shadow timing, coverage and identity evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-shadow-20261207-${{ inputs.mode }}-evidence
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14

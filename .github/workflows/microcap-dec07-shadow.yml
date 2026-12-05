@@ -1,0 +1,44 @@
+name: Microcap December 7 cloud shadow
+on:
+  push:
+    branches: [codex/microcap-cloud-shadow-20261207]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-clock-and-checkpoint:
+    if: github.event.created && github.run_attempt == 1
+    uses: ./.github/workflows/microcap-shadow-job.yml
+    with:
+      mode: preflight
+      environment_name: microcap-shadow-20261207-preflight
+      strategy: e1e014b9af50eadaa9b52d6f881e3e0855ac4846
+      automation: 3380b6028db616d4436fa1143d34747b4e1b4a0d
+      timeout_minutes: 15
+  rebuild-raw-base:
+    if: github.event.created && github.run_attempt == 1
+    uses: ./.github/workflows/microcap-shadow-job.yml
+    with:
+      mode: raw
+      environment_name: microcap-shadow-20261207-raw
+      strategy: 1c67da62445f1252deeffe5e1ed887f8625e2096
+      automation: 0f31ab856c6c57ab5caa3600e06eeba6815eef47
+      timeout_minutes: 355
+  intraday-1415:
+    if: github.event.created && github.run_attempt == 1
+    uses: ./.github/workflows/microcap-shadow-job.yml
+    with:
+      mode: intraday
+      environment_name: microcap-shadow-20261207-intraday
+      strategy: e1e014b9af50eadaa9b52d6f881e3e0855ac4846
+      automation: 3380b6028db616d4436fa1143d34747b4e1b4a0d
+      timeout_minutes: 105
+  close-1600:
+    if: github.event.created && github.run_attempt == 1
+    uses: ./.github/workflows/microcap-shadow-job.yml
+    with:
+      mode: close_confirmed
+      environment_name: microcap-shadow-20261207-close
+      strategy: e1e014b9af50eadaa9b52d6f881e3e0855ac4846
+      automation: 3380b6028db616d4436fa1143d34747b4e1b4a0d
+      timeout_minutes: 105
