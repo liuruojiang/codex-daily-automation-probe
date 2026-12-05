@@ -2,7 +2,8 @@ import { WorkflowEntrypoint } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
 import worker, { dispatchLeguleguShadow } from "./worker.js";
 
-const INSTANCE = "icim-legulegu-shadow-20261207";
+const DISPATCH_KEY = "icim-legulegu-shadow-20261207";
+const INSTANCE = DISPATCH_KEY + "-r2";
 const RUN_AT = "2026-12-07T11:30:00.000Z";
 const CUTOFF = "2026-12-07T11:50:00.000Z";
 
@@ -25,13 +26,14 @@ export class IcimLeguleguShadow extends WorkflowEntrypoint {
       if (releasedAt < RUN_AT || releasedAt >= CUTOFF) {
         throw new NonRetryableError("ICIM shadow release was outside the window");
       }
-      await dispatchLeguleguShadow(this.env, Date.parse(RUN_AT), releasedAt);
+      const dispatch = await dispatchLeguleguShadow(this.env, Date.parse(RUN_AT), releasedAt);
       return {
-        dispatch_key: INSTANCE,
+        dispatch_key: DISPATCH_KEY,
         expected_date: "2026-12-07",
         scheduled_at: RUN_AT,
         dispatched_at: releasedAt,
         accepted_at: new Date().toISOString(),
+        ...dispatch,
       };
     });
   }
