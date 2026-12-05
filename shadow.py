@@ -1,0 +1,403 @@
+"""One trading-day Microcap shadow benchmark. No formal writes or messages."""
+from datetime import date, datetime
+from hashlib import file_digest
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from zoneinfo import ZoneInfo
+
+BJ = ZoneInfo("Asia/Shanghai")
+DAY = "2026-12-07"
+ANCHOR = "2026-12-04"
+LIVE_SHA = "e1e014b9af50eadaa9b52d6f881e3e0855ac4846"
+LIVE_AUTOMATION = "3380b6028db616d4436fa1143d34747b4e1b4a0d"
+CHECKPOINT_ARTIFACT = 15821451226
+RAW_SHA = "1c67da62445f1252deeffe5e1ed887f8625e2096"
+RAW_AUTOMATION = "0f31ab856c6c57ab5caa3600e06eeba6815eef47"
+ARCHIVE_SHA = "7b9aafe2c8550c64ee6b203cd82702e95283c8d1ef01242c0d53ec8aeef0b01d"
+ARCHIVE_SIZE = 824640774
+ARCHIVE_URL = ("https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/"
+               "microcap-scoped-whole-20261202-1c67da62/microcap-whole-delivery-state-20261202-1c67da62.zip")
+
+
+def now():
+    return datetime.now(BJ)
+
+
+def write(path, obj):
+    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return file_digest(f, "sha256").hexdigest()
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def wait_clock(clock, observation):
+    due = datetime.fromisoformat(DAY + "T" + clock + ":00+08:00")
+    if now().date() < date.fromisoformat(DAY):
+        raise RuntimeError("Runner admitted on the wrong calendar day")
+    require(now().date().isoformat() == DAY, "Runner missed the selected trading day")
+    while (remaining := (due - now()).total_seconds()) > 0:
+        time.sleep(min(remaining, 10))
+    current = now()
+    require(current.date().isoformat() == DAY, "Runner missed the selected trading day")
+    if observation == "intraday":
+        require(current.hour < 15, "Runner missed the intraday source cutoff")
+    return due.isoformat(), current.isoformat()
+
+
+def revision(path):
+    return subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
+
+
+def check_calendar(anchor, day):
+    from scripts.exchange_calendar import sessions_for_day
+    target = date.fromisoformat(day)
+    sessions = sessions_for_day(target)
+    earlier = [x for x in sessions if x < target]
+    require(target in sessions and earlier and earlier[-1].isoformat() == anchor,
+            "Independent calendar disagrees with intended real session or prior anchor")
+    return {"session": day, "previous_session": anchor, "source": "akshare.tool_trade_date_hist_sina"}
+
+
+def classify_log(path):
+    # Public evidence contains only bounded failure classifications, not payloads or request headers.
+    markers = set()
+    last_phases = []
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            phase_match = re.search(r"(?:START native |top100-refresh\] )([a-zA-Z0-9_-]+)", line)
+            if phase_match:
+                last_phases.append(phase_match.group(1))
+                last_phases = last_phases[-15:]
+            for tag, pattern in {
+                "source_403": r"\b403\b|forbidden", "source_429": r"\b429\b|rate.limit",
+                "source_5xx": r"\b50[0234]\b", "timeout": r"timed.out|timeout",
+                "network": r"connectionerror|remotedisconnected|failed to establish",
+                "calendar": r"exchange calendar|trade calendar",
+                "history_rewrite": r"rewrite|migration required|historical.*changed",
+                "st_member": r"notice|st snapshot|excluded member",
+                "coverage": r"coverage|missing|unavailable", "disk": r"no space left|enospc",
+            }.items():
+                if re.search(pattern, line, re.I):
+                    markers.add(tag)
+    return sorted(markers), last_phases
+
+
+class Trial:
+    def __init__(self, mode, strategy, automation, evidence, scratch):
+        self.mode = mode
+        self.strategy = strategy
+        self.automation = automation
+        self.evidence = evidence
+        self.scratch = scratch
+        self.record = {
+            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "r2", "mode": mode,
+            "runner_admitted_at": now().isoformat(), "status": "incomplete",
+            "sending": "skipped", "orders_placed": False, "production_writes": False,
+            "strategy_sha": revision(strategy), "automation_sha": revision(automation), "stages": [],
+        }
+        self.report_path = evidence / "receipt.json"
+        self.save()
+
+    def save(self):
+        write(self.report_path, self.record)
+
+    def run(self, stage, command, *, timeout=None):
+        path = self.scratch / (stage + ".log")
+        item = {"name": stage, "started_at": now().isoformat()}
+        self.record["stages"].append(item)
+        self.save()
+        start = time.monotonic()
+        try:
+            with path.open("wb") as f:
+                p = subprocess.Popen(command, cwd=self.scratch, stdout=f, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+                try:
+                    p.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(p.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        p.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(p.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        p.wait()
+                    raise
+            item["exit_code"] = p.returncode
+            require(p.returncode == 0, stage + " did not pass")
+        except subprocess.TimeoutExpired:
+            item["timeout"] = True
+            raise RuntimeError(stage + " timed out")
+        finally:
+            item.update(completed_at=now().isoformat(), seconds=time.monotonic()-start)
+            if path.is_file() and item.get("exit_code") != 0:
+                item["failure_classifications"], item["native_last_phases"] = classify_log(path)
+            self.save()
+        return path
+
+    def py(self, stage, file, *args, timeout=None):
+        return self.run(stage, [sys.executable, "-B", str(file), *map(str, args)], timeout=timeout)
+
+    def checkpoint(self):
+        # Read only the Friday current checkpoint; pin its exact already published identity.
+        cp_dir = self.scratch / "checkpoint"
+        saved = self.py("restore_previous_published_checkpoint",
+            self.automation / "scripts/restore_microcap_member_checkpoint.py",
+            "--strategy-sha", LIVE_SHA, "--not-after-date", ANCHOR, "--expected-date", ANCHOR,
+            "--current-only", "--out", cp_dir, timeout=180)
+        source = read(saved)
+        require(source.get("source") == "published_checkpoint_artifact"
+                and source.get("artifact_id") == CHECKPOINT_ARTIFACT, "Friday checkpoint identity did not match")
+        cp = cp_dir / "checkpoint.json"
+        value = read(cp)
+        require(value["as_of_date"] == ANCHOR and value["next_trade_date"] == DAY, "Wrong checkpoint session")
+        self.py("verify_checkpoint", self.strategy / "scripts/member_period_handoff.py",
+                "verify", "--checkpoint", cp, timeout=120)
+        self.record["checkpoint"] = {"artifact_id": CHECKPOINT_ARTIFACT, "date": ANCHOR, "sha256": digest(cp)}
+        self.save()
+        return cp
+
+    def live(self):
+        require(self.record["strategy_sha"] == LIVE_SHA and self.record["automation_sha"] == LIVE_AUTOMATION, "Pinned daily runtime differs")
+        self.record["calendar"] = check_calendar(ANCHOR, DAY)
+        self.save()
+        cp = self.checkpoint()
+        if self.mode == "preflight":
+            self.record["status"] = "calendar_and_published_checkpoint_verified_no_live_source_test"
+            return
+        mode = self.mode
+        clock = "14:15" if mode == "intraday" else "16:00"
+        due, admitted = wait_clock(clock, mode)
+        self.record["collection_scheduled_at"] = due
+        self.record["collection_admission_at"] = admitted
+        self.save()
+        inputs = self.scratch / "inputs"
+        results = self.scratch / "result"
+        self.py("collect_native_same_day_inputs", self.strategy / "scripts/collect_member_daily_inputs.py",
+                "--root", self.strategy, "--checkpoint", cp, "--date", DAY, "--mode", mode, "--out", inputs)
+        self.py("compute_native_three_versions", self.strategy / "scripts/member_daily_signal.py",
+                "--root", self.strategy, "--checkpoint", cp, "--quotes", inputs / "quotes.json",
+                "--hedge", inputs / "hedge.json", "--date", DAY, "--mode", mode, "--out", results)
+        result = results / "result.json"
+        self.py("render_report_without_sending", self.automation / "scripts/build_microcap_member_digest.py",
+                "--result", result, "--context-root", results, "--context-checkpoint", cp,
+                "--expected-date", DAY, "--out", self.scratch / "report")
+        self.record["report_ready_at"] = now().isoformat()
+        receipt = read(result)
+        quotes = read(inputs / "quotes.json")
+        hedge = read(inputs / "hedge.json")
+        signal_checks = [{
+            "version": x["version"], "status": x["status"],
+            "market_date": (x.get("signal") or {}).get("quote_trade_date"),
+            "confirmed_close": (x.get("signal") or {}).get("official_close_confirmed_signal"),
+        } for x in receipt["versions"]]
+        self.record["result"] = {
+            "market_date": receipt["market_date"], "anchor_date": receipt["anchor_date"],
+            "publication_mode": receipt["publication_mode"], "status": receipt["status"],
+            "quote_coverage": receipt["quote_coverage"], "quotes_collected_at": quotes.get("collected_at"),
+            "hedge_collected_at": hedge.get("collected_at"), "hedge_source_present": bool(hedge.get("source")),
+            "hedge_error": bool(hedge.get("error")), "versions": signal_checks, "sha256": digest(result),
+        }
+        expected_close = mode == "close_confirmed"
+        complete = (receipt["status"] == "OK" and receipt["market_date"] == DAY and receipt["anchor_date"] == ANCHOR
+                    and receipt["quote_coverage"] == "100/100" and hedge.get("market_date") == DAY
+                    and hedge.get("close_confirmed") is expected_close and bool(hedge.get("source"))
+                    and sorted(x["version"] for x in signal_checks) == ["v2.0", "v2.3", "v2.5"]
+                    and all(x["status"] == "verified" and x["market_date"] == DAY and
+                            x["confirmed_close"] is expected_close for x in signal_checks))
+        cutoff = datetime.fromisoformat(DAY + ("T15:00:00+08:00" if mode == "intraday" else "T16:30:00+08:00"))
+        self.record["acceptance_cutoff"] = cutoff.isoformat()
+        self.record["report_ready_by_cutoff"] = datetime.fromisoformat(self.record["report_ready_at"]) < cutoff
+        self.record["status"] = "complete_on_time" if complete and self.record["report_ready_by_cutoff"] else (
+            "complete_late" if complete else "partial_or_invalid")
+        self.save()
+        require(self.record["status"] == "complete_on_time", "No complete current-session shadow result within the stated window")
+
+    def raw(self):
+        require(self.record["strategy_sha"] == RAW_SHA and self.record["automation_sha"] == RAW_AUTOMATION, "Pinned recovery runtime differs")
+        self.record["calendar"] = check_calendar(ANCHOR, DAY)
+        self.record["raw_recovery_target"] = ANCHOR
+        self.record["rebuild_market_session"] = DAY
+        self.record["collection_scheduled_at"], self.record["collection_admission_at"] = wait_clock("08:20", "raw")
+        from scripts.exchange_calendar import latest_completed_session
+        require(latest_completed_session().isoformat() == ANCHOR, "Raw recovery target moved")
+        self.save()
+        archive = self.scratch / "original.zip"
+        self.run("download_public_raw_source_package", ["curl", "--fail", "--location", "--max-time", "900",
+                 "--output", str(archive), ARCHIVE_URL], timeout=910)
+        require(archive.stat().st_size == ARCHIVE_SIZE and digest(archive) == ARCHIVE_SHA, "Approved raw source package differs")
+        self.record["historical_source_package"] = {"archive_session": "2026-12-02", "size": ARCHIVE_SIZE, "sha256": ARCHIVE_SHA}
+        self.save()
+        self.py("install_only_raw_source_payload", Path(__file__).resolve(), "--stage-raw",
+                self.strategy, self.automation, self.evidence, self.scratch, timeout=1200)
+        self.record["raw_sources"] = read(self.evidence / "raw-input-inventory.json")
+        self.save()
+        # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
+        admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
+        remaining = 350 * 60 - (now() - admitted).total_seconds()
+        require(remaining > 0, "Hosted runner cold-rebuild budget is exhausted before native start")
+        self.py("native_explicit_cold_rebuild", Path(__file__).resolve(), "--cold-rebuild",
+                self.strategy, self.automation, self.evidence, self.scratch, timeout=remaining)
+        result = read(self.evidence / "cold-native.json")
+        require(result.get("ok") is True, "Native cold rebuild did not pass")
+        self.record["cold_native"] = result
+        self.record["status"] = "raw_to_base_rebuilt_and_validated"
+
+
+def import_strategy(strategy, automation):
+    sys.path[:0] = [str(strategy), str(automation / "scripts")]
+
+
+def stage_raw(strategy, automation, evidence, scratch):
+    import_strategy(strategy, automation)
+    os.chdir(strategy)
+    from scripts import top100_cloud_delivery as native
+    from microcap_native_staged_validation import REVIEWED_FORWARD_DELISTING, REVIEWED_FORWARD_DELISTING_SHA256
+    from microcap_streamed_native_restore import stage_payload, verify_installed_bytes
+    from collections import Counter
+
+    print("START native verify_package", flush=True)
+    stage = scratch / "staged-official-archive"
+    stage.mkdir()
+    files, original_manifest, _ = stage_payload(native, scratch / "original.zip", stage, strategy,
+        REVIEWED_FORWARD_DELISTING, REVIEWED_FORWARD_DELISTING_SHA256, {})
+    require(original_manifest["expected_date"] == "2026-12-02", "Archive unexpectedly changed")
+    # Keep original quotes, factors, status/share and PIT metadata, with no derived proxy, turnover or adjusted tables.
+    permitted = {"share_sources", "st_notice_sources", "trade_status", "prices_raw", "security_meta",
+                 "share_change", "scoped_native_metadata", "local_current_names", "active_universe.csv",
+                 "current_st.csv", "security_master.csv", "st_notice_archive_pointer.json"}
+    previous_cache = strategy / ".microcap_index_cache"
+    if previous_cache.is_dir():
+        previous_cache.rename(scratch / "checkout-cache-held-aside")
+    selected = {}
+    counts = Counter()
+    for name, expected in files.items():
+        parts = PurePosixPath(name).parts
+        if parts[0] != ".microcap_index_cache" or len(parts) < 2:
+            continue
+        if parts[1] not in permitted and not (parts[1:3] == ("return_basis", "sources")):
+            continue
+        target = strategy / name
+        require(target.resolve() == target and name not in native.SOURCE_FILES, "Raw payload crosses source authority boundary")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(stage / name, target)
+        selected[name] = expected
+        counts["return_basis/sources" if parts[1] == "return_basis" else parts[1]] += 1
+    verify_installed_bytes(native.state, strategy, selected)
+    require(counts["prices_raw"] > 0 and counts["return_basis/sources"] > 0, "Original raw data/factors missing")
+    if (strategy / "outputs").is_dir():
+        (strategy / "outputs").rename(scratch / "tracked-derived-outputs-held-aside")
+    (strategy / "outputs").mkdir()
+    require(not any((strategy / "outputs").iterdir()), "Generated base outputs still present")
+    shutil.rmtree(stage)
+    write(evidence / "raw-input-inventory.json", {"verified_files": len(selected), "categories": dict(counts),
+          "archive_derived_files_installed": 0, "initial_generated_output_files": 0,
+          "base_source_mode": "approved_raw_archive_plus_native_public_source_refresh"})
+
+
+def cold_rebuild(strategy, automation, evidence, scratch):
+    import_strategy(strategy, automation)
+    os.chdir(strategy)
+    from scripts import realtime_state_bundle as state
+    from scripts.exchange_calendar import latest_completed_session
+    from scripts.top100_delivery import csv_info
+    import microcap_top100_mom16_biweekly_live_v2_0 as v20
+
+    print("START native cold_rebuild", flush=True)
+    require(now().date().isoformat() == DAY and latest_completed_session().isoformat() == ANCHOR, "Cold recovery clock or anchor changed")
+    args = v20._build_base_args()
+    paths = v20.base_mod.build_output_paths(v20.base_mod.DEFAULT_OUTPUT_PREFIX)
+    before = [Path(args.index_csv), Path(args.costed_nav_csv), paths["panel_shadow"],
+              paths["proxy_meta"], paths["proxy_members"], paths["proxy_turnover"]]
+    require(not any(p.exists() for p in before), "Cold rebuild received an existing computed base")
+    report = state.refresh_state(strategy, max_workers=8, allow_full_rebuild=True, max_anchor_age_days=None)
+    require(report.get("ok") is True, str(report.get("errors", "Native cold recovery failed")))
+    require(all(report["anchor_dates"][x] == ANCHOR for x in ("proxy_index","costed_nav","panel_shadow")), "Wrong rebuilt anchors")
+    outputs = {"proxy_index": csv_info(Path(args.index_csv))[0], "costed_nav": csv_info(Path(args.costed_nav_csv))[0],
+               "panel_shadow": csv_info(paths["panel_shadow"])[0]}
+    import pandas as pd
+    turnover = pd.read_csv(paths["proxy_turnover"], usecols=["rebalance_date"])
+    members = pd.read_csv(paths["proxy_members"], usecols=["rebalance_date"])
+    t, m = turnout(turnover), turnout(members)
+    require(t["latest_date"] == m["latest_date"] and t["latest_date"] <= ANCHOR, "Turnover does not match latest member rebalance")
+    outputs.update(turnover=t, historical_members=m)
+    write(evidence / "cold-native.json", {"ok": True, "anchors": report["anchor_dates"], "verified_outputs": outputs,
+          "official_publication": False, "cold_mode": "native_explicit_full_rebuild",
+          "source_completion_session": ANCHOR})
+    print("END native cold_rebuild", flush=True)
+
+
+def turnout(frame):
+    index = frame["rebalance_date"].astype(str).str.slice(0, 10)
+    return {"rows": len(frame), "latest_date": index.max()}
+
+
+def main():
+    mode = sys.argv[1]
+    strategy, automation, evidence = [Path(a).resolve() for a in sys.argv[2:5]]
+    if mode == "--stage-raw":
+        return stage_raw(strategy, automation, evidence, Path(sys.argv[5]))
+    if mode == "--cold-rebuild":
+        return cold_rebuild(strategy, automation, evidence, Path(sys.argv[5]))
+    import_strategy(strategy, automation)
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="microcap-shadow-", dir=os.environ["RUNNER_TEMP"]) as d:
+        scratch = Path(d)
+        trial = Trial(mode, strategy, automation, evidence, scratch)
+        samples = []
+        done = threading.Event()
+
+        def sampler():
+            while not done.is_set():
+                samples.append(shutil.disk_usage(scratch).free)
+                done.wait(2.0)
+
+        thread = threading.Thread(target=sampler)
+        thread.start()
+        try:
+            if mode == "raw":
+                trial.raw()
+            else:
+                trial.live()
+        except Exception as exc:
+            if trial.record["status"] == "incomplete":
+                trial.record["status"] = "blocked"
+            trial.record["failure"] = {"kind": type(exc).__name__, "detail": str(exc)[:260] if type(exc) is RuntimeError else "see stage classifications"}
+            raise SystemExit(1)
+        finally:
+            done.set()
+            thread.join()
+            samples.append(shutil.disk_usage(scratch).free)
+            trial.record["capacity"] = {"start_free_bytes": samples[0], "minimum_free_bytes": min(samples),
+                                        "peak_additional_bytes": samples[0]-min(samples), "samples": len(samples)}
+            trial.record.update(finished_at=now().isoformat(), runner_seconds=time.monotonic()-started)
+            trial.save()
+            print(json.dumps({key:trial.record[key] for key in ("trial","mode","status","finished_at","capacity")}), flush=True)
+
+
+if __name__ == "__main__":
+    main()
