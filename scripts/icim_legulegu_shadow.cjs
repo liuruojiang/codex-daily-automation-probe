@@ -24,15 +24,16 @@ async function readPage(browser, spec, expectedDate) {
 
     const isPB = spec.field === "pb_aggregate";
     const title = spec.index + (isPB ? "市净率走势图" : "市盈率走势图");
-    await page.getByRole("heading", { name: title, exact: true }).waitFor({ timeout: 8000 });
-    const dateWidget = page.locator(".data-view-head-updated-time").filter({ visible: true });
+    const heading = page.getByRole("heading", { name: title, exact: true });
+    const region = page.locator(".data-view").filter({ has: heading, visible: true });
+    const dateWidget = region.locator(".data-view-head .data-view-head-updated-time").filter({ visible: true });
     const initialDate = (await dateWidget.innerText({ timeout: 8000 })).trim();
     validateDate(initialDate, expectedDate);
 
     const metric = isPB ? "市净率" : "滚动市盈率";
-    if (!isPB) await page.getByRole("button", { name: metric, exact: true }).click({ timeout: 8000 });
+    if (!isPB) await region.getByRole("button", { name: metric, exact: true }).click({ timeout: 8000 });
     const header = page.getByRole("columnheader", { name: metric, exact: true });
-    const table = page.getByRole("table").filter({ has: header, visible: true });
+    const table = region.getByRole("table").filter({ has: header, visible: true });
     await table.waitFor({ timeout: 8000 });
 
     // Read the date, index identity and the rendered table in one DOM evaluation.
@@ -44,9 +45,9 @@ async function readPage(browser, spec, expectedDate) {
       function text(node) {
         return node.innerText.normalize("NFKC").trim();
       }
-      const doc = element.ownerDocument;
-      const dates = Array.from(doc.querySelectorAll(".data-view-head-updated-time")).filter(visible).map(text);
-      const titles = Array.from(doc.querySelectorAll("h1")).filter(visible).map(text);
+      const view = element.closest(".data-view");
+      const dates = Array.from(view?.querySelectorAll(".data-view-head .data-view-head-updated-time") ?? []).filter(visible).map(text);
+      const titles = Array.from(view?.querySelectorAll(".data-view-head h1") ?? []).filter(visible).map(text);
       const rows = Array.from(element.rows ?? [], (row) => Array.from(row.cells).filter(visible));
       const headers = rows.flatMap((cells) => cells.filter((cell) => cell.tagName === "TH")).map(text);
       const values = rows.map((cells) => cells.map(text)).filter(([label]) => /^当前值\s*\|\s*百分位$/.test(label));
