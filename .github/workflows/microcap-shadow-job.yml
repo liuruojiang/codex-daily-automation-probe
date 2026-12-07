@@ -78,7 +78,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-shadow-20261207-raw-whole-metadata-evidence
+          name: microcap-shadow-20261207-raw-metadata-trace-evidence
           path: evidence/
           if-no-files-found: error
           retention-days: 14

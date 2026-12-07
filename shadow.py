@@ -142,7 +142,7 @@ class Trial:
         self.evidence = evidence
         self.scratch = scratch
         self.record = {
-            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-whole-metadata", "mode": mode,
+            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-metadata-trace", "mode": mode,
             "runner_admitted_at": now().isoformat(), "status": "incomplete",
             "sending": "skipped", "orders_placed": False, "production_writes": False,
             "strategy_sha": revision(strategy), "automation_sha": revision(automation), "stages": [],
@@ -290,7 +290,7 @@ class Trial:
         self.save()
         # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
         admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
-        remaining = 255 * 60 - (now() - admitted).total_seconds()
+        remaining = 245 * 60 - (now() - admitted).total_seconds()
         require(remaining > 0, "Hosted runner cold-rebuild budget is exhausted before native start")
         self.py("native_explicit_cold_rebuild", Path(__file__).resolve(), "--cold-rebuild",
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=remaining)

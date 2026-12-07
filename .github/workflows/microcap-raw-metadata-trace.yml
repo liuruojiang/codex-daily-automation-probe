@@ -1,0 +1,17 @@
+name: Microcap cold rebuild from reviewed notice checkpoint
+on:
+  push:
+    branches: [codex/microcap-cloud-metadata-trace-20261207]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose-and-rebuild:
+    if: github.event.created && github.run_attempt == 1
+    uses: ./.github/workflows/microcap-shadow-job.yml
+    with:
+      mode: raw
+      environment_name: microcap-shadow-20261207-raw-metadata-trace
+      strategy: 1c67da62445f1252deeffe5e1ed887f8625e2096
+      automation: 0f31ab856c6c57ab5caa3600e06eeba6815eef47
+      timeout_minutes: 250

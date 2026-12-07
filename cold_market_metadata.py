@@ -6,6 +6,8 @@ from pathlib import Path
 from zipfile import ZipFile
 import json
 import os
+import re
+import traceback
 
 
 @contextmanager
@@ -42,7 +44,7 @@ def isolated_metadata_writer(frequency, destination):
                 setattr(frequency, name, value)
 
 
-def build_frozen_metadata(strategy, frequency, target, destination, symbols):
+def build_frozen_metadata(strategy, frequency, target, destination, symbols, evidence):
     import pandas as pd
     from scripts.st_history_scope import resolve_archive_reference
     from scripts.st_metadata_refresh import frozen_notice_sources
@@ -50,15 +52,37 @@ def build_frozen_metadata(strategy, frequency, target, destination, symbols):
     target = pd.Timestamp(target)
     expected = resolve_archive_reference(strategy)[1]
     destination.mkdir()
-    with isolated_metadata_writer(frequency, destination), frozen_notice_sources(strategy):
-        for symbol in symbols:
-            payload = frequency.build_security_meta(symbol, as_of=target)
-            path = destination / f"{symbol}.json"
-            if (not payload or payload.get("st_notice_archive_sha256") != expected
-                    or not payload.get("notice_source_complete")
-                    or not frequency._notice_horizon_covers(payload, target)
-                    or not path.is_file() or json.loads(path.read_bytes()) != payload):
-                raise RuntimeError("Required frozen market metadata cannot be reproduced: " + symbol)
+    symbol = None
+    examined = 0
+    try:
+        with isolated_metadata_writer(frequency, destination), frozen_notice_sources(strategy):
+            for symbol in symbols:
+                payload = frequency.build_security_meta(symbol, as_of=target)
+                path = destination / f"{symbol}.json"
+                if (not payload or payload.get("st_notice_archive_sha256") != expected
+                        or not payload.get("notice_source_complete")
+                        or not frequency._notice_horizon_covers(payload, target)
+                        or not path.is_file() or json.loads(path.read_bytes()) != payload):
+                    raise RuntimeError("Required frozen market metadata cannot be reproduced: " + symbol)
+                examined += 1
+    except Exception as error:
+        frames = traceback.extract_tb(error.__traceback__)
+        reason = str(error).strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_: ,.()/-]{1,170}", reason) or "http" in reason.lower():
+            reason = "See source lines and phase"
+        diagnostic = {
+            "target": target.date().isoformat(),
+            "symbols_proved_before_error": examined,
+            "first_unresolved_symbol": symbol,
+            "failure": type(error).__name__,
+            "reason": reason,
+            "frames": [
+                {"module": Path(frame.filename).name, "line": frame.lineno, "function": frame.name}
+                for frame in frames if Path(frame.filename).name.startswith(("st_", "cold_market_metadata", "resume_cold_base"))
+            ],
+        }
+        (evidence / "whole-metadata-blocker.json").write_text(json.dumps(diagnostic, indent=2))
+        raise
     if {p.stem for p in destination.glob("*.json")} != set(symbols):
         raise RuntimeError("Whole-market metadata symbol set differs from historical master")
     return expected
