@@ -142,7 +142,7 @@ class Trial:
         self.evidence = evidence
         self.scratch = scratch
         self.record = {
-            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-approved-issuer", "mode": mode,
+            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-native-stock-market", "mode": mode,
             "runner_admitted_at": now().isoformat(), "status": "incomplete",
             "sending": "skipped", "orders_placed": False, "production_writes": False,
             "strategy_sha": revision(strategy), "automation_sha": revision(automation), "stages": [],
@@ -302,6 +302,12 @@ class Trial:
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=1200)
         self.record["raw_sources"] = read(self.evidence / "raw-input-inventory.json")
         self.save()
+        if os.environ.get("MICROCAP_STOCK_STAGE_ONLY") == "1":
+            self.py("prepare_native_full_market_stock_inputs", Path(__file__).resolve(), "--stock-market",
+                    self.strategy, self.automation, self.evidence, self.scratch, timeout=6600)
+            self.record["stock_input_checkpoint"] = read(self.evidence / "stock-market-stage.json")
+            self.record["status"] = "native_full_stock_inputs_verified"
+            return
         # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
         admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
         remaining = 225 * 60 - (now() - admitted).total_seconds()
@@ -465,6 +471,13 @@ def main():
         return cold_rebuild(strategy, automation, evidence, Path(sys.argv[5]))
     if mode == "--accept-cold":
         return independently_accept_cold(strategy, automation, evidence, Path(sys.argv[5]))
+    if mode == "--stock-market":
+        import_strategy(strategy, automation)
+        os.chdir(strategy)
+        from stock_market_stage import prepare_native_stock_sources
+        if not prepare_native_stock_sources(strategy, Path(sys.argv[5]), evidence, ANCHOR):
+            raise SystemExit(1)
+        return
     import_strategy(strategy, automation)
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="microcap-shadow-", dir=os.environ["RUNNER_TEMP"]) as d:

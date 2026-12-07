@@ -31,6 +31,7 @@ jobs:
       TZ: Asia/Shanghai
       PYTHONDONTWRITEBYTECODE: "1"
       MPLBACKEND: Agg
+      MICROCAP_STOCK_STAGE_ONLY: "1"
       MICROCAP_SHADOW_MODE: ${{ inputs.mode }}
     steps:
       - name: Check trial admission and record runner time
@@ -78,7 +79,18 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-shadow-20261207-raw-approved-issuer-evidence
-          path: evidence/
+          name: microcap-shadow-20261207-raw-stock-market-evidence
+          path: |
+            evidence/*.json
+            !evidence/stock-input-delta.zip
           if-no-files-found: error
           retention-days: 14
+      - name: Preserve verified native stock data checkpoint on its own
+        if: always() && hashFiles('evidence/stock-input-delta.zip') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-shadow-20261207-raw-stock-market-delta
+          path: evidence/stock-input-delta.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
