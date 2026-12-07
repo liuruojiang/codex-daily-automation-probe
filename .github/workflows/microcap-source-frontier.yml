@@ -1,0 +1,44 @@
+name: Microcap isolated source frontier probe
+on:
+  push:
+    branches: [codex/microcap-cloud-source-frontier-20261207]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  source-probe:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: 1c67da62445f1252deeffe5e1ed887f8625e2096
+          path: strategy
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Read real dated factor and market data for the small probe population
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p evidence "$RUNNER_TEMP/probe-stock"
+          python -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46 baostock==0.9.1
+          gh run download 47745742750 --repo "$GITHUB_REPOSITORY" --name microcap-shadow-20261207-raw-stock-continuation-delta --dir "$RUNNER_TEMP/probe-stock"
+          curl --fail --location --max-time 120 --output "$RUNNER_TEMP/original.zip" 'https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261202-1c67da62/microcap-whole-delivery-state-20261202-1c67da62.zip'
+          python -B source_frontier_probe.py strategy "$RUNNER_TEMP/original.zip" "$RUNNER_TEMP/probe-stock/stock-input-delta.zip" evidence
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: microcap-shadow-20261207-source-frontier
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
