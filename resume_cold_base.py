@@ -1,5 +1,4 @@
 """Resume native source and ST metadata transactions before a cloud cold rebuild."""
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -8,35 +7,16 @@ import csv
 import io
 import json
 import os
-import re
-
-import requests
 
 from catalog_review import certify_metadata_review
 from cold_market_metadata import build_frozen_metadata, protect_historical_metadata
 from notice_recovery import resume_notice_observation
+from resume_originals import fetch_original_documents
+from issuer_overlay import install_approved_issuer_overlay
 
 ARCHIVE_BOUNDARY = date(2026, 12, 2)
 TARGET = "2026-12-04"
 
-
-def fetch_original_documents(certificate, directory):
-    directory.mkdir()
-    originals = certificate["issuer_document_sha256"]
-
-    def fetch(identity):
-        if not re.fullmatch(r"AN[0-9]+", identity):
-            raise ValueError("Unexpected issuer announcement identity")
-        url = f"https://pdf.dfcfw.com/pdf/H2_{identity}_1.pdf"
-        response = requests.get(url, timeout=30)
-        response.raise_for_status()
-        raw = response.content
-        if response.url != url or sha256(raw).hexdigest() != originals[identity]:
-            raise ValueError("Published issuer original changed: " + identity)
-        (directory / f"{identity}.pdf").write_bytes(raw)
-
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        list(pool.map(fetch, sorted(originals)))
 
 
 def archived_consumed_boundary(scratch, strategy, args):
@@ -56,7 +36,7 @@ def archived_consumed_boundary(scratch, strategy, args):
     return consumed, entry["sha256"]
 
 
-def install_review_and_resume(strategy, evidence, scratch, args, v20):
+def install_catalog_review(scratch):
     from scripts import st_notice_boundary_review
     from scripts.st_notice_evidence import StNoticeEvidenceError
 
@@ -81,8 +61,18 @@ def install_review_and_resume(strategy, evidence, scratch, args, v20):
 
     # Extend the exact native audit within the isolated process only.
     st_notice_boundary_review.reviewed_additions = review_exact_pair
+    return config_path, config
+
+
+def install_review_and_resume(strategy, evidence, scratch, args, v20):
+    config_path, config = install_catalog_review(scratch)
     observation = Path(os.environ["RUNNER_TEMP"]) / "notice-observation"
     consumed, index_hash = archived_consumed_boundary(scratch, strategy, args)
+    verify_approved_events = install_approved_issuer_overlay(
+        scratch, evidence, "1c67da62445f1252deeffe5e1ed887f8625e2096",
+        "7b9aafe2c8550c64ee6b203cd82702e95283c8d1ef01242c0d53ec8aeef0b01d",
+        config["source_archive_sha256"],
+    )
     v20._sync_embedded_base_config()
     frequency = v20.base_mod.freq_mod
     symbols = sorted(str(symbol).zfill(6) for symbol in frequency.list_backtest_universe_symbols())
@@ -108,6 +98,7 @@ def install_review_and_resume(strategy, evidence, scratch, args, v20):
     if (original_metadata_sha != resumed["initial_authority_sha256"]
             or target_metadata_sha != resumed["resumed_authority_sha256"]):
         raise ValueError("Frozen metadata and resumed authority do not agree")
+    verify_approved_events()
     print("[realtime-state] phase=verify_protected_metadata_history", flush=True)
     metadata = protect_historical_metadata(
         strategy, scratch, symbols, consumed, old_snapshot, new_snapshot,

@@ -1,0 +1,125 @@
+{
+  "status": "pending_exact_issuer_evidence_review",
+  "approved_strategy_runtime": "1c67da62445f1252deeffe5e1ed887f8625e2096",
+  "frozen_source_sha256": "7b9aafe2c8550c64ee6b203cd82702e95283c8d1ef01242c0d53ec8aeef0b01d",
+  "current_notice_observation_sha256": "425f38264e510e7be4cafe8e07bdd8d85ea6a393240f3ed2ca01d046ffbd40f3",
+  "unresolved_issuer_evidence_findings_sha256": "026fedfeff539c3cd0e7d513e38ad69a15591dde14eea822df23376bfcd9953a",
+  "source_notice_days": 36,
+  "source_notice_rows": 44902,
+  "frozen_member_proof": {
+    "last_rebalance_date": "2026-11-26",
+    "terminal_date": "2026-12-02",
+    "terminal_members": 100
+  },
+  "proposed_scope": "exact six source bodies and five securities; evaluate isolated from official registers",
+  "candidate_rewrite_allowed": false,
+  "historical_parity_verified": false,
+  "events": [
+    {
+      "id": "AN202611201831906750",
+      "symbol": "000610",
+      "notice_date": "2026-11-21",
+      "title": "*ST西旅:关于法院裁定受理公司重整并指定管理人暨公司股票交易将被叠加实施退市风险警示的公告",
+      "reason": "ST title requires verified issuer/body evidence",
+      "public_pdf": "https://pdf.dfcfw.com/pdf/H2_AN202611201831906750_1.pdf",
+      "issuer_document_number": "2026-75",
+      "issuer_document_sha256": "d0a7c57e8e67d4b4e00548467b6f5170aef7a5981a640c04fff84683b732d52b",
+      "authoritative_reference": "https://static.cninfo.com.cn/finalpage/2026-11-21/1225682592.PDF",
+      "documented_market_effective_date": null,
+      "candidate_risk_actions": {
+        "delisting": true
+      },
+      "evidence_interpretation": "Issuer adds a second ground while the existing label remains *ST. Document does not state a separate effective calendar date.",
+      "selected_in_archived_last_rebalance": false,
+      "present_in_archived_terminal_effective_members": false
+    },
+    {
+      "id": "AN202611251832043295",
+      "symbol": "300212",
+      "notice_date": "2026-11-25",
+      "title": "*ST易录:关于法院裁定受理公司重整及指定管理人暨公司股票交易将被叠加实施退市风险警示的公告",
+      "reason": "ST title requires verified issuer/body evidence",
+      "public_pdf": "https://pdf.dfcfw.com/pdf/H2_AN202611251832043295_1.pdf",
+      "issuer_document_number": "2026-068",
+      "issuer_document_sha256": "5a08911f7548173c468d68a042393c57b9cf98ca73b586eb19905f8095efd048",
+      "authoritative_reference": "https://static.cninfo.com.cn/finalpage/2026-11-25/1225689247.pdf",
+      "documented_market_effective_date": "2026-11-26",
+      "candidate_risk_actions": {
+        "delisting": true
+      },
+      "evidence_interpretation": "Issuer adds a ground while the existing label remains *ST.",
+      "selected_in_archived_last_rebalance": false,
+      "present_in_archived_terminal_effective_members": false
+    },
+    {
+      "id": "AN202611251832040158",
+      "symbol": "002528",
+      "notice_date": "2026-11-26",
+      "title": "*ST英飞:关于法院裁定受理公司及全资子公司英飞拓仁用重整并指定管理人暨公司股票交易被叠加实施退市风险警示的公告",
+      "reason": "ST title requires verified issuer/body evidence",
+      "public_pdf": "https://pdf.dfcfw.com/pdf/H2_AN202611251832040158_1.pdf",
+      "issuer_document_number": "2026-124",
+      "issuer_document_sha256": "390895c19cefb954f201ced136e413a6612b138bc11a438bd4f5e9d97a6cbcc8",
+      "authoritative_reference": "https://static.cninfo.com.cn/finalpage/2026-11-26/1225689117.PDF",
+      "documented_market_effective_date": "2026-11-26",
+      "candidate_risk_actions": {
+        "delisting": true
+      },
+      "evidence_interpretation": "Issuer adds a ground while the existing label remains *ST.",
+      "selected_in_archived_last_rebalance": false,
+      "present_in_archived_terminal_effective_members": false
+    },
+    {
+      "id": "AN202611301832225456",
+      "symbol": "300663",
+      "notice_date": "2026-12-01",
+      "title": "科蓝软件:关于公司股票被实施其他风险警示暨股票及可转债停复牌的提示性公告",
+      "reason": "ST title requires verified issuer/body evidence",
+      "public_pdf": "https://pdf.dfcfw.com/pdf/H2_AN202611301832225456_1.pdf",
+      "issuer_document_number": "2026-089",
+      "issuer_document_sha256": "4715f23f34d18db37deeb825f71d4ec50439c37aa197bbcef9563f4912a9ac3b",
+      "authoritative_reference": "https://disc.static.szse.cn/download/disc/disk03/finalpage/2026-12-01/d19b40cc-6159-4778-8b7a-402c0532d1bd.PDF",
+      "documented_market_effective_date": "2026-12-02",
+      "candidate_risk_actions": {
+        "other": true
+      },
+      "evidence_interpretation": "Issuer confirms the first other-risk warning and start of trading under ST科蓝.",
+      "selected_in_archived_last_rebalance": false,
+      "present_in_archived_terminal_effective_members": false
+    },
+    {
+      "id": "AN202612021832309427",
+      "symbol": "000877",
+      "notice_date": "2026-12-03",
+      "title": "天山股份:关于公司股票将被实施其他风险警示暨停复牌的公告",
+      "reason": "ST title requires verified issuer/body evidence",
+      "public_pdf": "https://pdf.dfcfw.com/pdf/H2_AN202612021832309427_1.pdf",
+      "issuer_document_number": "2026-064",
+      "issuer_document_sha256": "aefe3ad994a7d4a37607f57b401332d06985c84d826cb73c61eed43845f3eeb9",
+      "authoritative_reference": "https://www.szse.cn/disclosure/margin/business/t20261203_624245.html",
+      "documented_market_effective_date": "2026-12-04",
+      "candidate_risk_actions": {
+        "other": true
+      },
+      "evidence_interpretation": "Issuer confirms the first other-risk warning and start of trading under ST天山.",
+      "selected_in_archived_last_rebalance": false,
+      "present_in_archived_terminal_effective_members": false
+    },
+    {
+      "id": "AN202612031832339356",
+      "symbol": "000877",
+      "notice_date": "2026-12-03",
+      "title": "天山股份:中信证券股份有限公司关于天山材料股份有限公司股票将被实施其他风险警示暨停复牌的临时受托管理事务报告",
+      "reason": "ST title requires verified issuer/body evidence",
+      "public_pdf": "https://pdf.dfcfw.com/pdf/H2_AN202612031832339356_1.pdf",
+      "issuer_document_number": null,
+      "issuer_document_sha256": "902961a588c553d1f6ac674ce3f30aaa95245e411e7cf5b4bc02a0bb6a96d1dd",
+      "authoritative_reference": "https://www.cninfo.com.cn/new/disclosure/stock?orgId=gssz0000877&stockCode=000877",
+      "documented_market_effective_date": "2026-12-04",
+      "candidate_risk_actions": {},
+      "evidence_interpretation": "Bond trustee corroboration only. The PDF contains the impossible printed day 12月44日 in one sentence. Rely on issuer and exchange for date; do not create a second risk event.",
+      "selected_in_archived_last_rebalance": false,
+      "present_in_archived_terminal_effective_members": false
+    }
+  ]
+}

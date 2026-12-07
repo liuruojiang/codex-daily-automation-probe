@@ -142,7 +142,7 @@ class Trial:
         self.evidence = evidence
         self.scratch = scratch
         self.record = {
-            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-source-preflight", "mode": mode,
+            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-approved-issuer", "mode": mode,
             "runner_admitted_at": now().isoformat(), "status": "incomplete",
             "sending": "skipped", "orders_placed": False, "production_writes": False,
             "strategy_sha": revision(strategy), "automation_sha": revision(automation), "stages": [],
@@ -288,8 +288,10 @@ class Trial:
         preflight_path = self.evidence / "issuer-evidence-findings.json"
         self.py("preflight_source_body_evidence", Path(__file__).with_name("notice_evidence_preflight.py"),
                 self.strategy, archive, self.strategy / "data/st_notice_evidence/registry.json",
-                observation, self.scratch, preflight_path, timeout=180)
+                observation, self.scratch, preflight_path,
+                Path(__file__).with_name("issuer-review-packet.json"), timeout=180)
         findings = read(preflight_path)
+        require(findings["counts"].get("exact_approved_issuer_docs") == 6, "Approved issuer source identities not fully observed")
         count = findings["incomplete_issuer_evidence_count"]
         self.record["issuer_evidence_gap_count"] = count
         if count:
@@ -302,13 +304,18 @@ class Trial:
         self.save()
         # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
         admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
-        remaining = 235 * 60 - (now() - admitted).total_seconds()
+        remaining = 225 * 60 - (now() - admitted).total_seconds()
         require(remaining > 0, "Hosted runner cold-rebuild budget is exhausted before native start")
         self.py("native_explicit_cold_rebuild", Path(__file__).resolve(), "--cold-rebuild",
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=remaining)
         result = read(self.evidence / "cold-native.json")
         require(result.get("ok") is True, "Native cold rebuild did not pass")
+        self.py("independent_cold_base_acceptance", Path(__file__).resolve(), "--accept-cold",
+                self.strategy, self.automation, self.evidence, self.scratch, timeout=180)
+        acceptance = read(self.evidence / "independent-cold-base.json")
+        require(acceptance.get("ok") is True, "Independent cold base acceptance did not pass")
         self.record["cold_native"] = result
+        self.record["independent_acceptance"] = acceptance
         self.record["status"] = "raw_to_base_rebuilt_and_validated"
 
 
@@ -411,6 +418,44 @@ def turnout(frame):
     return {"rows": len(frame), "latest_date": index.max()}
 
 
+
+def independently_accept_cold(strategy, automation, evidence, scratch):
+    import_strategy(strategy, automation)
+    os.chdir(strategy)
+    from scripts.realtime_state_bundle import validate_refreshed_state
+    from scripts.exchange_calendar import latest_completed_session
+    from cold_market_metadata import check_archived_outputs
+    from resume_cold_base import install_catalog_review
+    from issuer_overlay import APPROVED_PACKET_SHA
+    import microcap_top100_mom16_biweekly_live_v2_0 as v20
+
+    anchor = date.fromisoformat(ANCHOR)
+    require(latest_completed_session() == anchor, "Independent acceptance has a different completed session")
+    install_catalog_review(scratch)
+    current = validate_refreshed_state(strategy, anchor, None)
+    require(current.get("ok") is True, "Independent native refreshed-state verification failed")
+    actual = current["anchor_dates"]
+    require(all(actual[key] == ANCHOR for key in ("proxy_index", "costed_nav", "panel_shadow")),
+            "Independent acceptance found a stale base file")
+    readiness = read(evidence / "approved-issuer-overlay.json")
+    require(readiness["approved_review_packet_sha256"] == APPROVED_PACKET_SHA
+            and len(readiness["applied_event_ids"]) == 6, "Scoped issuer approvals are incomplete")
+    v20._sync_embedded_base_config()
+    args = v20._build_base_args()
+    paths = v20.base_mod.build_output_paths(v20.base_mod.DEFAULT_OUTPUT_PREFIX)
+    isolated_evidence = scratch / "independent-history-readback"
+    isolated_evidence.mkdir()
+    parity = check_archived_outputs(strategy, scratch,
+        [(args.index_csv, "date"), (args.costed_nav_csv, "date"),
+         (paths["proxy_members"], "rebalance_date"), (paths["proxy_effective_members"], "as_of_date"),
+         (paths["proxy_turnover"], "rebalance_date")],
+        date.fromisoformat("2026-12-02"), isolated_evidence)
+    write(evidence / "independent-cold-base.json", {
+        "ok": True, "scope": "base_state_only", "anchor_dates": actual,
+        "approved_review_packet_sha256": APPROVED_PACKET_SHA,
+        "historical_files": parity, "production_writes": False,
+    })
+
 def main():
     mode = sys.argv[1]
     strategy, automation, evidence = [Path(a).resolve() for a in sys.argv[2:5]]
@@ -418,6 +463,8 @@ def main():
         return stage_raw(strategy, automation, evidence, Path(sys.argv[5]))
     if mode == "--cold-rebuild":
         return cold_rebuild(strategy, automation, evidence, Path(sys.argv[5]))
+    if mode == "--accept-cold":
+        return independently_accept_cold(strategy, automation, evidence, Path(sys.argv[5]))
     import_strategy(strategy, automation)
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="microcap-shadow-", dir=os.environ["RUNNER_TEMP"]) as d:

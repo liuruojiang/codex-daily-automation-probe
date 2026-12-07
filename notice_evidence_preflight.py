@@ -9,6 +9,7 @@ import sys
 from zipfile import ZipFile
 
 from notice_recovery import days_between, sha_file, unpack_observation
+from issuer_overlay import approved_events, bind_approved_row
 
 
 def native_title_parser(runtime):
@@ -43,7 +44,7 @@ def read_archive_rows(bundle, spec):
 
 def main():
     from datetime import date
-    runtime_zip, frozen, registry_path, source, scratch, evidence = map(Path, sys.argv[1:])
+    runtime_zip, frozen, registry_path, source, scratch, evidence = map(Path, sys.argv[1:7])
     runtime = runtime_zip
     if not runtime_zip.is_dir():
         runtime = scratch / "runtime"
@@ -58,6 +59,12 @@ def main():
     registry_source = json.loads(registry_path.read_bytes())["events"]
     registry = {event["announcement_id"]: event for event in registry_source}
     observe = json.loads((source/"notice-boundary.json").read_bytes())
+    approvals = {}
+    if len(sys.argv) == 8:
+        approval, approvals = approved_events(sys.argv[7])
+        if (approval["frozen_source_sha256"] != observe["archive_sha256"]
+                or approval["current_notice_observation_sha256"] != observe["source_archive_sha256"]):
+            raise ValueError("Issuer packet does not match the original and forward observations")
     first, end = map(date.fromisoformat,(observe["boundary_date"],observe["target"]))
     fresh = scratch/"notice-observation"
     unpack_observation(source/"notice-observations.zip",observe["source_archive_sha256"],fresh,first,end)
@@ -79,7 +86,10 @@ def main():
                     if selected is None:
                         continue
                     counts["selected_issuer_events"] += 1
-                    if identity not in registry:
+                    if identity in approvals:
+                        bind_approved_row(approvals[identity], selected, symbol, day)
+                        counts["exact_approved_issuer_docs"] += 1
+                    elif identity not in registry:
                         parser(selected["title"])
                 except StNoticeEvidenceError as exc:
                     reason = str(exc).split(": ",1)[0]
