@@ -295,12 +295,14 @@ def native_stage(label,code,args,work):
 
 
 def restore_bundle(root,bundle,runtime_sha,not_after,work,*,expected=None,verify_installed_files=False,
-                   prior_acceptance=None):
+                   prior_acceptance=None, exact_native_release=False):
     root,bundle,work=Path(root).resolve(),Path(bundle).resolve(),Path(work).resolve()
     identity=bundle_identity(bundle,runtime_sha,not_after,prior_acceptance is not None)
     streams = identity.pop('streams', None)
     if expected is not None and (identity['bundle_sha256'],identity['seed_date'])!=expected:
         raise RecoveryError('pinned_inner_bundle_identity_invalid')
+    if exact_native_release and identity['source_manifest_release_sha'] != runtime_sha:
+        raise RecoveryError('configured_native_seed_manifest_runtime_differs')
     matched_acceptance = prior_acceptance is not None and all(
         identity[key] == prior_acceptance[key] for key in
         ('runtime_sha', 'source_manifest_release_sha', 'seed_date', 'source_manifest_sha256', 'bundle_sha256'))
@@ -324,13 +326,23 @@ def restore_bundle(root,bundle,runtime_sha,not_after,work,*,expected=None,verify
 
 def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,fallback_sha256=None,
             require_artifact=False,artifact_id=None,expected_bundle_sha256=None,expected_archive_date=None,
-            verify_installed_files=False,prior_acceptance=None):
+            verify_installed_files=False,prior_acceptance=None,exact_release_date=None,minimum_release_date=None):
     root,bundle,receipt=map(lambda p:Path(p).resolve(),(root,bundle,receipt))
     artifact_name(runtime_sha);date.fromisoformat(not_after)
     if fallback_url is not None or fallback_sha256 is not None:
         validate_seed(fallback_url or '',fallback_sha256 or '')
     if require_artifact and fallback_url:raise RecoveryError('required_artifact_cannot_use_fallback')
     pinned=any(v is not None for v in (artifact_id,expected_bundle_sha256,expected_archive_date))
+    if exact_release_date is not None and (
+            require_artifact or pinned or not fallback_url
+            or date.fromisoformat(exact_release_date).isoformat() != exact_release_date
+            or exact_release_date > not_after or not verify_installed_files):
+        raise RecoveryError('exact_native_seed_requires_a_dated_verified_release')
+    if minimum_release_date is not None and (
+            exact_release_date is not None or require_artifact or pinned or not fallback_url
+            or date.fromisoformat(minimum_release_date).isoformat() != minimum_release_date
+            or minimum_release_date > not_after):
+        raise RecoveryError('minimum_native_seed_requires_a_dated_verified_release')
     if pinned and (not require_artifact or fallback_url is not None or fallback_sha256 is not None
                    or type(artifact_id) is not int or artifact_id<=0
                    or re.fullmatch('[0-9a-f]{64}',str(expected_bundle_sha256)) is None
@@ -348,23 +360,44 @@ def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,
     work=Path(tempfile.mkdtemp(prefix='scoped-whole-recovery-',dir=bundle.parent))
     source=dict(runtime_sha=runtime_sha,repository=REPOSITORY,restored=False,fallback_used=False,work_directory=str(work))
     try:
-        item=fetch_pinned(token,runtime_sha,artifact_id) if pinned else fetch_latest(token,runtime_sha)
-        if item is None:
-            if require_artifact or not fallback_url:raise RecoveryError('no_eligible_published_scoped_whole_artifact')
-            source.update(source='explicit_release_seed',fallback_used=True,fallback_reason='complete_discovery_no_eligible_artifact',
-                          seed_url=fallback_url,seed_sha256=fallback_sha256)
-            downloaded=work/BUNDLE_NAME
-            stream_download(fallback_url,downloaded,expected_sha=fallback_sha256)
-            transport={}
-        else:
-            source.update(source='published_scoped_whole_artifact',source_run=item['workflow_run']['id'],
-                          artifact_id=item['id'],artifact_name=item['name'],producer_head_sha=item['producer_head_sha'])
+        item = None
+        if exact_release_date is None:
+            item = fetch_pinned(token,runtime_sha,artifact_id) if pinned else fetch_latest(token,runtime_sha)
+        transport, old_artifact = {}, None
+        if item is not None:
+            source.update(source='published_scoped_whole_artifact', source_run=item['workflow_run']['id'],
+                          artifact_id=item['id'], artifact_name=item['name'], producer_head_sha=item['producer_head_sha'])
             if item.get('publication_acceptance'):
-                source['publication_acceptance']=item['publication_acceptance']
-            downloaded,transport=download_artifact(item,token,work)
+                source['publication_acceptance'] = item['publication_acceptance']
+            downloaded, transport = download_artifact(item, token, work)
+            if minimum_release_date is not None:
+                identity = bundle_identity(downloaded, runtime_sha, not_after)
+                if identity["seed_date"] < minimum_release_date:
+                    old_artifact = item["id"]
+                    downloaded.unlink()
+                    item = None
+                    transport = {}
+                    for key in ("source_run", "artifact_id", "artifact_name", "producer_head_sha", "publication_acceptance"):
+                        source.pop(key, None)
+        if item is None:
+            if require_artifact or not fallback_url:
+                raise RecoveryError('no_eligible_published_scoped_whole_artifact')
+            reason = 'complete_discovery_no_eligible_artifact'
+            if exact_release_date is not None:
+                reason = 'configured_exact_native_acceptance'
+            elif old_artifact is not None:
+                reason = 'eligible_main_archive_older_than_configured_native_seed'
+                source['superseded_artifact_id'] = old_artifact
+            source.update(source='explicit_release_seed', fallback_used=exact_release_date is None,
+                          fallback_reason=reason, seed_url=fallback_url, seed_sha256=fallback_sha256)
+            downloaded = work / BUNDLE_NAME
+            stream_download(fallback_url, downloaded, expected_sha=fallback_sha256)
         # Preserve the original bytes and manifest release identity. No repack.
         os.replace(downloaded,bundle)
         expected={'expected':(expected_bundle_sha256,expected_archive_date)} if pinned else {}
+        pinned_seed_date = exact_release_date or (minimum_release_date if item is None else None)
+        if pinned_seed_date is not None:
+            expected.update(expected=(fallback_sha256, pinned_seed_date), exact_native_release=True)
         if verify_installed_files:
             expected['verify_installed_files']=True
         if prior_acceptance is not None:
@@ -386,6 +419,8 @@ def main():
     parser.add_argument('--fallback-url');parser.add_argument('--fallback-sha256');parser.add_argument('--require-artifact',action='store_true')
     parser.add_argument('--artifact-id',type=int)
     parser.add_argument('--expected-bundle-sha256');parser.add_argument('--expected-archive-date')
+    parser.add_argument('--exact-release-date')
+    parser.add_argument('--minimum-release-date')
     parser.add_argument('--verify-installed-files',action='store_true',
                         help='Use installed file hashes only when the workflow runs the full archive check afterwards')
     args=parser.parse_args()
@@ -397,7 +432,7 @@ def main():
                        fallback_sha256=args.fallback_sha256,require_artifact=args.require_artifact,
                        artifact_id=args.artifact_id,expected_bundle_sha256=args.expected_bundle_sha256,
                        expected_archive_date=args.expected_archive_date,
-                       verify_installed_files=args.verify_installed_files)
+                       verify_installed_files=args.verify_installed_files,exact_release_date=args.exact_release_date, minimum_release_date=args.minimum_release_date)
     except Exception as exc:
         print(json.dumps(dict(restored=False,error_code=str(exc) if isinstance(exc,RecoveryError) else type(exc).__name__)))
         return 1

@@ -1,0 +1,27 @@
+name: Microcap Frozen Candidate Acceptance
+run-name: ${{ format('microcap-dispatch:{0}', github.ref_name) }}
+on:
+  push:
+    tags:
+      - 'microcap-accept-v1-*'
+permissions:
+  contents: read
+  actions: write
+jobs:
+  verify-ref:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify immutable acceptance dispatch
+        env:
+          FROZEN_REF: ${{ github.ref_name }}
+          FROZEN_SHA: ${{ github.sha }}
+          NEW_REF: ${{ github.event.created }}
+        run: |
+          [[ "$NEW_REF" == true && "$FROZEN_REF" =~ ^microcap-accept-v1-[0-9]+-([0-9a-f]{40})-[0-9a-f]{16}$ ]]
+          [[ "${BASH_REMATCH[1]}" == "$FROZEN_SHA" ]]
+  accept:
+    needs: verify-ref
+    uses: ./.github/workflows/microcap-member-maintenance.yml
+    with:
+      task: scoped_acceptance
+      dispatch_key: ${{ github.ref_name }}

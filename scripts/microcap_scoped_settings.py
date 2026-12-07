@@ -38,6 +38,15 @@ def load(path, require_seed=False):
     return validate_settings(json.loads(Path(path).read_bytes()), require_seed)
 
 
+def exact_native_seed_date(settings):
+    seed = settings["whole_seed"]
+    if not seed:
+        return ""
+    suffix = date.fromisoformat(seed["date"]).strftime("%Y%m%d") + "-" + settings["runtime_sha"][:8]
+    expected = f"{RELEASE_PREFIX}microcap-scoped-whole-{suffix}/microcap-whole-delivery-state-{suffix}.zip"
+    return seed["date"] if urllib.parse.urlsplit(seed["url"]).path == expected else ""
+
+
 def read_roster(item, opener=None):
     from microcap_scoped_roster import LIMIT
     opener = opener or urllib.request.urlopen
@@ -103,6 +112,7 @@ def main():
     for name in ('runtime_sha','producer_sha'):print(name+'='+value[name])
     if value['whole_seed']:
         print('seed_url='+value['whole_seed']['url']);print('seed_sha256='+value['whole_seed']['sha256'])
+        print('exact_native_seed_date='+exact_native_seed_date(value))
     print('roster_sha256='+value['weekly_roster']['sha256'])
 
 if __name__=='__main__':main()

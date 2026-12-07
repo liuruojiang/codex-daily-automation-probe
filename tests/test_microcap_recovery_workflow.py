@@ -50,7 +50,11 @@ def test_explicit_recovery_is_allowed_without_changing_legacy_defaults():
     root=flow(); trigger=root.get('on',root.get(True))
     task=trigger['workflow_dispatch']['inputs']['task']
     assert task['default']=='maintenance' and 'rebalance_recovery' in task['options']
-    assert root['concurrency']=={'group':'microcap-independent-maintenance','cancel-in-progress':False}
+    concurrency = root['concurrency']
+    assert concurrency['cancel-in-progress'] is False
+    assert concurrency['group'].endswith("|| 'microcap-independent-maintenance' }}")
+    assert "inputs.task == 'scoped_acceptance'" in concurrency['group']
+    assert "startsWith(inputs.dispatch_key, 'microcap-accept-v1-')" in concurrency['group']
 
 
 @pytest.mark.parametrize('task',['rebalance','rebalance_recovery'])
@@ -187,3 +191,61 @@ def test_checkpoint_noop_still_checks_orphan_and_can_publish_only_validated_orig
     for name in ('Restore verified scoped whole delivery','Prepare current close sources for exactly 300 candidates',
                  'Earn original formal rebalance and next-session handoff','Publish verified member checkpoint'):
         assert not enters(named(name),values)
+
+
+def test_new_immutable_tag_calls_only_the_existing_no_send_acceptance():
+    caller = yaml.safe_load((ROOT/'.github/workflows/microcap-candidate-acceptance.yml').read_text(encoding='utf-8'))
+    trigger = caller.get('on', caller.get(True))
+    assert trigger == {'push': {'tags': ['microcap-accept-v1-*']}}
+    gate = caller['jobs']['verify-ref']['steps'][0]
+    assert gate['env']['NEW_REF'] == '${{ github.event.created }}'
+    assert 'BASH_REMATCH[1]' in gate['run']
+    assert caller['jobs']['accept'] == {
+        'needs': 'verify-ref', 'uses': './.github/workflows/microcap-member-maintenance.yml',
+        'with': {'task': 'scoped_acceptance', 'dispatch_key': '${{ github.ref_name }}'}}
+    assert (flow().get('on', flow().get(True)))['workflow_call']['inputs']['task']['required'] is True
+
+
+@pytest.mark.parametrize("main_day,source", [("2026-12-03", "explicit_release_seed"),
+                                           ("2026-12-07", "published_scoped_whole_artifact"),
+                                           (None, "explicit_release_seed")])
+def test_regular_recovery_never_regresses_behind_the_approved_native_seed(tmp_path, monkeypatch, main_day, source):
+    import microcap_scoped_whole_recovery as native
+
+    root = tmp_path / "root"
+    root.mkdir()
+    bundle, receipt = tmp_path / "bundle.zip", tmp_path / "receipt.json"
+    runtime, pinned, target = "a" * 40, "2026-12-04", "2026-12-07"
+    digest = "b" * 64
+    calls = []
+    candidate = {"id": 40, "name": "main-artifact", "producer_head_sha":"c" * 40,
+                 "workflow_run": {"id": 23}}
+    def download(item, token, work):
+        path = work / "main.zip"
+        path.write_bytes(b"main")
+        return path, {"received": True}
+    def release(url, path, *, expected_sha):
+        assert expected_sha == digest
+        path.write_bytes(b"approved")
+        calls.append("release")
+    def restore(root, bundle, runtime_sha, not_after, work, **kwargs):
+        calls.append((bundle.read_bytes(), kwargs))
+        return {}
+    monkeypatch.setattr(native, "validate_seed", lambda url, digest: None)
+    monkeypatch.setattr(native.subprocess, "check_output", lambda *args, **kwargs: runtime)
+    monkeypatch.setattr(native, "fetch_latest", lambda *args: candidate if main_day else None)
+    monkeypatch.setattr(native, "download_artifact", download)
+    monkeypatch.setattr(native, "bundle_identity", lambda *args: {"seed_date": main_day})
+    monkeypatch.setattr(native, "stream_download", release)
+    monkeypatch.setattr(native, "restore_bundle", restore)
+    result = native.recover(root=root, runtime_sha=runtime, not_after=target,
+                            bundle=bundle, receipt=receipt, token="fixture",
+                            fallback_url="https://example.invalid/approved.zip", fallback_sha256=digest,
+                            minimum_release_date=pinned)
+    assert result["source"] == source
+    if source == "explicit_release_seed":
+        assert calls == ["release", (b"approved", {"expected": (digest, pinned), "exact_native_release": True})]
+        if main_day is not None:
+            assert result["superseded_artifact_id"] == candidate["id"]
+    else:
+        assert calls == [(b"main", {})]

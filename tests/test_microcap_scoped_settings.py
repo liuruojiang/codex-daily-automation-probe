@@ -19,6 +19,20 @@ def test_inactive_preparation_is_readable_but_cannot_run_acceptance_without_seed
     with pytest.raises(ValueError,match='seed has not been accepted'):m.load(path,require_seed=True)
 
 
+def test_native_seed_route_hint_binds_configured_day_and_runtime(tmp_path):
+    settings = m.load(config(tmp_path))
+    day = "2026-12-04"
+    suffix = "20261204-" + settings["runtime_sha"][:8]
+    route = f"https://github.com{m.RELEASE_PREFIX}microcap-scoped-whole-{suffix}/microcap-whole-delivery-state-{suffix}.zip"
+    settings["whole_seed"] = {"date": day, "url": route, "sha256": "a" * 64}
+    assert m.exact_native_seed_date(m.validate_settings(settings)) == day
+    settings["whole_seed"]["date"] = "2026-12-03"
+    assert m.exact_native_seed_date(m.validate_settings(settings)) == ""
+    settings["whole_seed"]["date"] = day
+    settings["runtime_sha"] = "b" * 40
+    assert m.exact_native_seed_date(m.validate_settings(settings)) == ""
+
+
 @pytest.mark.parametrize('fault',['enabled_without_seed','producer','sha','other_repo','http','query','parent','future_format'])
 def test_invalid_or_unreviewed_pointers_cannot_activate_a_source_runtime(tmp_path,fault):
     def change(v):
