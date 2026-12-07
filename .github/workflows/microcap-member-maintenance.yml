@@ -323,7 +323,9 @@ jobs:
                   "$RUNTIME_SHA" == 'e1e014b9af50eadaa9b52d6f881e3e0855ac4846' ||
                   "$RUNTIME_SHA" == 'c169efff1fc266d0b86e26e01a3257cbde382bb4' ||
                   "$RUNTIME_SHA" == '1af499bbcce60eba035a4b932f74cd7c501d350a' ||
-                  "$RUNTIME_SHA" == '1c67da62445f1252deeffe5e1ed887f8625e2096' ]]; then
+                  "$RUNTIME_SHA" == '1c67da62445f1252deeffe5e1ed887f8625e2096' ||
+                  ( "$RUNTIME_SHA" == '47a52c472e0ae847fbe113ffb614ed4a0f2b47d7' &&
+                    "$SEED_SHA256" == 'bd118f8074ff2466e2ee894126fd8f48265ef480ab9ede21f84d30c3c8ab1118' ) ]]; then
             python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" "${installed_check[@]}"
           else
             args+=(--review automation/config/microcap_exact_runtime_review_20261120.json --activation-receipt scoped-prepare/runtime-activation.json)
