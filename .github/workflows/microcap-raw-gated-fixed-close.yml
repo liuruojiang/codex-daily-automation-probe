@@ -1,7 +1,7 @@
 name: Microcap fixed close cold base and independent acceptance
 on:
   push:
-    branches: [codex/microcap-cloud-cold-gated-r4-20261207]
+    branches: [codex/microcap-cloud-cold-gated-r5-20261207]
 permissions:
   contents: read
   actions: read
