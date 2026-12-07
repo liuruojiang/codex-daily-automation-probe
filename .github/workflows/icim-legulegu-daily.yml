@@ -22,7 +22,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: icim-legulegu-daily-${{ inputs.expected_date }}
+  group: ${{ inputs.mode == 'scheduled' && github.ref == 'refs/heads/main' && format('icim-legulegu-daily-{0}', inputs.expected_date) || format('icim-legulegu-diagnostic-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -98,7 +98,7 @@ jobs:
       - name: Require a completed trading day
         id: calendar
         run: |
-          PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_legulegu_production.py \
+          PYTHONPATH="$GITHUB_WORKSPACE/strategy:$GITHUB_WORKSPACE/automation/scripts" python -B -m icim_legulegu_production \
             gate --date "$EXPECTED_DATE" --mode "$RUN_MODE" --scratch "$SCRATCH"
       - name: Collect four same-day valuations in hosted Playwright
         if: steps.calendar.outputs.is_session == 'true' && inputs.mode != 'permission'
@@ -116,27 +116,33 @@ jobs:
         env:
           REFERENCE_SNAPSHOT: ${{ secrets.ICIM_LEGULEGU_DAILY_SNAPSHOT }}
         run: |
-          PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_legulegu_production.py \
+          PYTHONPATH="$GITHUB_WORKSPACE/strategy:$GITHUB_WORKSPACE/automation/scripts" python -B -m icim_legulegu_production \
             preflight --date "$EXPECTED_DATE" --mode "$RUN_MODE" --scratch "$SCRATCH"
       - name: Verify isolated cloud writing permission using a separate probe
         if: steps.calendar.outputs.is_session == 'true' && inputs.mode == 'permission'
         env:
           GH_TOKEN: ${{ secrets.ICIM_LEGULEGU_PUBLISH_TOKEN }}
         run: |
-          PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_legulegu_production.py \
+          PYTHONPATH="$GITHUB_WORKSPACE/strategy:$GITHUB_WORKSPACE/automation/scripts" python -B -m icim_legulegu_production \
             permission --date "$EXPECTED_DATE" --mode "$RUN_MODE" --scratch "$SCRATCH"
-      - name: Publish with the formal snapshot synchronizer
+      - name: Publish the formal snapshot and record its digest
         if: steps.calendar.outputs.is_session == 'true' && inputs.mode == 'scheduled'
         env:
           GH_TOKEN: ${{ secrets.ICIM_LEGULEGU_PUBLISH_TOKEN }}
           REFERENCE_SNAPSHOT: ${{ secrets.ICIM_LEGULEGU_DAILY_SNAPSHOT }}
           RUN_CREATED_AT: ${{ steps.slot.outputs.created_at }}
         run: |
-          PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_legulegu_production.py \
+          PYTHONPATH="$GITHUB_WORKSPACE/strategy:$GITHUB_WORKSPACE/automation/scripts" python -B -m icim_legulegu_production \
             publish --date "$EXPECTED_DATE" --mode "$RUN_MODE" --scratch "$SCRATCH"
+      - name: Preserve the non-sensitive publication or market-closure receipt
+        if: steps.calendar.outcome == 'success' && inputs.mode == 'scheduled'
+        uses: actions/upload-artifact@v7
+        with:
+          name: icim-legulegu-publication-${{ inputs.expected_date }}
+          path: ${{ env.SCRATCH }}/legulegu-publication.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Remove private temporary observations
         if: always() && env.SCRATCH != ''
         shell: bash
-        run: |
-          rm -f -- "$SCRATCH"/{observations.json,validated-observations.json} \
-            "$SCRATCH"/snapshot/{snapshot*.json,upload.json} strategy/runtime/legulegu/latest.json
+        run: rm -f -- "$SCRATCH/observations.json"
