@@ -365,6 +365,10 @@ def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,
             item = fetch_pinned(token,runtime_sha,artifact_id) if pinned else fetch_latest(token,runtime_sha)
         transport, old_artifact = {}, None
         if item is not None:
+            source.update(source='published_scoped_whole_artifact', source_run=item['workflow_run']['id'],
+                          artifact_id=item['id'], artifact_name=item['name'], producer_head_sha=item['producer_head_sha'])
+            if item.get('publication_acceptance'):
+                source['publication_acceptance'] = item['publication_acceptance']
             downloaded, transport = download_artifact(item, token, work)
             if minimum_release_date is not None:
                 identity = bundle_identity(downloaded, runtime_sha, not_after)
@@ -373,6 +377,8 @@ def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,
                     downloaded.unlink()
                     item = None
                     transport = {}
+                    for key in ("source_run", "artifact_id", "artifact_name", "producer_head_sha", "publication_acceptance"):
+                        source.pop(key, None)
         if item is None:
             if require_artifact or not fallback_url:
                 raise RecoveryError('no_eligible_published_scoped_whole_artifact')
@@ -386,11 +392,6 @@ def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,
                           fallback_reason=reason, seed_url=fallback_url, seed_sha256=fallback_sha256)
             downloaded = work / BUNDLE_NAME
             stream_download(fallback_url, downloaded, expected_sha=fallback_sha256)
-        else:
-            source.update(source='published_scoped_whole_artifact', source_run=item['workflow_run']['id'],
-                          artifact_id=item['id'], artifact_name=item['name'], producer_head_sha=item['producer_head_sha'])
-            if item.get('publication_acceptance'):
-                source['publication_acceptance'] = item['publication_acceptance']
         # Preserve the original bytes and manifest release identity. No repack.
         os.replace(downloaded,bundle)
         expected={'expected':(expected_bundle_sha256,expected_archive_date)} if pinned else {}
