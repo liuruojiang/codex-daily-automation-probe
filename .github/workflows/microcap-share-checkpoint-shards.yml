@@ -1,0 +1,59 @@
+name: Microcap isolated share checkpoints
+on:
+  push:
+    branches: [codex/microcap-cloud-share-shards-20261207]
+permissions:
+  contents: read
+jobs:
+  share-sources:
+    if: github.event.created && github.run_attempt == 1
+    timeout-minutes: 180
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: "1"
+      MICROCAP_SHARE_DATED_WINDOW: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: 1c67da62445f1252deeffe5e1ed887f8625e2096
+          path: strategy
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Install the native share-source dependencies
+        run: python -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46 baostock==0.9.1 requests matplotlib
+      - name: Produce one verifiable share-source checkpoint
+        env:
+          SHARE_SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p evidence
+          curl --fail --location --max-time 120 --output "$RUNNER_TEMP/original.zip" 'https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261202-1c67da62/microcap-whole-delivery-state-20261202-1c67da62.zip'
+          python -B share_checkpoint_shard.py strategy "$RUNNER_TEMP/original.zip" evidence "$SHARE_SHARD"
+      - name: Preserve verified share progress and scope evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-shadow-20261207-share-report-${{ matrix.shard }}
+          path: evidence/share-report.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Preserve only successful share source deltas
+        if: always() && hashFiles('evidence/share-delta.zip') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-shadow-20261207-share-delta-${{ matrix.shard }}
+          path: evidence/share-delta.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

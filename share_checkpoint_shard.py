@@ -1,0 +1,148 @@
+"""Prepare bounded share authority shards without coupling them to live publication."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timezone
+from hashlib import file_digest, sha256
+from pathlib import Path, PurePosixPath
+from zipfile import ZipFile, ZIP_DEFLATED
+import json
+import os
+import sys
+import tempfile
+import time
+
+import pandas as pd
+from stock_source_probe import ARCHIVE_SHA, TARGET
+
+SHARDS = 12
+
+
+def open_sources(source, root, shard):
+    with source.open("rb") as stream:
+        if file_digest(stream,"sha256").hexdigest()!=ARCHIVE_SHA:
+            raise ValueError("Share source archive identity differs")
+    with ZipFile(source) as archive:
+        manifest=json.loads(archive.read("top100_realtime_state_manifest.json"))
+        old_hashes={item["path"]:item["sha256"] for item in manifest["files"]}
+        prices={PurePosixPath(n).stem for n in old_hashes
+                if n.startswith(".microcap_index_cache/prices_raw/") and n.endswith(".csv")}
+        shares={PurePosixPath(n).stem for n in old_hashes
+                if n.startswith(".microcap_index_cache/share_change/") and n.endswith(".csv")}
+        master_name=".microcap_index_cache/security_master.csv"
+        root.joinpath(master_name).parent.mkdir()
+        root.joinpath(master_name).write_bytes(archive.read(master_name))
+        master=pd.read_csv(root/master_name,dtype={"symbol":str}).set_index("symbol")
+        population=sorted(s for s in prices & shares if s in master.index and master.loc[s,"exchange"]!="BSE"
+                          and not s.startswith(("200","900")))
+        if len(population)!=5439:
+            raise ValueError("Sealed market population differs from the verified native scope")
+        symbols=population[shard::SHARDS]
+        names=[n for n in old_hashes if n.startswith(".microcap_index_cache/share_sources/")]
+        names.extend(f".microcap_index_cache/share_change/{symbol}.csv" for symbol in symbols)
+        for name in names:
+            destination=root/name
+            if not destination.resolve().is_relative_to(root):
+                raise ValueError("Share source member escapes the sealed workspace")
+            destination.parent.mkdir(parents=True,exist_ok=True)
+            destination.write_bytes(archive.read(name))
+    return old_hashes, master, symbols
+
+
+def verify_issuer(strategy, root, symbol, last, target):
+    from scripts.share_change_source import refresh_share_change, verify_share_cache
+
+    share=root/".microcap_index_cache/share_change"/f"{symbol}.csv"
+    state=root/".microcap_index_cache/share_sources"/f"{symbol}.json"
+    cutoff=min(target,last) if last else target
+    try:
+        previous=json.loads(state.read_bytes())["query_end"]
+        if previous < cutoff:
+            refresh_share_change(root=root,symbol=symbol,cache_path=share,as_of=cutoff,allow_network=True)
+        current=json.loads(state.read_bytes())["query_end"]
+        if current < cutoff:
+            raise ValueError("Native share proof did not reach the issuer's required cutoff")
+        verified=verify_share_cache(root=root,symbol=symbol,as_of=current)
+        return dict(ok=True,symbol=symbol,required_cutoff=cutoff,proof=verified)
+    except Exception as exc:
+        return dict(ok=False,symbol=symbol,required_cutoff=cutoff,error=type(exc).__name__,
+                    reason=str(exc).splitlines()[0].split("https://")[0][:190])
+
+
+def publish_delta(root, evidence, previous, completed, symbols, shard, target):
+    selected={}
+    for item in completed:
+        symbol=item["symbol"]
+        proof=item["proof"]
+        selected[f".microcap_index_cache/share_change/{symbol}.csv"]=proof["candidate_sha256"]
+        selected.update({f".microcap_index_cache/share_sources/{name}":checksum
+                         for name,checksum in proof["source_files"].items()})
+    changes={name:digest for name,digest in selected.items() if previous.get(name)!=digest}
+    bundle=evidence/"share-delta.zip"
+    with ZipFile(bundle,"w",compression=ZIP_DEFLATED) as z:
+        for name,digest in sorted(changes.items()):
+            raw=(root/name).read_bytes()
+            if sha256(raw).hexdigest()!=digest:
+                raise ValueError("Share checkpoint member changed after native verification")
+            z.writestr(name,raw)
+        identity={"target":target,"archive_sha256":ARCHIVE_SHA,"shard":shard,"shard_count":SHARDS,
+                  "expected_symbols":symbols,"verified_symbols":[i["symbol"] for i in completed],"files":changes}
+        z.writestr("share-delta-manifest.json",json.dumps(identity,sort_keys=True))
+    with bundle.open("rb") as stream:
+        return file_digest(stream,"sha256").hexdigest(),len(changes)
+
+
+def main():
+    strategy, source, evidence = [Path(value).resolve() for value in sys.argv[1:4]]
+    shard=int(sys.argv[4])
+    if not 0<=shard<SHARDS:
+        raise ValueError("Share shard index outside the configured partition")
+    sys.path.insert(0,str(strategy))
+    from scripts.exchange_calendar import sessions_for_day
+    from scripts.scoped_cap_boundary import missing_active_coverage
+
+    sessions=sessions_for_day(date.fromisoformat(TARGET))
+    if date.fromisoformat(TARGET) not in sessions or datetime.now(timezone.utc)<datetime.fromisoformat(TARGET+"T15:00:00+08:00"):
+        raise ValueError("Share checkpoint target is not an independently closed session")
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
+        root=Path(temp).resolve()
+        previous,master,symbols=open_sources(source,root,shard)
+        delists={}
+        for symbol in symbols:
+            current=master.loc[symbol,"delist_date"]
+            if pd.notna(current):
+                delists[symbol]=max(day.isoformat() for day in sessions if day<date.fromisoformat(str(current)))
+        if "002731" in symbols:
+            universe=set(master.index)-{"002731"}
+            missing,reviewed=missing_active_coverage(strategy,master.reset_index(),TARGET,universe,set())
+            if "002731" in missing or not reviewed:
+                raise ValueError("Confirmed 002731 delisting evidence does not match the archived master")
+            delists["002731"]="2026-11-12"
+        proof={"shard":shard,"shards":SHARDS,"target":TARGET,"expected_symbols":len(symbols),
+               "verified_symbols":0,"unresolved":[],"started_at":datetime.now().astimezone().isoformat()}
+        completed=[]
+        deadline=time.monotonic()+165*60
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for offset in range(0,len(symbols),2):
+                if time.monotonic()>=deadline:
+                    break
+                pair=symbols[offset:offset+2]
+                futures=[pool.submit(verify_issuer,strategy,root,symbol,delists.get(symbol),TARGET) for symbol in pair]
+                current=[future.result() for future in futures]
+                completed.extend(item for item in current if item["ok"])
+                proof["unresolved"].extend(item for item in current if not item["ok"])
+                proof["verified_symbols"]=len(completed)
+                if (offset%20==0 or proof["unresolved"]):
+                    (evidence/"share-report.json").write_text(json.dumps(proof,indent=2))
+                last=proof["unresolved"][-3:]
+                if len(last)==3 and all("429" in x["reason"] or "403" in x["reason"] for x in last):
+                    break
+        digest, files=publish_delta(root,evidence,previous,completed,symbols,shard,TARGET)
+        proof.update(delta_sha256=digest,changed_files=files,
+                     status="verified" if len(completed)==len(symbols) else "partial",
+                     unattempted_symbols=len(symbols)-len(completed)-len(proof["unresolved"]),
+                     finished_at=datetime.now().astimezone().isoformat())
+        (evidence/"share-report.json").write_text(json.dumps(proof,indent=2))
+    return 0 if proof["status"]=="verified" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
