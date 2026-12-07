@@ -86,4 +86,12 @@ def restore_metadata_checkpoint(strategy, scratch, evidence, bundle, expected_sh
     proof = dict(report["notice_resume"], resumed_metadata_checkpoint_sha256=expected_sha)
     (evidence / "approved-issuer-overlay.json").write_text(json.dumps(report["issuer"],indent=2))
     (evidence / "notice-resume.json").write_text(json.dumps(proof,indent=2))
+    count = sum(name.startswith(".microcap_index_cache/security_meta/") for name in report["files"])
+    if count != report["notice_resume"]["metadata_refresh"]["verified_symbols"]:
+        raise ValueError("Restored metadata checkpoint misses a verified issuer")
+    (evidence / "metadata-checkpoint.json").write_text(json.dumps({
+        "sha256": expected_sha, "metadata_symbols": count, "native_files": len(report["files"]),
+        "target": target, "approved_packet_sha256": APPROVED_PACKET_SHA,
+        "restored_and_read_back": True,
+    },indent=2))
     return proof
