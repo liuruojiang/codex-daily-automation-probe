@@ -11,7 +11,8 @@ import tempfile
 import time
 
 import pandas as pd
-from stock_source_probe import ARCHIVE_SHA, TARGET
+ARCHIVE_SHA = "7b9aafe2c8550c64ee6b203cd82702e95283c8d1ef01242c0d53ec8aeef0b01d"
+TARGET = "2026-12-04"
 
 SHARDS = 12
 

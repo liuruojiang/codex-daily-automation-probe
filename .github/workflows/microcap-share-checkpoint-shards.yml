@@ -1,7 +1,7 @@
 name: Microcap isolated share checkpoints
 on:
   push:
-    branches: [codex/microcap-cloud-share-shards-20261207]
+    branches: [codex/microcap-cloud-share-shards-20261207-r2]
 permissions:
   contents: read
 jobs:
