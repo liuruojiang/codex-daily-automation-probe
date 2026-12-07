@@ -133,7 +133,7 @@ class Trial:
         self.evidence = evidence
         self.scratch = scratch
         self.record = {
-            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-diagnostic", "mode": mode,
+            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-resume", "mode": mode,
             "runner_admitted_at": now().isoformat(), "status": "incomplete",
             "sending": "skipped", "orders_placed": False, "production_writes": False,
             "strategy_sha": revision(strategy), "automation_sha": revision(automation), "stages": [],
@@ -281,7 +281,7 @@ class Trial:
         self.save()
         # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
         admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
-        remaining = 300 * 60 - (now() - admitted).total_seconds()
+        remaining = 275 * 60 - (now() - admitted).total_seconds()
         require(remaining > 0, "Hosted runner cold-rebuild budget is exhausted before native start")
         self.py("native_explicit_cold_rebuild", Path(__file__).resolve(), "--cold-rebuild",
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=remaining)
@@ -357,6 +357,8 @@ def cold_rebuild(strategy, automation, evidence, scratch):
     before = [Path(args.index_csv), Path(args.costed_nav_csv), paths["panel_shadow"],
               paths["proxy_meta"], paths["proxy_members"], paths["proxy_turnover"]]
     require(not any(p.exists() for p in before), "Cold rebuild received an existing computed base")
+    from resume_cold_base import install_review_and_resume
+    resumed = install_review_and_resume(strategy, evidence, scratch, args, v20)
     report = state.refresh_state(strategy, max_workers=8, allow_full_rebuild=True, max_anchor_age_days=None)
     require(report.get("ok") is True, str(report.get("errors", "Native cold recovery failed")))
     require(all(report["anchor_dates"][x] == ANCHOR for x in ("proxy_index","costed_nav","panel_shadow")), "Wrong rebuilt anchors")
@@ -370,6 +372,7 @@ def cold_rebuild(strategy, automation, evidence, scratch):
     outputs.update(turnover=t, historical_members=m)
     write(evidence / "cold-native.json", {"ok": True, "anchors": report["anchor_dates"], "verified_outputs": outputs,
           "official_publication": False, "cold_mode": "native_explicit_full_rebuild",
+          "notice_recovery": resumed,
           "source_completion_session": ANCHOR})
     print("END native cold_rebuild", flush=True)
 

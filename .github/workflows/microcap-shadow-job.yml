@@ -64,6 +64,12 @@ jobs:
           mkdir -p evidence
           cp "$RUNNER_TEMP/shadow-runner-admitted.txt" evidence/runner-admitted.txt
           python -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46 baostock==0.9.1 requests matplotlib
+      - name: Restore exact source observation from the isolated collector
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/notice-observation"
+          gh run download 47733462996 --repo liuruojiang/codex-daily-automation-probe --name microcap-shadow-20261207-notice-recovery-evidence --dir "$RUNNER_TEMP/notice-observation"
       - name: Run shadow stage on the actual market clock
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -72,7 +78,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-shadow-20261207-raw-diagnostic-evidence
+          name: microcap-shadow-20261207-raw-resume-evidence
           path: evidence/
           if-no-files-found: error
           retention-days: 14
