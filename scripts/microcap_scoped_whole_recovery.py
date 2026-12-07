@@ -21,6 +21,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from contextlib import contextmanager
+from time import perf_counter
 
 from prepare_microcap_local import atomic, encode
 from restore_microcap_verified_state import api_request, StripCrossOriginAuthRedirectHandler
@@ -294,10 +296,21 @@ def native_stage(label,code,args,work):
     if process.returncode:raise RecoveryError('native_'+label+'_failed')
 
 
+@contextmanager
+def elapsed(timings, stage):
+    started = perf_counter()
+    try:
+        yield
+    finally:
+        timings[stage] = round(perf_counter() - started, 3)
+
+
 def restore_bundle(root,bundle,runtime_sha,not_after,work,*,expected=None,verify_installed_files=False,
                    prior_acceptance=None, exact_native_release=False):
     root,bundle,work=Path(root).resolve(),Path(bundle).resolve(),Path(work).resolve()
-    identity=bundle_identity(bundle,runtime_sha,not_after,prior_acceptance is not None)
+    timings = {}
+    with elapsed(timings, "archive_identity_and_hash"):
+        identity=bundle_identity(bundle,runtime_sha,not_after,prior_acceptance is not None)
     streams = identity.pop('streams', None)
     if expected is not None and (identity['bundle_sha256'],identity['seed_date'])!=expected:
         raise RecoveryError('pinned_inner_bundle_identity_invalid')
@@ -308,20 +321,25 @@ def restore_bundle(root,bundle,runtime_sha,not_after,work,*,expected=None,verify
         ('runtime_sha', 'source_manifest_release_sha', 'seed_date', 'source_manifest_sha256', 'bundle_sha256'))
     if matched_acceptance and streams != prior_acceptance['streams']:
         raise RecoveryError('archive_acceptance_streams_differ_from_original_manifest')
-    native_stage('source-release',VERIFY,[root,runtime_sha,identity['source_manifest_release_sha']],work)
+    with elapsed(timings, "verify_source_runtime"):
+        native_stage('source-release',VERIFY,[root,runtime_sha,identity['source_manifest_release_sha']],work)
     installed_mode='sha256' if verify_installed_files or matched_acceptance else 'native'
-    native_stage('whole-restore',RESTORE,
-                 [root,bundle,identity['seed_date'],work/'native-restore.json',Path(__file__).resolve().parent,installed_mode],work)
+    with elapsed(timings, "extract_and_check_installed_files"):
+        native_stage('whole-restore',RESTORE,
+                     [root,bundle,identity['seed_date'],work/'native-restore.json',Path(__file__).resolve().parent,installed_mode],work)
     restored=json.loads((root/MANIFEST).read_bytes())
     actual=restored.get('release_sha','')
     if re.fullmatch('[0-9a-f]{40}',str(actual)) is None:raise RecoveryError('restored_release_identity_invalid')
-    native_stage('restored-release',VERIFY,[root,runtime_sha,actual],work)
-    if file_sha(bundle)!=identity['bundle_sha256']:raise RecoveryError('whole_bundle_changed_during_restore')
+    with elapsed(timings, "verify_restored_runtime"):
+        native_stage('restored-release',VERIFY,[root,runtime_sha,actual],work)
+    with elapsed(timings, "recheck_original_archive_hash"):
+        if file_sha(bundle)!=identity['bundle_sha256']:raise RecoveryError('whole_bundle_changed_during_restore')
     if matched_acceptance:
         identity['prior_archive_acceptance_sha256'] = prior_acceptance['proof_sha256']
     return dict(identity,restored=True,restored_manifest_release_sha=actual,
                 native_restore=json.loads((work/'native-restore.json').read_bytes()),
-                historical_release_files_equivalent=True,freshness='verified_archive_only_requires_current_refresh')
+                historical_release_files_equivalent=True,freshness='verified_archive_only_requires_current_refresh',
+                native_timings_seconds=timings)
 
 
 def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,fallback_sha256=None,
@@ -358,18 +376,23 @@ def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,
     if actual!=runtime_sha:raise RecoveryError('checkout_differs_from_exact_runtime')
     bundle.parent.mkdir(parents=True,exist_ok=True)
     work=Path(tempfile.mkdtemp(prefix='scoped-whole-recovery-',dir=bundle.parent))
-    source=dict(runtime_sha=runtime_sha,repository=REPOSITORY,restored=False,fallback_used=False,work_directory=str(work))
+    started = perf_counter()
+    timings = {}
+    source=dict(runtime_sha=runtime_sha,repository=REPOSITORY,restored=False,fallback_used=False,
+                work_directory=str(work), timings_seconds=timings)
     try:
         item = None
         if exact_release_date is None:
-            item = fetch_pinned(token,runtime_sha,artifact_id) if pinned else fetch_latest(token,runtime_sha)
+            with elapsed(timings, "archive_metadata_lookup"):
+                item = fetch_pinned(token,runtime_sha,artifact_id) if pinned else fetch_latest(token,runtime_sha)
         transport, old_artifact = {}, None
         if item is not None:
             source.update(source='published_scoped_whole_artifact', source_run=item['workflow_run']['id'],
                           artifact_id=item['id'], artifact_name=item['name'], producer_head_sha=item['producer_head_sha'])
             if item.get('publication_acceptance'):
                 source['publication_acceptance'] = item['publication_acceptance']
-            downloaded, transport = download_artifact(item, token, work)
+            with elapsed(timings, "artifact_transfer_and_outer_verification"):
+                downloaded, transport = download_artifact(item, token, work)
             if minimum_release_date is not None:
                 identity = bundle_identity(downloaded, runtime_sha, not_after)
                 if identity["seed_date"] < minimum_release_date:
@@ -391,7 +414,8 @@ def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,
             source.update(source='explicit_release_seed', fallback_used=exact_release_date is None,
                           fallback_reason=reason, seed_url=fallback_url, seed_sha256=fallback_sha256)
             downloaded = work / BUNDLE_NAME
-            stream_download(fallback_url, downloaded, expected_sha=fallback_sha256)
+            with elapsed(timings, "release_transfer_and_hash"):
+                stream_download(fallback_url, downloaded, expected_sha=fallback_sha256)
         # Preserve the original bytes and manifest release identity. No repack.
         os.replace(downloaded,bundle)
         expected={'expected':(expected_bundle_sha256,expected_archive_date)} if pinned else {}
@@ -402,11 +426,14 @@ def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,
             expected['verify_installed_files']=True
         if prior_acceptance is not None:
             expected['prior_acceptance'] = prior_acceptance
-        result=dict(source,**transport,**restore_bundle(root,bundle,runtime_sha,not_after,work,**expected),
-                    status='scoped_whole_restore_verified')
+        with elapsed(timings, "native_restore_total"):
+            installed = restore_bundle(root,bundle,runtime_sha,not_after,work,**expected)
+        timings["total"] = round(perf_counter() - started, 3)
+        result=dict(source,**transport,**installed,status='scoped_whole_restore_verified')
         atomic(receipt,encode(result))
         return result
     except Exception as exc:
+        timings["total"] = round(perf_counter() - started, 3)
         failure=dict(source,status='failed',error_code=str(exc) if isinstance(exc,RecoveryError) else type(exc).__name__)
         atomic(receipt,encode(failure))
         raise RecoveryError(failure['error_code']) from None
