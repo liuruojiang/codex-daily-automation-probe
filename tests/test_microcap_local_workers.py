@@ -105,3 +105,80 @@ def test_orderly_stop_persists_accurate_status_instead_of_stale_running(tmp_path
     result=json.loads((tmp_path/'runs/2026-11-09/progress.json').read_bytes())
     assert result['status']=='interrupted_after_symbol' and result['processed']==result['complete']==2
     assert result['worker_exit_codes']==[2,2] and result['reused_stages']==6
+
+
+def test_worker_replace_retries_same_temp_without_rebuilding_receipt(tmp_path, monkeypatch):
+    import prepare_microcap_local as store
+
+    original_replace = store.os.replace
+    attempts = []
+    target = tmp_path / "worker-0.json"
+    target.write_text("old", encoding="utf-8")
+
+    def replace_once(source, destination):
+        attempts.append((source, destination))
+        if len(attempts) == 1:
+            error = PermissionError("sharing conflict")
+            error.winerror = 5
+            raise error
+        return original_replace(source, destination)
+
+    monkeypatch.setattr(store.os, "replace", replace_once)
+    monkeypatch.setattr(store.time, "sleep", lambda _delay: None)
+    workers.write_worker_status(target, {"status": "complete"})
+    assert attempts[0] == attempts[1]
+    assert workers.read_worker_status(target) == {"status": "complete"}
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_worker_replace_does_not_retry_posix_access_denied(tmp_path, monkeypatch):
+    import prepare_microcap_local as store
+
+    def denied(*_):
+        raise PermissionError("permanent denial without Windows contention")
+
+    monkeypatch.setattr(store.os, "replace", denied)
+    monkeypatch.setattr(store.time, "sleep", lambda _: pytest.fail("unexpected access retry"))
+    with pytest.raises(PermissionError, match="permanent denial"):
+        workers.write_worker_status(tmp_path/"worker-0.json", {})
+
+
+@pytest.mark.parametrize("second_attempt_fails", [False, True])
+def test_worker_resumes_only_failed_slot_once_on_original_dispatch(tmp_path, monkeypatch, second_attempt_fails):
+    import json
+
+    context = {"target": "2026-12-04", "scope_sha256": "f"*64}
+    spawned = []
+
+    def process(args, **_):
+        slot, path = int(args[-2]), Path(args[-1])
+        dispatch = json.loads(path.read_bytes())["dispatch_id"]
+        spawned.append((slot, dispatch))
+        exit_code = (workers.PROGRESS_WRITE_CONTENDED
+                     if slot == 0 and (len(spawned) == 1 or second_attempt_fails) else 0)
+        finished = exit_code == 0
+        (path.parent/f"worker-{slot}.json").write_bytes(encode(
+            dict(status="complete" if finished else "running", context=context,
+                 dispatch_id=dispatch, processed=150 if finished else 42,
+                 complete=150 if finished else 42, failures={}, reused_stages=126 if slot == 0 else 0)))
+
+        class Child:
+            returncode = exit_code
+            def poll(self):
+                return self.returncode
+        return Child()
+
+    monkeypatch.setattr(workers.subprocess, "Popen", process)
+    symbols = [f"{i:06d}" for i in range(300)]
+    if second_attempt_fails:
+        with pytest.raises(RuntimeError, match="worker stopped"):
+            workers.run_workers(tmp_path/"runtime", tmp_path, symbols, context)
+    else:
+        final = workers.run_workers(tmp_path/"runtime", tmp_path, symbols, context)
+        assert final["processed"] == final["complete"] == 300
+    assert [slot for slot, _ in spawned] == [0, 1, 0]
+    assert len({dispatch for _,dispatch in spawned}) == 1
+    receipt = tmp_path / "runs" / context["target"] / f"worker-0-resume-{spawned[0][1]}.json"
+    evidence = json.loads(receipt.read_bytes())
+    assert evidence["reason"] == "progress_replace_contended"
+    assert evidence["previous"]["processed"] == 42
