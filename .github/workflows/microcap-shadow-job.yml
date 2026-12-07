@@ -72,7 +72,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-shadow-20261207-${{ inputs.mode }}-evidence
+          name: microcap-shadow-20261207-raw-diagnostic-evidence
           path: evidence/
           if-no-files-found: error
           retention-days: 14

@@ -82,9 +82,26 @@ def classify_log(path):
     # Public evidence contains only bounded failure classifications, not payloads or request headers.
     markers = set()
     last_phases = []
+    source_hosts = set()
+    native_frames = set()
+    exception_classes = set()
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
-            phase_match = re.search(r"(?:START native |top100-refresh\] )([a-zA-Z0-9_-]+)", line)
+            source_hosts.update(host.lower() for host in re.findall(
+                r"(?i)(?<![a-z0-9._-])(?:[a-z0-9_-]+\.)+(?:cninfo\.com\.cn|szse\.cn|sse\.com\.cn|sina\.com\.cn|eastmoney\.com|baostock\.com|sohu\.com|qq\.com|10jqka\.com\.cn|akshare\.xyz)\b", line
+            ))
+            frame = re.search(r'File "[^"]*[/\\]([a-zA-Z0-9_]+\.py)", line \d+, in ([a-zA-Z0-9_<>]+)', line)
+            if frame and frame[1] in {
+                "st_notice_evidence.py", "st_notice_refresh.py",
+                "st_metadata_refresh.py", "realtime_state_bundle.py",
+                "run_top100_v1_6_v1_8_realtime_signals.py",
+                "collect_member_daily_inputs.py", "share_change_source.py",
+            }:
+                native_frames.add(f"{frame[1]}:{frame[2]}")
+            exception_classes.update(re.findall(
+                r"\b(HTTPError|StNoticeEvidenceError|ConnectionError|RemoteDisconnected|RuntimeError|Timeout|ValueError)\s*:", line
+            ))
+            phase_match = re.search(r"(?:START native |top100-refresh\] |realtime-state\] phase=)([a-zA-Z0-9_-]+)", line)
             if phase_match:
                 last_phases.append(phase_match.group(1))
                 last_phases = last_phases[-15:]
@@ -99,7 +116,13 @@ def classify_log(path):
             }.items():
                 if re.search(pattern, line, re.I):
                     markers.add(tag)
-    return sorted(markers), last_phases
+    return {
+        "failure_classifications": sorted(markers),
+        "native_last_phases": last_phases,
+        "allowlisted_source_hosts": sorted(source_hosts),
+        "exception_classes": sorted(exception_classes),
+        "native_frames": sorted(native_frames),
+    }
 
 
 class Trial:
@@ -110,7 +133,7 @@ class Trial:
         self.evidence = evidence
         self.scratch = scratch
         self.record = {
-            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "r2", "mode": mode,
+            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-diagnostic", "mode": mode,
             "runner_admitted_at": now().isoformat(), "status": "incomplete",
             "sending": "skipped", "orders_placed": False, "production_writes": False,
             "strategy_sha": revision(strategy), "automation_sha": revision(automation), "stages": [],
@@ -155,7 +178,7 @@ class Trial:
         finally:
             item.update(completed_at=now().isoformat(), seconds=time.monotonic()-start)
             if path.is_file() and item.get("exit_code") != 0:
-                item["failure_classifications"], item["native_last_phases"] = classify_log(path)
+                item.update(classify_log(path))
             self.save()
         return path
 
@@ -258,7 +281,7 @@ class Trial:
         self.save()
         # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
         admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
-        remaining = 350 * 60 - (now() - admitted).total_seconds()
+        remaining = 300 * 60 - (now() - admitted).total_seconds()
         require(remaining > 0, "Hosted runner cold-rebuild budget is exhausted before native start")
         self.py("native_explicit_cold_rebuild", Path(__file__).resolve(), "--cold-rebuild",
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=remaining)
