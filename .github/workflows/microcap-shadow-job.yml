@@ -87,3 +87,14 @@ jobs:
           path: evidence/
           if-no-files-found: error
           retention-days: 14
+
+
+      - name: Preserve the verified isolation-only cold state archive
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-shadow-20261207-rebuilt-cold-base
+          path: ${{ runner.temp }}/rebuilt-cold-base.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

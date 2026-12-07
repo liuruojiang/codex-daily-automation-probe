@@ -6,7 +6,40 @@ permissions:
   contents: read
   actions: read
 jobs:
+
+  await-full-share-checkpoint:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    steps:
+      - name: Wait for the exact existing 603282 source continuation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import time
+
+          deadline = time.monotonic() + 80 * 60
+          while time.monotonic() < deadline:
+              result = subprocess.run(["gh", "run", "view", "47752654417", "-R", os.environ["GITHUB_REPOSITORY"],
+                                       "--json", "headSha,status,conclusion"], capture_output=True, text=True)
+              if result.returncode == 0:
+                  state = json.loads(result.stdout)
+                  if state["headSha"] != "3fc1b4590b1fd087465c25a71edc2d93c377f14b":
+                      raise SystemExit("Share continuation does not match the isolated commit")
+                  if state["status"] == "completed":
+                      if state["conclusion"] != "success":
+                          raise SystemExit("The existing share continuation did not clear its native source checks")
+                      break
+              time.sleep(30)
+          else:
+              raise SystemExit("The share continuation has not cleared within this admission window")
+          PY
   diagnose-and-rebuild:
+    needs: await-full-share-checkpoint
     if: github.event.created && github.run_attempt == 1
     uses: ./.github/workflows/microcap-shadow-job.yml
     with:
@@ -15,3 +48,54 @@ jobs:
       strategy: 1c67da62445f1252deeffe5e1ed887f8625e2096
       automation: 0f31ab856c6c57ab5caa3600e06eeba6815eef47
       timeout_minutes: 335
+
+
+  verify-received-package:
+    needs: diagnose-and-rebuild
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: "1"
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: 1c67da62445f1252deeffe5e1ed887f8625e2096
+          path: strategy
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/codex-daily-automation-probe
+          ref: 0f31ab856c6c57ab5caa3600e06eeba6815eef47
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Bootstrap the independent receiver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p evidence "$RUNNER_TEMP/pack-source" "$RUNNER_TEMP/pack"
+          python -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46 baostock==0.9.1 requests matplotlib
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name microcap-shadow-20261207-raw-gated-fixed-close-evidence --dir "$RUNNER_TEMP/pack-source"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name microcap-shadow-20261207-rebuilt-cold-base --dir "$RUNNER_TEMP/pack"
+          curl --fail --location --max-time 180 --output "$RUNNER_TEMP/original.zip" 'https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261202-1c67da62/microcap-whole-delivery-state-20261202-1c67da62.zip'
+      - name: Restore and validate the cold archive on this separate runner
+        run: |
+          date +'%Y-%m-%dT%H:%M:%S%:z' > evidence/receiver-started-at.txt
+          python -B shadow.py --verify-received-cold strategy automation evidence "$RUNNER_TEMP/pack/rebuilt-cold-base.zip" "$RUNNER_TEMP/pack-source" "$RUNNER_TEMP/original.zip"
+          date +'%Y-%m-%dT%H:%M:%S%:z' > evidence/receiver-finished-at.txt
+      - name: Preserve independent recovery verification
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-shadow-20261207-cold-independent-receiver
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14

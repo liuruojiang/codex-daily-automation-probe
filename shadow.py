@@ -319,7 +319,7 @@ class Trial:
         self.save()
         # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
         admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
-        remaining = 325 * 60 - (now() - admitted).total_seconds()
+        remaining = 312 * 60 - (now() - admitted).total_seconds()
         require(remaining > 0, "Hosted runner cold-rebuild budget is exhausted before native start")
         self.py("native_explicit_cold_rebuild", Path(__file__).resolve(), "--cold-rebuild",
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=remaining)
@@ -335,6 +335,10 @@ class Trial:
         require(acceptance.get("ok") is True, "Independent cold base acceptance did not pass")
         self.record["cold_native"] = result
         self.record["independent_acceptance"] = acceptance
+        if fixed_archive:
+            self.py("native_dated_repackage", Path(__file__).resolve(), "--pack-cold",
+                    self.strategy, self.automation, self.evidence, timeout=1200)
+            self.record["repacked_base"] = read(self.evidence / "cold-package.json")
         self.record["status"] = "raw_to_base_rebuilt_and_validated"
 
 
@@ -430,7 +434,12 @@ def cold_rebuild(strategy, automation, evidence, scratch):
         from apply_reviewed_lifecycle import apply_reviewed_delisting
         v20._sync_embedded_base_config()
         print("[realtime-state] phase=bind_confirmed_exchange_delisting", flush=True)
+        from approved_suspension import bind_cached_only_stock_gate, install_verified_suspension
+        official_suspension = install_verified_suspension(strategy, ANCHOR)
         apply_reviewed_delisting(strategy, scratch, evidence, ANCHOR, v20.base_mod.freq_mod)
+        from approved_suspension import rebuild_suspension_metadata
+        rebuild_suspension_metadata(strategy, scratch, evidence, ANCHOR, v20.base_mod.freq_mod, official_suspension)
+        bind_cached_only_stock_gate(strategy, ANCHOR, official_suspension)
     if share_checkpoints:
         from archived_share_view import bind_completed_share_sources
         bind_completed_share_sources(strategy, v20, ANCHOR)
@@ -516,6 +525,69 @@ def independently_accept_cold(strategy, automation, evidence, scratch):
         "historical_files": parity, "production_writes": False,
     })
 
+def pack_cold_base(strategy, automation, evidence):
+    import_strategy(strategy, automation)
+    install_cold_share_review()
+    from scripts.realtime_state_bundle import pack_state
+
+    sources = {
+        "outputs/shadow_cold_issuer_receipt.json": evidence / "approved-issuer-overlay.json",
+        "outputs/shadow_cold_admitted_sources.json": evidence / "accepted-stage-inputs.json",
+    }
+    for relative, origin in sources.items():
+        shutil.copyfile(origin, strategy / relative)
+    bundle = Path(os.environ["RUNNER_TEMP"]) / "rebuilt-cold-base.zip"
+    payload = pack_state(strategy, bundle, None, extra_files=sources, archive_session=date.fromisoformat(ANCHOR))
+    require(payload["ok"] is True and bundle.is_file(), "Native fixed-date cold packaging failed: " +
+            str(payload.get("errors", [])[:4]))
+    write(evidence / "cold-package.json", {"ok": True, "archive_session": ANCHOR,
+          "scope": "isolated_fixed_dated_base_state_only", "bytes": bundle.stat().st_size,
+          "sha256": digest(bundle), "package": bundle.name, "current_signal_ready": False})
+
+
+def install_cold_share_review():
+    from isolated_share_reviews import bind_verified_zero_total_event
+    bind_verified_zero_total_event()
+
+
+def verify_received_cold_package(strategy, automation, evidence, bundle, source_evidence, original):
+    import_strategy(strategy, automation)
+    install_cold_share_review()
+    from scripts.realtime_state_bundle import restore_state, validate_archive_state, validate_reference_summary
+
+    receipt = read(source_evidence / "cold-package.json")
+    require(receipt["archive_session"] == ANCHOR and bundle.stat().st_size == receipt["bytes"]
+            and digest(bundle) == receipt["sha256"] and not receipt["current_signal_ready"],
+            "Cold archive differs from the independently fetched producer receipt")
+    require(digest(original) == ARCHIVE_SHA, "Original approved parity source differs")
+    restored = restore_state(strategy, bundle, None)
+    require(restored["ok"] is True, "Native receiver failed: " + str(restored.get("errors", [])[:4]))
+    require((strategy / "outputs/shadow_cold_issuer_receipt.json").read_bytes() ==
+            (source_evidence / "approved-issuer-overlay.json").read_bytes(),
+            "Native receiver did not restore the exact six-document approval receipt")
+    require((strategy / "outputs/shadow_cold_admitted_sources.json").read_bytes() ==
+            (source_evidence / "accepted-stage-inputs.json").read_bytes(),
+            "Native receiver did not restore the exact ledger of source checkpoints")
+    anchor = date.fromisoformat(ANCHOR)
+    archived = validate_archive_state(strategy, anchor)
+    errors = validate_reference_summary(strategy, anchor)
+    require(archived["ok"] is True and not errors and not archived["current_signal_ready"],
+            "Received archive's native fixed-session validation failed: " + str((archived["errors"] + errors)[:4]))
+
+    from cold_market_metadata import check_archived_outputs
+    import microcap_top100_mom16_biweekly_live_v2_0 as v20
+    os.chdir(strategy)
+    args = v20._build_base_args()
+    paths = v20.base_mod.build_output_paths(v20.base_mod.DEFAULT_OUTPUT_PREFIX)
+    parity = check_archived_outputs(strategy, original.parent,
+        [(args.index_csv, "date"), (args.costed_nav_csv, "date"),
+         (paths["proxy_members"], "rebalance_date"), (paths["proxy_effective_members"], "as_of_date"),
+         (paths["proxy_turnover"], "rebalance_date")], date.fromisoformat("2026-12-02"), evidence)
+    write(evidence / "accepted-received-cold-base.json", {"ok": True, "archive_session": ANCHOR,
+          "scope": "isolated_fixed_dated_base_state_only", "package": receipt, "anchor_dates": archived["anchor_dates"],
+          "independent_archived_history": parity, "production_writes": False, "current_signal_ready": False})
+
+
 def main():
     mode = sys.argv[1]
     strategy, automation, evidence = [Path(a).resolve() for a in sys.argv[2:5]]
@@ -525,6 +597,10 @@ def main():
         return cold_rebuild(strategy, automation, evidence, Path(sys.argv[5]))
     if mode == "--accept-cold":
         return independently_accept_cold(strategy, automation, evidence, Path(sys.argv[5]))
+    if mode == "--pack-cold":
+        return pack_cold_base(strategy, automation, evidence)
+    if mode == "--verify-received-cold":
+        return verify_received_cold_package(strategy, automation, evidence, *(Path(n).resolve() for n in sys.argv[5:]))
     import_strategy(strategy, automation)
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="microcap-shadow-", dir=os.environ["RUNNER_TEMP"]) as d:

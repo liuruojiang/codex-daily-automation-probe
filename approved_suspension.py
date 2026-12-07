@@ -17,6 +17,7 @@ TARGET = "2026-12-04"
 LAST_TRADE = "2026-10-28"
 HALTED_FROM = "2026-10-29"
 ARCHIVE_SHA = "7b9aafe2c8550c64ee6b203cd82702e95283c8d1ef01242c0d53ec8aeef0b01d"
+SUSPENSION_PROOF_SHA = "3ded862a07002b0086fd47718f67450289633ae2eb9b3b6218887ee9c2e0e678"
 DOCUMENTS = {
     "halt.html": {
         "url": "https://epaper.cs.com.cn/zgzqb/html/2026-10/29/nw.D110000zgzqb_20261029_7-B020.htm",
@@ -128,6 +129,61 @@ def apply_suspension(strategy, directory, target):
         "exchange": "SSE", "documents": DOCUMENTS,
         "exchange_decision_url": "https://www.sse.com.cn/disclosure/announcement/listing/stock/c/c_20261127_10839297.shtml",
     }
+
+
+def install_verified_suspension(strategy, target):
+    source = Path(os.environ["MICROCAP_SUSPENSION_CHECKPOINT"])
+    expected = json.loads(source.read_bytes())
+    if fingerprint(source) != SUSPENSION_PROOF_SHA:
+        raise ValueError("The admitted standalone suspension receipt has changed")
+    actual = apply_suspension(strategy, source.parent / "issuer-documents", target)
+    if {**actual, "source_archive_sha256": ARCHIVE_SHA} != {**expected, "suspended_sessions": tuple(expected["suspended_sessions"])}:
+        raise ValueError("The native suspension readback disagrees with the independently obtained receipt")
+    return actual
+
+
+def rebuild_suspension_metadata(strategy, scratch, evidence, target, frequency, proof):
+    from cold_market_metadata import build_frozen_metadata
+
+    destination = scratch / "suspension-security-meta"
+    build_frozen_metadata(strategy, frequency, target, destination, [SYMBOL], evidence)
+    cache = strategy / ".microcap_index_cache"
+    candidate = destination / (SYMBOL + ".json")
+    metadata = json.loads(candidate.read_bytes())
+    if metadata["delist_date"] != target or metadata["last_trade_date"] != LAST_TRADE:
+        raise ValueError("The native metadata dates disagree with the official delisting interval")
+    candidate.replace(cache / "security_meta" / candidate.name)
+    (evidence / "verified-suspension-consumed.json").write_bytes(json_bytes(proof))
+
+
+def bind_cached_only_stock_gate(strategy, target, proof):
+    from scripts import stock_daily_inputs
+    from scripts.tradeability_evidence import enrich_price_with_trade_status
+
+    native = stock_daily_inputs._one
+
+    def verify(root, symbol, request_target, sessions, master, provider, allow_network, force_source_query):
+        if Path(root).resolve() != strategy.resolve() or request_target != target or force_source_query:
+            raise ValueError("Cold archive attempted a stock read outside the admitted root or date")
+        if symbol != SYMBOL:
+            return native(root, symbol, target, sessions, master, provider, False, False)
+        cache = strategy / ".microcap_index_cache"
+        raw = cache / "prices_raw" / (symbol + ".csv")
+        sidecar = cache / "trade_status" / (symbol + ".json")
+        if (fingerprint(raw) != proof["raw_sha256"] or fingerprint(sidecar) != proof["sidecar_sha256"]
+                or fingerprint(cache / "security_master.csv") != master.attrs["source_sha256"]):
+            raise ValueError("The proved 688121 native source inputs changed")
+        price = pd.read_csv(raw, parse_dates=["date"])
+        output = enrich_price_with_trade_status(root=strategy, symbol=symbol, raw_path=raw, price=price,
+                                                 master=master, trading_dates=sessions, require_evidence=True)
+        tail = output.loc[output.date >= HALTED_FROM]
+        if (tuple(tail.date.dt.strftime("%Y-%m-%d")) != proof["suspended_sessions"]
+                or not tail.tradestatus.eq(0).all() or not tail.close_raw.eq(proof["last_close"]).all()):
+            raise ValueError("The earlier official suspension proof did not survive consumption")
+        return {"symbol": symbol, "status": proof["status"], "target": target,
+                "raw_sha256": proof["raw_sha256"], "sidecar_sha256": proof["sidecar_sha256"]}
+
+    stock_daily_inputs._one = verify
 
 
 def extract_seed(source, root):

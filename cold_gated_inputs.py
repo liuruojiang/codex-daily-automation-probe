@@ -6,9 +6,12 @@ import os
 import subprocess
 import time
 
+from approved_suspension import ARCHIVE_SHA, SUSPENSION_PROOF_SHA, SYMBOL, verify_documents
+
 REPO = "liuruojiang/codex-daily-automation-probe"
 TARGET = "2026-12-04"
 STOCK_RUN = "47745742750"
+STOCK_SHA = "96a8e30f1ce35c2efb4603f645740aa2663d141f5d0d893db646e87b7e98bd49"
 SHARE_RUN = "47748713053"
 
 
@@ -49,10 +52,22 @@ def main():
         raise ValueError("Whole-market metadata checkpoint is incomplete")
     stock = download(STOCK_RUN,"microcap-shadow-20261207-raw-stock-continuation-evidence",temp)
     stock_proof = read(stock/"stock-market-stage.json")
-    if (stock_proof["status"]!="native_full_stock_inputs_verified" or stock_proof["target"]!=TARGET
-            or stock_proof["verified_symbols"]!=5439 or stock_proof.get("unresolved")):
-        raise ValueError("Native stock prices and trade status did not pass all 5439 issuers")
-    stock_path = download(STOCK_RUN,"microcap-shadow-20261207-raw-stock-continuation-delta",temp)/"stock-input-delta.zip"
+    if (stock_proof["target"] != TARGET or stock_proof["requested_symbols"] != 5439
+            or stock_proof["verified_symbols"] != 5438
+            or [item["symbol"] for item in stock_proof["unresolved"]] != [SYMBOL]):
+        raise ValueError("The bulk price checkpoint must have precisely the one documented suspension exception")
+    stock_path = download(STOCK_RUN, "microcap-shadow-20261207-raw-stock-continuation-delta", temp) / "stock-input-delta.zip"
+    if digest(stock_path) != STOCK_SHA:
+        raise ValueError("Whole-market stock delta identity differs from the reviewed checkpoint")
+    suspension = download("47752830939", "microcap-shadow-20261207-688121-native-suspension", temp)
+    suspension_path = suspension / "native-suspension-proof.json"
+    official = read(suspension_path)
+    if (digest(suspension_path) != SUSPENSION_PROOF_SHA or official["target"] != TARGET
+            or official["symbol"] != SYMBOL or not official["raw_prices_unchanged"]
+            or official["source_archive_sha256"] != ARCHIVE_SHA
+            or official["status"] != "native_official_suspension_verified"):
+        raise ValueError("The standalone 688121 native check differs from the published receipt")
+    verify_documents(suspension / "issuer-documents")
     shares = []
     for index in range(12):
         if str(index) in spec["reviewed_replacements"]:
@@ -73,9 +88,10 @@ def main():
     shares_manifest.write_text(json.dumps(shares,indent=2))
     variables={
         "MICROCAP_METADATA_CHECKPOINT":metadata_path,
+        "MICROCAP_SUSPENSION_CHECKPOINT":suspension_path,
         "MICROCAP_METADATA_CHECKPOINT_SHA256":meta["sha256"],
         "MICROCAP_STOCK_DELTA":stock_path,
-        "MICROCAP_STOCK_DELTA_SHA256":digest(stock_path),
+        "MICROCAP_STOCK_DELTA_SHA256":STOCK_SHA,
         "MICROCAP_SHARE_CHECKPOINTS":shares_manifest,
     }
     with Path(os.environ["GITHUB_ENV"]).open("a",encoding="utf-8") as stream:
@@ -85,7 +101,8 @@ def main():
     out.mkdir(exist_ok=True)
     (out/"accepted-stage-inputs.json").write_text(json.dumps({
         "closed_target":TARGET,"metadata_sha256":meta["sha256"],"stock_checkpoint_sha256":variables["MICROCAP_STOCK_DELTA_SHA256"],
-        "verified_price_symbols":stock_proof["verified_symbols"],"share_partitions":len(shares),
+        "verified_price_symbols":stock_proof["verified_symbols"] + 1,"share_partitions":len(shares),
+        "official_suspension_run":47752830939,"official_suspension_sha256":SUSPENSION_PROOF_SHA,
         "approved_issuer_packet_sha256":meta["approved_packet_sha256"],
     },indent=2))
 

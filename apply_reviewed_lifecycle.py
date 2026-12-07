@@ -52,6 +52,7 @@ def apply_reviewed_delisting(strategy, scratch, evidence, target, frequency):
     try:
         for path in proposed:
             os.replace(prepared / ("new-" + path.name),path)
+        frequency.load_security_master.__globals__["_SECURITY_MASTER_MEMO"] = None
         destination = prepared / "security-meta"
         build_frozen_metadata(strategy,frequency,target,destination,[symbol],evidence)
         native_meta = json.loads((destination / (symbol + ".json")).read_bytes())
