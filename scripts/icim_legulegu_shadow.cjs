@@ -12,11 +12,22 @@ function validateDate(date, expectedDate) {
   if (date !== expectedDate) throw new Error("visible date " + date + " instead of " + expectedDate);
 }
 
-async function readPage(browser, spec, expectedDate) {
+async function loadDocument(page, url, retryNavigation) {
+  const options = { waitUntil: "domcontentloaded", timeout: 22000 };
+  try {
+    return await page.goto(url, options);
+  } catch (error) {
+    if (!retryNavigation || error.name !== "TimeoutError") throw error;
+    console.log("Retrying a navigation timeout for " + new URL(url).pathname);
+    return await page.goto(url, options);
+  }
+}
+
+async function readPage(browser, spec, expectedDate, retryNavigation = false) {
   const page = await browser.newPage({ locale: "zh-CN" });
   try {
     const url = "https://legulegu.com/stockdata/" + spec.slug;
-    const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 22000 });
+    const response = await loadDocument(page, url, retryNavigation);
     const status = response?.status() ?? 0;
     if (status !== 200 || page.url() !== url) {
       throw new Error("unexpected HTTP or destination (" + status + ")");
@@ -98,7 +109,7 @@ async function main() {
   try {
     for (const spec of pages) {
       try {
-        const observation = await readPage(browser, spec, expectedDate);
+        const observation = await readPage(browser, spec, expectedDate, production);
         (indices[spec.code] ??= {})[spec.field] = observation.value;
         console.log(spec.slug + ": HTTP " + observation.status + ", " + observation.date + ", " + spec.field + " verified");
       } catch (error) {
