@@ -1,0 +1,34 @@
+name: Microcap isolated archive listing inventory audit
+on:
+  push:
+    branches: [codex/microcap-cloud-listing-audit-20261207]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.event.created && github.run_attempt == 1
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Compare actual exchange listings with the exact frozen data inventory
+        run: |
+          mkdir -p evidence
+          python -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46
+          curl --fail --location --max-time 120 --output "$RUNNER_TEMP/original.zip" 'https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261202-1c67da62/microcap-whole-delivery-state-20261202-1c67da62.zip'
+          python -B master_cohort_audit.py "$RUNNER_TEMP/original.zip" evidence
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: microcap-shadow-20261207-listing-audit
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
