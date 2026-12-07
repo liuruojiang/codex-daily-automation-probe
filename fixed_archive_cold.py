@@ -1,11 +1,105 @@
 """Run the native cold building stages against a fixed, independently closed session."""
 from datetime import date
 from pathlib import Path
+from hashlib import sha256
+from io import BytesIO
+from zipfile import ZipFile
 import json
 import os
 import shutil
 
 from notice_recovery import sha_file
+
+
+# These two protected close events predate serialization of return_start_date.
+# Keep their archived representation; the exact implied date is verified below.
+LEGACY_CLOSE_EVENTS = {"2026-11-12", "2026-11-26"}
+
+
+def archived_table(root, scratch, path):
+    import pandas as pd
+
+    name = path.resolve().relative_to(root.resolve()).as_posix()
+    with ZipFile(scratch / "original.zip") as archive:
+        manifest = json.loads(archive.read("top100_realtime_state_manifest.json"))
+        matches = [item["sha256"] for item in manifest["files"] if item["path"] == name]
+        raw = archive.read(name)
+    if matches != [sha256(raw).hexdigest()]:
+        raise ValueError("Protected history file does not match its archive manifest: " + name)
+    return pd.read_csv(BytesIO(raw))
+
+
+def protect_archived_hedge_closes(root, scratch, base, panel_path, consumed):
+    import numpy as np
+    import pandas as pd
+
+    column = base.HEDGE_COLUMN
+    archived = archived_table(root, scratch, panel_path)
+    panel = pd.read_csv(panel_path)
+    for table in (archived, panel):
+        table["date"] = pd.to_datetime(table["date"], errors="raise")
+        if table["date"].isna().any() or not table["date"].is_monotonic_increasing or table["date"].duplicated().any():
+            raise ValueError("Protected hedge history requires unique increasing dates")
+    boundary = pd.Timestamp(consumed)
+    old = archived.loc[archived["date"] <= boundary, ["date", column]].set_index("date")[column]
+    mask = panel["date"].le(boundary)
+    live = panel.loc[mask, ["date", column]].set_index("date")[column]
+    if old.empty or old.index[-1] != boundary or not old.index.equals(live.index):
+        raise ValueError("Protected hedge history does not cover the same archived dates")
+    old = pd.to_numeric(old, errors="raise")
+    live = pd.to_numeric(live, errors="raise")
+    if not old.isna().equals(live.isna()) or pd.isna(old.iloc[-1]):
+        raise ValueError("Protected hedge close coverage changed")
+    old_prices, live_prices = old.dropna(), live.dropna()
+    if (not np.isfinite(old_prices).all() or not np.isfinite(live_prices).all()
+            or (old_prices <= 0).any() or (live_prices <= 0).any()):
+        raise ValueError("Invalid protected hedge closes")
+    delta = (old_prices - live_prices).abs()
+    if (delta > 0.010000001).any():
+        raise ValueError("Rebuilt hedge history materially disagrees with the archived closes")
+    if delta.ne(0).any():
+        panel.loc[mask, column] = old.to_numpy()
+        base._atomic_to_csv(panel, panel_path, index=False, encoding="utf-8")
+    return {"protected_rows": len(old), "precision_differences": int(delta.ne(0).sum()),
+            "max_abs_price_difference": float(delta.max())}
+
+
+def protect_legacy_turnover_dates(root, scratch, base, turnover_path, panel_path, consumed):
+    import pandas as pd
+
+    archived = archived_table(root, scratch, turnover_path)
+    rebuilt = pd.read_csv(turnover_path)
+    field = "return_start_date"
+    key = "rebalance_date"
+    boundary = pd.Timestamp(consumed)
+    old_mask = pd.to_datetime(archived[key], errors="raise").le(boundary)
+    new_mask = pd.to_datetime(rebuilt[key], errors="raise").le(boundary)
+    old = archived.loc[old_mask].reset_index(drop=True)
+    current = rebuilt.loc[new_mask].reset_index(drop=True)
+    if old[key].duplicated().any() or current[key].duplicated().any():
+        raise ValueError("Protected turnover events are not unique")
+    pd.testing.assert_frame_equal(old.drop(columns=[field]), current.drop(columns=[field]),
+                                  check_dtype=False, rtol=1e-12, atol=5e-13)
+    days = pd.DatetimeIndex(pd.to_datetime(pd.read_csv(panel_path, usecols=["date"])["date"], errors="raise"))
+    if days.hasnans or days.has_duplicates or not days.is_monotonic_increasing:
+        raise ValueError("Protected turnover requires a unique increasing session calendar")
+    adjusted = []
+    for offset in range(len(old)):
+        prior, fresh = old.at[offset, field], current.at[offset, field]
+        if (pd.isna(prior) and pd.isna(fresh)) or (isinstance(prior, str) and prior == fresh):
+            continue
+        event = old.at[offset, key]
+        idx = days.searchsorted(pd.Timestamp(event), side="right")
+        next_session = days[idx].date().isoformat() if idx < len(days) else None
+        if (event not in LEGACY_CLOSE_EVENTS or not pd.isna(prior) or not isinstance(fresh, str)
+                or fresh != next_session or old.at[offset, "execution_timing"] != "close"
+                or old.at[offset, "execution_date"] != event or old.at[offset, "effective_date"] != event):
+            raise ValueError("Unreviewed protected turnover start-date difference: " + str(event))
+        rebuilt.at[rebuilt.index[new_mask][offset], field] = prior
+        adjusted.append(event)
+    if adjusted:
+        base._atomic_to_csv(rebuilt, turnover_path, index=False, encoding="utf-8")
+    return adjusted
 
 
 def materialize_rebuilt_execution(base, paths, target):
@@ -47,7 +141,7 @@ def preserve_proxy_checkpoint(root, paths, args, target, evidence):
     }, indent=2))
 
 
-def rebuild_fixed_archive(root, v20, args, target: date, scratch, evidence):
+def rebuild_fixed_archive(root, v20, args, target: date, scratch, evidence, consumed: date):
     from run_top100_v1_6_v1_8_realtime_signals import ensure_static_realtime_inputs
     from scripts import realtime_state_bundle as state
     from scripts.st_notice_refresh import freshness_source_files
@@ -64,6 +158,7 @@ def rebuild_fixed_archive(root, v20, args, target: date, scratch, evidence):
     panel, end = base.build_refreshed_panel_shadow(args, paths, archive_session=target)
     if end.date()!=target:
         raise ValueError("Native hedge panel does not match the fixed archived session")
+    history = protect_archived_hedge_closes(root, scratch, base, panel, consumed)
     from factor_source_checkpoint import restore_checkpoint, verify_restored_checkpoint, write_checkpoint
     from parallel_cold_panels import bind_isolated_process_panels
 
@@ -91,6 +186,9 @@ def rebuild_fixed_archive(root, v20, args, target: date, scratch, evidence):
     bind_isolated_process_panels(frequency, evidence)
     print("[realtime-state] phase=rebuild_fixed_dated_proxy_state",flush=True)
     base.ensure_strategy_files(args, paths, panel, end)
+    history["preserved_legacy_turnover_events"] = protect_legacy_turnover_dates(
+        root, scratch, base, paths["proxy_turnover"], panel, consumed)
+    (evidence / "protected-source-continuity.json").write_text(json.dumps(history, indent=2))
     materialize_rebuilt_execution(base, paths, target)
     preserve_proxy_checkpoint(root, paths, args, target, evidence)
     print("[realtime-state] phase=validate_fixed_dated_member_context",flush=True)

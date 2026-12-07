@@ -471,7 +471,8 @@ def cold_rebuild(strategy, automation, evidence, scratch):
         bind_completed_share_sources(strategy, v20, ANCHOR)
     if fixed_archive:
         from fixed_archive_cold import rebuild_fixed_archive
-        report = rebuild_fixed_archive(strategy, v20, args, date.fromisoformat(ANCHOR), scratch, evidence)
+        report = rebuild_fixed_archive(strategy, v20, args, date.fromisoformat(ANCHOR), scratch, evidence,
+                                       date.fromisoformat(resumed["archived_consumed_date"]))
     else:
         report = state.refresh_state(strategy, max_workers=8, allow_full_rebuild=True, max_anchor_age_days=None)
     require(report.get("ok") is True, str(report.get("errors", "Native cold recovery failed")))
@@ -675,3 +676,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
