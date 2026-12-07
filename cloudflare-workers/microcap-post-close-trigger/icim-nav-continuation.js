@@ -192,11 +192,10 @@ export async function runNavContinuation(event, step, env, nonRetryable) {
     if (!ready) throw new Error("Waiting for the original dated close ledger");
     return ready;
   });
-  const initial = await step.do("Reconcile exact date before account work", readPolicy, async (context) => {
+  const initial = await step.do("Reconcile exact date before account work", readPolicy, async () => {
     const existing = await findPublished(env, day);
     if (readback && !existing) throw nonRetryable("Readback acceptance requires today's previously published NAV");
-    if (readback && context.attempt === 1) throw new Error("Acceptance interruption after verified close registration");
-    return { existing, reconciliation_attempt: context.attempt };
+    return { existing };
   });
   if (initial.existing && !readback) return { day, ledger, ...initial, result: "already_published" };
 
@@ -215,9 +214,9 @@ export async function runNavContinuation(event, step, env, nonRetryable) {
         const client = api(env, ALLOCATION, fetch);
         const steps = await jobSteps(client, run, "publish");
         const gate = steps.find((step) => step.name === "Validate the original close before restoring the account engine");
-        if (gate?.conclusion !== "success" || steps.some((step) => [MODEL, FINAL].includes(step.name) &&
+        if (run.run_attempt < 2 || gate?.conclusion !== "success" || steps.some((step) => [MODEL, FINAL].includes(step.name) &&
             step.conclusion !== "skipped")) throw nonRetryable("Readback unexpectedly entered account production");
-        return { result: "readback_after_interruption", published, readback_run: run.id };
+        return { result: "readback_after_interruption", published, readback_run: run.id, readback_attempt: run.run_attempt };
       }
       const decision = await retryDecision(env, day, run);
       return { result: decision, run: { id: run.id, run_attempt: run.run_attempt } };
@@ -230,7 +229,7 @@ export async function runNavContinuation(event, step, env, nonRetryable) {
       retryAttempt = state.run.run_attempt;
       await step.do("Continue original producer attempt " + retryAttempt, writePolicy, () => rerunNav(env, state.run));
     }
-    await step.sleep("Wait for exact NAV and attempt " + poll, "2 minutes");
+    await step.sleep("Wait for exact NAV and attempt " + poll, readback ? "15 seconds" : "2 minutes");
   }
   throw nonRetryable("No verified IC/IM publication for " + day + "; recorded dispatch outcome: " + dispatch.request);
 }

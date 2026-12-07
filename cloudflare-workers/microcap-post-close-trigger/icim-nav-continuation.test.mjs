@@ -112,21 +112,27 @@ test("same dated interruption resumes readback against the original artifact, wi
     path: ".github/workflows/ic-im-v1-4-daily-digest.yml",
     repository: { full_name: probe }, head_repository: { full_name: probe },
     display_title: "icim-dispatch:icim-close-" + day });
-  const readback = producer({ id: 810003, conclusion: "success", display_title: title + " readback" });
+  const interrupted = producer({ id: 810003, conclusion: "failure", display_title: title + " readback" });
+  const readback = { ...interrupted, conclusion: "success", run_attempt: 2 };
   const requests = [];
   const oldFetch = globalThis.fetch;
   const oldNow = Date.now;
-  let seenFailure = 0;
+  let reruns = 0;
   let writes = 0;
   globalThis.fetch = async (url, options) => {
     requests.push(url);
+    if (url.endsWith("/runs/810003/rerun")) {
+      assert.equal(options.method, "POST");
+      reruns++;
+      return new Response(null, { status: 201 });
+    }
     if (options.method === "POST") {
       writes++;
       assert.equal(JSON.parse(options.body).inputs.verify_existing, true);
       return new Response(null, { status: 204 });
     }
     if (url.includes("/workflows/ic-im-")) return listing("workflow_runs", [close]);
-    if (url.includes("/workflows/icim-fix12-")) return listing("workflow_runs", writes ? [readback] : []);
+    if (url.includes("/workflows/icim-fix12-")) return listing("workflow_runs", writes ? [reruns ? readback : interrupted] : []);
     if (url.includes("/runs/810001/artifacts?")) return listing("artifacts", [artifact("ic-im-v1-4-r1-ledger", close)]);
     if (url.includes("/runs/810001/attempts/")) {
       return listing("jobs", [job(close, "send", [{ name: "Upload successful ledger", conclusion: "success", ...stepTimes }])]);
@@ -136,7 +142,14 @@ test("same dated interruption resumes readback against the original artifact, wi
       return listing("jobs", [job(original, "publish", [{ name: "Upload verified FIX12 model NAV", conclusion: "success", ...stepTimes }])]);
     }
     if (url.endsWith("/runs/810002")) return Response.json(original);
-    if (url.includes("/runs/810003/attempts/")) {
+    if (url.endsWith("/runs/810003")) return Response.json(interrupted);
+    if (url.includes("/runs/810003/attempts/1/")) {
+      return listing("jobs", [job(interrupted, "publish", [
+        { name: "Validate the original close before restoring the account engine", conclusion: "failure" },
+        { name: model, conclusion: "skipped" },
+      ])]);
+    }
+    if (url.includes("/runs/810003/attempts/2/")) {
       return listing("jobs", [job(readback, "publish", [
         { name: "Validate the original close before restoring the account engine", conclusion: "success" },
         { name: model, conclusion: "skipped" }, { name: "Upload verified FIX12 model NAV", conclusion: "skipped" },
@@ -146,23 +159,15 @@ test("same dated interruption resumes readback against the original artifact, wi
   };
   Date.now = () => time + 70 * 60_000;
   const steps = {
-    async do(name, _config, callback) {
-      try { return await callback({ attempt: 1 }); }
-      catch (error) {
-        assert.equal(name, "Reconcile exact date before account work");
-        assert.match(error.message, /Acceptance interruption/);
-        seenFailure++;
-        return callback({ attempt: 2 });
-      }
-    },
-    sleep() { assert.fail("Resolved fixture should not sleep"); },
+    do(_name, _config, callback) { return callback(); },
+    sleep() {},
   };
   try {
     const result = await runNavContinuation({ instanceId: "icim-fix12-acceptance-" + day,
       payload: { scheduledTime: time, verifyExisting: true } }, steps, env, (message) => new Error(message));
-    assert.equal(seenFailure, 1);
+    assert.equal(reruns, 1);
     assert.equal(writes, 1);
-    assert.equal(result.reconciliation_attempt, 2);
+    assert.equal(result.readback_attempt, 2);
     assert.equal(result.published.nav_artifact, 820001);
     assert.equal(result.readback_run, 810003);
     assert.equal(requests.filter((url) => url.includes("/runs/810001/artifacts")).length, 1);
