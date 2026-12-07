@@ -66,6 +66,13 @@ def install_catalog_review(scratch):
 
 def install_review_and_resume(strategy, evidence, scratch, args, v20):
     config_path, config = install_catalog_review(scratch)
+    from metadata_checkpoint import pack_metadata_checkpoint, restore_metadata_checkpoint
+    checkpoint = os.environ.get("MICROCAP_METADATA_CHECKPOINT")
+    if checkpoint:
+        return restore_metadata_checkpoint(
+            strategy, scratch, evidence, Path(checkpoint), os.environ["MICROCAP_METADATA_CHECKPOINT_SHA256"],
+            TARGET, config["source_archive_sha256"],
+        )
     observation = Path(os.environ["RUNNER_TEMP"]) / "notice-observation"
     consumed, index_hash = archived_consumed_boundary(scratch, strategy, args)
     verify_approved_events = install_approved_issuer_overlay(
@@ -105,4 +112,5 @@ def install_review_and_resume(strategy, evidence, scratch, args, v20):
     )
     receipt["metadata_refresh"] = metadata
     (evidence / "notice-resume.json").write_text(json.dumps(receipt, indent=2))
+    pack_metadata_checkpoint(strategy, evidence, TARGET)
     return receipt

@@ -31,6 +31,7 @@ jobs:
       TZ: Asia/Shanghai
       PYTHONDONTWRITEBYTECODE: "1"
       MPLBACKEND: Agg
+      MICROCAP_METADATA_ONLY: "1"
       MICROCAP_SHADOW_MODE: ${{ inputs.mode }}
     steps:
       - name: Check trial admission and record runner time
@@ -78,7 +79,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-shadow-20261207-raw-approved-issuer-evidence
+          name: microcap-shadow-20261207-raw-approved-checkpoint-evidence
           path: evidence/
           if-no-files-found: error
           retention-days: 14

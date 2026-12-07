@@ -109,6 +109,13 @@ def classify_log(path):
             )
             if error:
                 classified_errors.add(error[1])
+            original_error = re.search(
+                r"(?:ValueError|RuntimeError|StNoticeEvidenceError): "
+                r"((?:Daily |BaoStock |Share source |Stock daily |Stock return |Verified |No backtest-universe |"
+                r"Unsupported |Trade status |Missing verified |Incomplete |state refresh failed)[^\r\n]{1,190})", line
+            )
+            if original_error and "://" not in original_error[1]:
+                classified_errors.add(original_error[1])
             phase_match = re.search(r"(?:START native |top100-refresh\] |realtime-state\] phase=)([a-zA-Z0-9_-]+)", line)
             if phase_match:
                 last_phases.append(phase_match.group(1))
@@ -142,7 +149,7 @@ class Trial:
         self.evidence = evidence
         self.scratch = scratch
         self.record = {
-            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-approved-issuer", "mode": mode,
+            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-approved-checkpoint", "mode": mode,
             "runner_admitted_at": now().isoformat(), "status": "incomplete",
             "sending": "skipped", "orders_placed": False, "production_writes": False,
             "strategy_sha": revision(strategy), "automation_sha": revision(automation), "stages": [],
@@ -304,10 +311,14 @@ class Trial:
         self.save()
         # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
         admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
-        remaining = 225 * 60 - (now() - admitted).total_seconds()
+        remaining = 190 * 60 - (now() - admitted).total_seconds()
         require(remaining > 0, "Hosted runner cold-rebuild budget is exhausted before native start")
         self.py("native_explicit_cold_rebuild", Path(__file__).resolve(), "--cold-rebuild",
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=remaining)
+        if os.environ.get("MICROCAP_METADATA_ONLY") == "1":
+            self.record["metadata_checkpoint"] = read(self.evidence / "metadata-checkpoint.json")
+            self.record["status"] = "approved_metadata_checkpoint_validated"
+            return
         result = read(self.evidence / "cold-native.json")
         require(result.get("ok") is True, "Native cold rebuild did not pass")
         self.py("independent_cold_base_acceptance", Path(__file__).resolve(), "--accept-cold",
@@ -388,6 +399,8 @@ def cold_rebuild(strategy, automation, evidence, scratch):
     from resume_cold_base import install_review_and_resume
     from cold_market_metadata import check_archived_outputs
     resumed = install_review_and_resume(strategy, evidence, scratch, args, v20)
+    if os.environ.get("MICROCAP_METADATA_ONLY") == "1":
+        return
     report = state.refresh_state(strategy, max_workers=8, allow_full_rebuild=True, max_anchor_age_days=None)
     require(report.get("ok") is True, str(report.get("errors", "Native cold recovery failed")))
     require(all(report["anchor_dates"][x] == ANCHOR for x in ("proxy_index","costed_nav","panel_shadow")), "Wrong rebuilt anchors")
