@@ -344,23 +344,37 @@ export async function requireLeguleguDailyReceipt(env, runId, date, releasedAt) 
   return rows[0].id;
 }
 
-async function startLeguleguDaily(env, scheduledTime) {
-  const date = new Date(scheduledTime).toISOString().slice(0, 10);
-  const id = "icim-legulegu-valuation-" + date;
+async function startDatedWorkflow(binding, id, scheduledTime) {
   try {
-    await env.ICIM_LEGULEGU_DAILY.create({ id, params: { scheduledTime } });
+    await binding.create({ id, params: { scheduledTime } });
   } catch (error) {
     // The same scheduled event may be delivered again. Never dispatch a second run.
     let status;
     try {
-      const existing = await env.ICIM_LEGULEGU_DAILY.get(id);
+      const existing = await binding.get(id);
       status = (await existing.status()).status;
     } catch {
       throw error;
     }
     if (["queued", "running", "waiting", "complete"].includes(status)) return;
-    throw new Error(`Existing Legulegu instance ${id} has status ${status ?? "unknown"}`, { cause: error });
+    throw new Error(`Existing workflow instance ${id} has status ${status ?? "unknown"}`, { cause: error });
   }
+}
+
+function startLeguleguDaily(env, scheduledTime) {
+  const date = new Date(scheduledTime).toISOString().slice(0, 10);
+  return startDatedWorkflow(env.ICIM_LEGULEGU_DAILY, "icim-legulegu-valuation-" + date, scheduledTime);
+}
+
+export function closeInstanceId(scheduledTime) {
+  return "icim-fix12-close-" + new Date(scheduledTime).toISOString().slice(0, 10);
+}
+
+function startIcimNav(env, scheduledTime) {
+  const slot = new Date(scheduledTime);
+  slot.setUTCHours(12, 0, 0, 0);
+  const original = slot.getTime();
+  return startDatedWorkflow(env.ICIM_FIX12_NAV, closeInstanceId(original), original);
 }
 
 export default {
@@ -375,9 +389,13 @@ export default {
       } else if (controller.cron === ASHARE_CRON && hour === 11 && minute === 30 &&
                  env.ICIM_LEGULEGU_DAILY_ENABLED === "true") {
         ctx.waitUntil(startLeguleguDaily(env, controller.scheduledTime));
-      } else if (groupedAshare && hour === 12 && (minute === 30 || minute === 50)
-                 && env.PORTFOLIO_ENABLED === "true") {
-        ctx.waitUntil(dispatchWorkflow(env, PORTFOLIO_WORKFLOW, {}, controller.scheduledTime));
+      } else if (groupedAshare && hour === 12 && (minute === 30 || minute === 50)) {
+        if (env.PORTFOLIO_ENABLED === "true") {
+          ctx.waitUntil(dispatchWorkflow(env, PORTFOLIO_WORKFLOW, {}, controller.scheduledTime));
+        }
+        if (env.ICIM_FIX12_DURABLE_CLOSE_ENABLED === "true") {
+          ctx.waitUntil(startIcimNav(env, controller.scheduledTime));
+        }
       }
       return;
     }
@@ -403,6 +421,9 @@ export default {
     // Keep both former cron expressions valid during Cloudflare propagation.
     const cron = controller.cron === EXISTING_CHINA_CLOSES_CRON
       ? `0 ${clock.getUTCHours()} * * MON-FRI` : controller.cron;
+    if (cron === "0 12 * * MON-FRI" && env.ICIM_FIX12_DURABLE_CLOSE_ENABLED === "true") {
+      ctx.waitUntil(startIcimNav(env, controller.scheduledTime));
+    }
     const workflows = WORKFLOWS_BY_CRON[cron] ?? [];
     if (workflows.length === 0) throw new Error(`Unexpected cron trigger: ${controller.cron}`);
     ctx.waitUntil(Promise.all(workflows.map((workflow) => {
