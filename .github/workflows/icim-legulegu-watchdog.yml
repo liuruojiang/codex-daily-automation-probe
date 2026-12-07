@@ -1,0 +1,195 @@
+name: ICIM Legulegu publication watchdog
+on:
+  schedule:
+    - cron: '56 11 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && vars.ICIM_LEGULEGU_CLOUD_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: automation
+          persist-credentials: false
+      - name: Resolve the formal strategy pin
+        id: pin
+        run: |
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+          workflow = Path("automation/.github/workflows/ic-im-v1-4-daily-digest.yml").read_text()
+          pins = re.findall(r"repository: liuruojiang/ic-im-rolling-arbitrage\s+ref: ([0-9a-f]{40})", workflow)
+          if len(pins) != 1:
+              raise SystemExit("The formal strategy pin is ambiguous")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("sha=" + pins[0], file=output)
+          PY
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/ic-im-rolling-arbitrage
+          ref: ${{ steps.pin.outputs.sha }}
+          path: strategy
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r strategy/requirements-poe-v1.4-server.txt
+      - name: Verify the independently read formal snapshot against the dated receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORMAL_SNAPSHOT: ${{ secrets.ICIM_LEGULEGU_DAILY_SNAPSHOT }}
+        run: PYTHONPATH="$GITHUB_WORKSPACE/strategy:$GITHUB_WORKSPACE/automation/scripts" python -B -m icim_legulegu_watchdog
+
+  notify:
+    needs: verify
+    if: always() && (needs.verify.result == 'failure' || needs.verify.result == 'cancelled') && github.event_name == 'schedule' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency:
+      group: icim-legulegu-watchdog-notification
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check the daily alert intent
+        id: alert
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json, os, subprocess
+          from datetime import datetime, time, timedelta
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+          def get(endpoint):
+              return json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=20))
+          repo = os.environ["GITHUB_REPOSITORY"]
+          current = get(f"repos/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+          def trading_date(run):
+              queued = datetime.fromisoformat(run["created_at"]).astimezone(ZoneInfo("Asia/Shanghai"))
+              day = queued.date()
+              if queued.time() < time(19, 50):
+                  day -= timedelta(days=1)
+                  while day.weekday() >= 5:
+                      day -= timedelta(days=1)
+              return day.isoformat()
+          day = trading_date(current)
+          name = f"icim-legulegu-alert-intent-{day}"
+          matches = get(f"repos/{repo}/actions/artifacts?name={name}&per_page=100")
+          if matches["total_count"] != len(matches["artifacts"]):
+              raise SystemExit("Alert intent lookup is incomplete")
+          prior = False
+          for item in matches["artifacts"]:
+              owner = item["workflow_run"]
+              if (item["name"] != name or item["expired"] or owner["head_branch"] != "main"
+                      or owner["repository_id"] != current["repository"]["id"]):
+                  continue
+              run = get(f"repos/{repo}/actions/runs/{owner['id']}")
+              if (run["workflow_id"] == current["workflow_id"] and run["event"] == "schedule"
+                      and run["run_attempt"] == 1 and trading_date(run) == day):
+                  prior = True
+                  break
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("send=" + str(not prior).lower(), file=output)
+              print("day=" + day, file=output)
+              print("name=" + name, file=output)
+          if not prior:
+              path = Path(os.environ["RUNNER_TEMP"]) / "icim-legulegu-alert-intent.json"
+              path.write_text(json.dumps({"date": day, "watchdog_run_id": current["id"]}), encoding="utf-8")
+          PY
+      - name: Persist the daily alert intent before SMTP
+        id: intent
+        if: steps.alert.outputs.send == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.alert.outputs.name }}
+          path: ${{ runner.temp }}/icim-legulegu-alert-intent.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify the alert intent is visible
+        if: steps.alert.outputs.send == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTENT_ID: ${{ steps.intent.outputs.artifact-id }}
+          INTENT_NAME: ${{ steps.alert.outputs.name }}
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, time
+          name = os.environ["INTENT_NAME"]
+          base = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
+          run_id = int(os.environ["GITHUB_RUN_ID"])
+          prefix = f"?name={name}&per_page=100"
+          for attempt in range(3):
+              current = json.loads(subprocess.check_output(
+                  ["gh", "api", f"{base}/runs/{run_id}/artifacts{prefix}"], timeout=12))
+              listed = json.loads(subprocess.check_output(
+                  ["gh", "api", f"{base}/artifacts{prefix}"], timeout=12))
+              rows = current["artifacts"]
+              published = [item for item in listed["artifacts"] if str(item["id"]) == os.environ["INTENT_ID"]
+                           and item["name"] == name and not item["expired"]
+                           and item.get("workflow_run", {}).get("id") == run_id]
+              if current["total_count"] == len(rows) == 1 and str(rows[0]["id"]) == os.environ["INTENT_ID"] \
+                      and rows[0]["name"] == name and not rows[0]["expired"] and len(published) == 1 \
+                      and listed["total_count"] == len(listed["artifacts"]):
+                  break
+              if rows and (len(rows) != 1 or str(rows[0]["id"]) != os.environ["INTENT_ID"]):
+                  raise SystemExit("Alert intent identity is ambiguous")
+              if attempt < 2:
+                  time.sleep(2)
+          else:
+              raise SystemExit("Do not send without the durable alert intent")
+          PY
+      - name: Send one failure alert on the existing mail channel
+        if: steps.alert.outputs.send == 'true'
+        id: smtp
+        env:
+          ALERT_DAY: ${{ steps.alert.outputs.day }}
+          MAIL_SERVER: ${{ secrets.MAIL_SERVER }}
+          MAIL_PORT: ${{ secrets.MAIL_PORT }}
+          MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          MAIL_USE_SSL: ${{ secrets.MAIL_USE_SSL }}
+        run: |
+          PYTHONPATH=scripts python -B - "$RUNNER_TEMP/icim-legulegu-alert-smtp.json" <<'PY'
+          from datetime import datetime, timezone
+          import hashlib, json, os, sys
+          from pathlib import Path
+          from mail_utils import send_mail
+          day = os.environ["ALERT_DAY"]
+          url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          subject = f"乐咕估值云端发布核验失败 {day}"
+          body = f"未能确认当天乐咕四项估值已按时发布并读回。请查看核验记录 {url}。当日真实快照不可用时，正式日报将按既有规则披露代理估值。"
+          def accepted(message_id):
+              receipt = {
+                  "schema_version": 1,
+                  "status": "smtp_accepted",
+                  "accepted_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                  "message_id_sha256": hashlib.sha256(message_id.encode()).hexdigest(),
+                  "watchdog_run_id": int(os.environ["GITHUB_RUN_ID"]),
+                  "valuation_date": day,
+              }
+              with Path(sys.argv[1]).open("x", encoding="utf-8") as stream:
+                  json.dump(receipt, stream)
+          try:
+              send_mail(subject, body, on_accepted=accepted)
+          except (Exception, SystemExit):
+              raise SystemExit("Alert SMTP result unconfirmed; inspect before any resend") from None
+          PY
+      - name: Preserve the redacted failure alert acceptance receipt
+        if: steps.smtp.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: icim-legulegu-alert-smtp
+          path: ${{ runner.temp }}/icim-legulegu-alert-smtp.json
+          if-no-files-found: error
+          retention-days: 30

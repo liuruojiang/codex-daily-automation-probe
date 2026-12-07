@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("./worker.js", import.meta.url));
-const { default: worker, dispatchLeguleguDaily } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt } = await import("data:text/javascript;base64," + source.toString("base64"));
 
 const SUBA_PATH = "/repos/liuruojiang/multi-asset-allocation/actions/";
 const SUBA_CRON = "30 9,10 * * MON-FRI";
@@ -216,4 +216,71 @@ test("daily valuation dispatch binds date and run ID and rejects the deadline", 
   });
   await assert.rejects(dispatchLeguleguDaily(env, slot, "2026-12-08T11:50:00.000Z"), /outside/);
   assert.equal(requests.length, 1);
+});
+
+test("a failed or paused dated valuation instance is not acknowledged as healthy", async () => {
+  for (const status of ["paused", "errored", "terminated", "unknown"]) {
+    let creations = 0;
+    const bindings = {
+      ICIM_LEGULEGU_DAILY_ENABLED: "true",
+      ICIM_LEGULEGU_DAILY: {
+        async create() {
+          creations += 1;
+          throw new Error("already exists");
+        },
+        async get() {
+          return { async status() { return { status }; } };
+        },
+      },
+    };
+    await assert.rejects(scheduled(ASHARE_CRON, "2026-12-08T11:30:00Z", bindings),
+      new RegExp("has status " + status));
+    assert.equal(creations, 1);
+  }
+});
+
+test("production dispatch reports accepted without a run only as an unresolved failure", async (t) => {
+  const methods = [];
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    methods.push(options.method ?? "GET");
+    return options.method === "POST" ? new Response(null, { status: 204 })
+      : Response.json({ total_count: 0, workflow_runs: [] });
+  });
+  const slot = Date.parse("2026-12-08T11:30:00Z");
+  await assert.rejects(dispatchLeguleguDaily(env, slot, "2026-12-08T11:30:00.328Z"), /no confirmed GitHub run/);
+  assert.deepEqual(methods, ["POST", "GET", "GET", "GET"]);
+});
+
+test("receipt handoff requires exact run identity and exactly one active artifact", async (t) => {
+  const date = "2026-12-08";
+  const released = date + "T11:30:00.328Z";
+  const run = {
+    id: 456, head_branch: "main", event: "workflow_dispatch", run_attempt: 1, created_at: date + "T11:30:00Z",
+    repository: { full_name: "liuruojiang/codex-daily-automation-probe" },
+    path: ".github/workflows/icim-legulegu-daily.yml",
+    display_title: "icim-legulegu-daily:scheduled-" + date + ":" + released,
+    status: "completed", conclusion: "success",
+  };
+  const artifact = { id: 457, name: "icim-legulegu-publication-" + date, expired: false, size_in_bytes: 191 };
+  let rows = [artifact];
+  const reads = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    reads.push(options.method ?? "GET");
+    if (url.includes("/artifacts")) return Response.json({ total_count: rows.length, artifacts: rows });
+    return Response.json(run);
+  });
+  assert.equal(await requireLeguleguDailyReceipt(env, 456, date, released), 457);
+  rows = [];
+  await assert.rejects(requireLeguleguDailyReceipt(env, 456, date, released), /no unique active/);
+  rows = [artifact, artifact];
+  await assert.rejects(requireLeguleguDailyReceipt(env, 456, date, released), /no unique active/);
+  run.conclusion = "failure";
+  await assert.rejects(requireLeguleguDailyReceipt(env, 456, date, released), /did not complete/);
+  run.conclusion = "success";
+  run.created_at = date + "T11:50:00Z";
+  await assert.rejects(requireLeguleguDailyReceipt(env, 456, date, released), /did not complete/);
+  run.created_at = date + "T11:30:00Z";
+  run.display_title = "wrong";
+  await assert.rejects(requireLeguleguDailyReceipt(env, 456, date, released), /did not complete/);
+  assert.ok(reads.every((method) => method === "GET"));
 });

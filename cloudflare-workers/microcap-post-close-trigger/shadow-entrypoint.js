@@ -1,6 +1,6 @@
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
-import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow } from "./worker.js";
+import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow, requireLeguleguDailyReceipt } from "./worker.js";
 
 const DISPATCH_KEY = "icim-legulegu-shadow-20261207";
 const INSTANCE = DISPATCH_KEY + "-r2";
@@ -51,7 +51,7 @@ export class IcimLeguleguDaily extends WorkflowEntrypoint {
       throw new NonRetryableError("Unexpected ICIM valuation instance");
     }
 
-    return await step.do("Dispatch scheduled valuation", {
+    const released = await step.do("Dispatch scheduled valuation", {
       retries: { limit: 0, delay: "1 second" },
       timeout: "2 minutes",
     }, async () => {
@@ -60,6 +60,11 @@ export class IcimLeguleguDaily extends WorkflowEntrypoint {
       return { expected_date: date, scheduled_at: slot.toISOString(), dispatched_at: releasedAt,
         accepted_at: new Date().toISOString(), ...dispatch };
     });
+    await step.sleepUntil("Wait for the publication receipt", new Date(scheduledTime + 21 * 60 * 1000));
+    const receiptId = await step.do("Confirm the GitHub publication receipt", {
+      retries: { limit: 2, delay: "10 seconds" }, timeout: "1 minute",
+    }, () => requireLeguleguDailyReceipt(this.env, released.github_run_id, date, released.dispatched_at));
+    return { ...released, github_receipt_id: receiptId };
   }
 }
 

@@ -307,8 +307,41 @@ async function dispatchLegulegu(env, scheduledTime, releasedAt, workflow) {
   const notBefore = Math.max(scheduledTime, Math.floor(requestTime / 1000) * 1000);
   const runId = await findLeguleguRun(url, headers, title, notBefore, deadline, repo, workflow);
   if (runId !== null) return { github_run_id: runId, acceptance: "reconciled" };
-  if (response?.ok) return { github_run_id: null, acceptance: "response" };
-  throw new Error("Legulegu shadow dispatch acceptance unknown; no repeat POST");
+  if (shadow && response?.ok) return { github_run_id: null, acceptance: "response" };
+  if (shadow) throw new Error("Legulegu shadow dispatch acceptance unknown; no repeat POST");
+  throw new Error("Legulegu dispatch has no confirmed GitHub run; no repeat POST");
+}
+
+export async function requireLeguleguDailyReceipt(env, runId, date, releasedAt) {
+  if (!Number.isSafeInteger(runId) || runId < 1) throw new Error("Missing confirmed valuation run ID");
+  const { headers, repo } = githubTarget(env, LEGULEGU_DAILY_WORKFLOW);
+  const api = "https://api.github.com/repos/" + repo + "/actions/runs/" + runId;
+  const options = { headers, signal: AbortSignal.timeout(12000) };
+  const response = await fetch(api, options);
+  if (!response.ok) throw new Error("Could not read the valuation run");
+  const run = await response.json();
+  const created = Date.parse(run.created_at);
+  const release = Date.parse(releasedAt);
+  const cutoff = Date.parse(date + "T11:50:00Z");
+  if (!(created >= Math.floor(release / 1000) * 1000 && created < cutoff) ||
+      run.id !== runId || run.repository?.full_name !== repo || run.event !== "workflow_dispatch" ||
+      run.head_branch !== "main" || run.path !== ".github/workflows/" + LEGULEGU_DAILY_WORKFLOW ||
+      run.display_title !== "icim-legulegu-daily:scheduled-" + date + ":" + releasedAt ||
+      run.status !== "completed" || run.conclusion !== "success" || run.run_attempt !== 1) {
+    throw new Error("The exact valuation run did not complete successfully");
+  }
+  const name = "icim-legulegu-publication-" + date;
+  const artifacts = await fetch(api + "/artifacts?per_page=100&name=" + encodeURIComponent(name),
+    { headers, signal: AbortSignal.timeout(12000) });
+  if (!artifacts.ok) throw new Error("Could not read the valuation publication receipt");
+  const body = await artifacts.json();
+  const rows = body.artifacts;
+  if (body.total_count !== 1 || !Array.isArray(rows) || rows.length !== 1 ||
+      rows[0].name !== name || rows[0].expired !== false || !Number.isSafeInteger(rows[0].id) ||
+      rows[0].id < 1 || !(rows[0].size_in_bytes > 0)) {
+    throw new Error("The valuation run has no unique active publication receipt");
+  }
+  return rows[0].id;
 }
 
 async function startLeguleguDaily(env, scheduledTime) {
@@ -318,14 +351,15 @@ async function startLeguleguDaily(env, scheduledTime) {
     await env.ICIM_LEGULEGU_DAILY.create({ id, params: { scheduledTime } });
   } catch (error) {
     // The same scheduled event may be delivered again. Never dispatch a second run.
+    let status;
     try {
       const existing = await env.ICIM_LEGULEGU_DAILY.get(id);
-      const status = await existing.status();
-      if (status.status !== "unknown") return;
+      status = (await existing.status()).status;
     } catch {
-      // Preserve the original failure if the instance cannot be identified.
+      throw error;
     }
-    throw error;
+    if (["queued", "running", "waiting", "complete"].includes(status)) return;
+    throw new Error(`Existing Legulegu instance ${id} has status ${status ?? "unknown"}`, { cause: error });
   }
 }
 
