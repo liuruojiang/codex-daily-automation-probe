@@ -6,6 +6,7 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZipFile, ZIP_DEFLATED
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -46,6 +47,39 @@ def open_sources(source, root, shard):
             destination.parent.mkdir(parents=True,exist_ok=True)
             destination.write_bytes(archive.read(name))
     return old_hashes, master, symbols
+
+
+
+def restore_verified_prior(root, shard, symbols):
+    prior = Path(os.environ["RUNNER_TEMP"]) / "prior-share"
+    archive = prior/"share-delta.zip"
+    report = json.loads((prior/"share-report.json").read_bytes())
+    with archive.open("rb") as stream:
+        if file_digest(stream,"sha256").hexdigest()!=report["delta_sha256"]:
+            raise ValueError("Prior share checkpoint artifact hash differs")
+    with ZipFile(archive) as z:
+        manifest_name="share-delta-manifest.json"
+        manifest=json.loads(z.read(manifest_name))
+        files=manifest["files"]
+        verified=set(manifest["verified_symbols"])
+        if (manifest["target"]!=TARGET or manifest["archive_sha256"]!=ARCHIVE_SHA
+                or manifest["shard"]!=shard or manifest["expected_symbols"]!=symbols
+                or len(verified)!=report["verified_symbols"] or not verified<=set(symbols)
+                or len(z.namelist())!=len(files)+1 or set(z.namelist())!={*files,manifest_name}):
+            raise ValueError("Prior share checkpoint does not bind this exact partition")
+        for name,digest in sorted(files.items()):
+            path=PurePosixPath(name)
+            if (path.is_absolute() or ".." in path.parts or path.parts[:2] not in {
+                    (".microcap_index_cache","share_sources"),(".microcap_index_cache","share_change")
+                }):
+                raise ValueError("Prior share checkpoint file escapes the native source paths")
+            raw=z.read(name)
+            if sha256(raw).hexdigest()!=digest:
+                raise ValueError("Prior share checkpoint member hash differs")
+            target=root/name
+            target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes(raw)
+    return verified
 
 
 def verify_issuer(strategy, root, symbol, last, target):
@@ -106,6 +140,8 @@ def main():
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
         root=Path(temp).resolve()
         previous,master,symbols=open_sources(source,root,shard)
+        shutil.copytree(strategy/"data",root/"data")
+        restored=restore_verified_prior(root,shard,symbols)
         delists={}
         for symbol in symbols:
             current=master.loc[symbol,"delist_date"]
@@ -118,7 +154,7 @@ def main():
                 raise ValueError("Confirmed 002731 delisting evidence does not match the archived master")
             delists["002731"]="2026-11-12"
         proof={"shard":shard,"shards":SHARDS,"target":TARGET,"expected_symbols":len(symbols),
-               "verified_symbols":0,"unresolved":[],"started_at":datetime.now().astimezone().isoformat()}
+               "verified_symbols":0,"restored_checkpoint_symbols":len(restored),"unresolved":[],"started_at":datetime.now().astimezone().isoformat()}
         completed=[]
         deadline=time.monotonic()+165*60
         with ThreadPoolExecutor(max_workers=2) as pool:
