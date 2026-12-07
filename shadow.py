@@ -355,14 +355,15 @@ class Trial:
         result = read(self.evidence / "cold-native.json")
         require(result.get("ok") is True, "Native cold rebuild did not pass")
         self.py("independent_cold_base_acceptance", Path(__file__).resolve(), "--accept-cold",
-                self.strategy, self.automation, self.evidence, self.scratch, timeout=180)
+                self.strategy, self.automation, self.evidence, self.scratch,
+                timeout=55 * 60 if fixed_archive else 180)
         acceptance = read(self.evidence / "independent-cold-base.json")
         require(acceptance.get("ok") is True, "Independent cold base acceptance did not pass")
         self.record["cold_native"] = result
         self.record["independent_acceptance"] = acceptance
         if fixed_archive:
             self.py("native_dated_repackage", Path(__file__).resolve(), "--pack-cold",
-                    self.strategy, self.automation, self.evidence, timeout=1200)
+                    self.strategy, self.automation, self.evidence, timeout=45 * 60)
             self.record["repacked_base"] = read(self.evidence / "cold-package.json")
         self.record["status"] = "frozen_universe_raw_to_base_rebuilt_and_validated"
 
