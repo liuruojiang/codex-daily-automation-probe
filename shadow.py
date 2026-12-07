@@ -413,7 +413,9 @@ def cold_rebuild(strategy, automation, evidence, scratch):
     resumed = install_review_and_resume(strategy, evidence, scratch, args, v20)
     share_checkpoints = os.environ.get("MICROCAP_SHARE_CHECKPOINTS")
     if share_checkpoints:
+        from isolated_share_reviews import bind_verified_zero_total_event
         from share_checkpoint_restore import restore_share_checkpoints
+        bind_verified_zero_total_event()
         shares = restore_share_checkpoints(strategy, scratch, ARCHIVE_SHA, ANCHOR, read(Path(share_checkpoints)))
         write(evidence / "share-checkpoints-restored.json", shares)
     stock_delta = os.environ.get("MICROCAP_STOCK_DELTA")
@@ -429,6 +431,9 @@ def cold_rebuild(strategy, automation, evidence, scratch):
         v20._sync_embedded_base_config()
         print("[realtime-state] phase=bind_confirmed_exchange_delisting", flush=True)
         apply_reviewed_delisting(strategy, scratch, evidence, ANCHOR, v20.base_mod.freq_mod)
+    if share_checkpoints:
+        from archived_share_view import bind_completed_share_sources
+        bind_completed_share_sources(strategy, v20, ANCHOR)
     if fixed_archive:
         from fixed_archive_cold import rebuild_fixed_archive
         report = rebuild_fixed_archive(strategy, v20, args, date.fromisoformat(ANCHOR))
@@ -477,6 +482,9 @@ def independently_accept_cold(strategy, automation, evidence, scratch):
     anchor = date.fromisoformat(ANCHOR)
     fixed_archive = os.environ.get("MICROCAP_FIXED_ARCHIVE_COLD") == "1"
     install_catalog_review(scratch)
+    if os.environ.get("MICROCAP_SHARE_CHECKPOINTS"):
+        from isolated_share_reviews import bind_verified_zero_total_event
+        bind_verified_zero_total_event()
     if fixed_archive:
         from scripts.realtime_state_bundle import validate_archive_state, validate_reference_summary
         current = validate_archive_state(strategy, anchor)
