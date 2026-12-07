@@ -31,13 +31,13 @@ jobs:
       TZ: Asia/Shanghai
       PYTHONDONTWRITEBYTECODE: "1"
       MPLBACKEND: Agg
-      MICROCAP_METADATA_ONLY: "1"
+      MICROCAP_FIXED_ARCHIVE_COLD: "1"
       MICROCAP_SHADOW_MODE: ${{ inputs.mode }}
     steps:
       - name: Check trial admission and record runner time
         run: |
           mkdir -p evidence
-          if [[ "$MICROCAP_SHADOW_MODE" != preflight ]]; then
+          if [[ "$MICROCAP_SHADOW_MODE" != preflight && "$MICROCAP_FIXED_ARCHIVE_COLD" != 1 ]]; then
             test "$(date +%F)" = '2026-12-07'
           fi
           date +"%Y-%m-%dT%H:%M:%S%:z" | tee "$RUNNER_TEMP/shadow-runner-admitted.txt"
@@ -71,6 +71,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/notice-observation"
           gh run download 47733462996 --repo liuruojiang/codex-daily-automation-probe --name microcap-shadow-20261207-notice-recovery-evidence --dir "$RUNNER_TEMP/notice-observation"
+      - name: Restore and bind independently verified market source checkpoints
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B cold_gated_inputs.py
       - name: Run shadow stage on the actual market clock
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -79,7 +83,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-shadow-20261207-raw-approved-checkpoint-evidence
+          name: microcap-shadow-20261207-raw-gated-fixed-close-evidence
           path: evidence/
           if-no-files-found: error
           retention-days: 14

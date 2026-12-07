@@ -112,7 +112,7 @@ def classify_log(path):
             original_error = re.search(
                 r"(?:ValueError|RuntimeError|StNoticeEvidenceError): "
                 r"((?:Daily |BaoStock |Share source |Stock daily |Stock return |Verified |No backtest-universe |"
-                r"Unsupported |Trade status |Missing verified |Incomplete |state refresh failed)[^\r\n]{1,190})", line
+                r"Unsupported |Trade status |Missing verified |Incomplete |Return-basis |Unverified ratio |state refresh failed)[^\r\n]{1,190})", line
             )
             if original_error and "://" not in original_error[1]:
                 classified_errors.add(original_error[1])
@@ -149,7 +149,7 @@ class Trial:
         self.evidence = evidence
         self.scratch = scratch
         self.record = {
-            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-approved-checkpoint", "mode": mode,
+            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-gated-fixed-close", "mode": mode,
             "runner_admitted_at": now().isoformat(), "status": "incomplete",
             "sending": "skipped", "orders_placed": False, "production_writes": False,
             "strategy_sha": revision(strategy), "automation_sha": revision(automation), "stages": [],
@@ -319,7 +319,7 @@ class Trial:
         self.save()
         # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
         admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
-        remaining = 190 * 60 - (now() - admitted).total_seconds()
+        remaining = 325 * 60 - (now() - admitted).total_seconds()
         require(remaining > 0, "Hosted runner cold-rebuild budget is exhausted before native start")
         self.py("native_explicit_cold_rebuild", Path(__file__).resolve(), "--cold-rebuild",
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=remaining)
