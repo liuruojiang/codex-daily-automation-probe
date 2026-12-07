@@ -22,7 +22,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: icim-legulegu-daily-${{ inputs.expected_date }}
+  group: ${{ inputs.mode == 'scheduled' && github.ref == 'refs/heads/main' && format('icim-legulegu-daily-{0}', inputs.expected_date) || format('icim-legulegu-diagnostic-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -126,7 +126,7 @@ jobs:
         run: |
           PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_legulegu_production.py \
             permission --date "$EXPECTED_DATE" --mode "$RUN_MODE" --scratch "$SCRATCH"
-      - name: Publish with the formal snapshot synchronizer
+      - name: Publish the formal snapshot and record its digest
         if: steps.calendar.outputs.is_session == 'true' && inputs.mode == 'scheduled'
         env:
           GH_TOKEN: ${{ secrets.ICIM_LEGULEGU_PUBLISH_TOKEN }}
@@ -135,9 +135,15 @@ jobs:
         run: |
           PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_legulegu_production.py \
             publish --date "$EXPECTED_DATE" --mode "$RUN_MODE" --scratch "$SCRATCH"
+      - name: Preserve the non-sensitive publication or market-closure receipt
+        if: steps.calendar.outcome == 'success' && inputs.mode == 'scheduled'
+        uses: actions/upload-artifact@v7
+        with:
+          name: icim-legulegu-publication-${{ inputs.expected_date }}
+          path: ${{ env.SCRATCH }}/legulegu-publication.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Remove private temporary observations
         if: always() && env.SCRATCH != ''
         shell: bash
-        run: |
-          rm -f -- "$SCRATCH"/{observations.json,validated-observations.json} \
-            "$SCRATCH"/snapshot/{snapshot*.json,upload.json} strategy/runtime/legulegu/latest.json
+        run: rm -f -- "$SCRATCH/observations.json"

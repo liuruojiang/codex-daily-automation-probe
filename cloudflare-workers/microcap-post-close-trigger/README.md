@@ -42,12 +42,23 @@ The combined A-share expression also wakes the Worker at 09:50, 10:50 and 11:50 
 the handler returns immediately for those slots. The Worker remains at five
 Cron Triggers, with the Microcap and IC/IM times preserved.
 
-The valuation slot starts one dated Workflow instance. The GitHub workflow
-runs an official trading-day check before collection and publishes only an
-exact-date, complete snapshot. Before activation, verify both the read-only
-preflight and the isolated Secrets permission check. The publisher credential
-is stored in the main-only `icim-legulegu-production` environment. Set
-`ICIM_LEGULEGU_CLOUD_ENABLED` in GitHub and `ICIM_LEGULEGU_DAILY_ENABLED`
-on the Worker to activate. The 20:00 digest still reads the formal snapshot
-Secret. Roll back by disabling the cloud publisher before resuming the local
-schedule.
+The valuation slot starts one dated Workflow instance and requires a confirmed
+GitHub run ID. The GitHub publisher uses the calendar pinned by the formal
+IC/IM consumer and publishes only an exact-date, complete snapshot. Cloudflare
+checks for the exact producer run and its receipt at 19:51. An independent
+GitHub schedule at 19:56 reads the formal snapshot in a fresh run, compares the
+producer digest and time window, and uses the existing mail channel to report
+a failed or missing publication. Market closures are recorded without a write.
+The 20:00 consumer reads the existing formal snapshot Secret.
+
+The publisher credential is stored in the main-only `icim-legulegu-production`
+environment. Activation requires the GitHub variable `ICIM_LEGULEGU_CLOUD_ENABLED`,
+the Worker flag `ICIM_LEGULEGU_DAILY_ENABLED`, and the presence of the repository
+Secret `ICIM_LEGULEGU_CLOUD_WRITE_ENABLED`. The latter is an activation marker,
+with no credential in its value. The publisher reads its existence before each
+write. To roll back, remove the marker, disable both scheduler flags, and inspect
+today's Cloudflare instance and GitHub publisher runs. Resume the local writer
+only after both any admitted runs and any uncertain write have been reconciled.
+Compare the last producer receipt to the formal snapshot using the independent
+readback before deciding whether the date needs another write. Do not retry
+an uncertain write or resend an alert after an ambiguous SMTP result.
