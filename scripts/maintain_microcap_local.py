@@ -24,13 +24,15 @@ import uuid
 from prepare_microcap_local import atomic, encode, sha, writer_lock
 
 LEGACY_P11 = '106e2046e81f8963db2ecd9fc063b5e193d775ff'
-RUNTIME = 'e4aa952b13edcf33f5099f943d3ba993f48e978d'
+RUNTIME = '6617954f17d3d94e85f79429ad35a18e269c9fe1'
+DEC04_INITIAL_SOURCE_RUNTIME = 'b3ec6facf68b75fce324772b869fc42bdf982110'
+DEC03_SOURCE_RUNTIME = 'e4aa952b13edcf33f5099f943d3ba993f48e978d'
 DEC01_RUNTIME = 'ff18aa5e1284d2a7148e18e2d962bd8f1fd50532'
 NOV27_SOURCE_RUNTIME = '163f208187f5e84232b05c9f54f84fed95d88e38'
 NOV30_SOURCE_RUNTIME = '69189be6aa72d68c8ae9bb71eb28f5fa5b57778f'
 NOV26_SOURCE_RUNTIME = '0051d4c185e3c695494c7fc9486934fc4d987805'
 LEGACY_P2 = '3fe2e15ee9e3f2ee7e25bbc328479f1fd9910d36'
-SOURCE_RUNTIMES = frozenset({RUNTIME,DEC01_RUNTIME,NOV27_SOURCE_RUNTIME,NOV30_SOURCE_RUNTIME,NOV26_SOURCE_RUNTIME,LEGACY_P11,'39c08829b43c8399bd6793d715de42cc67cd0d63','d09b53af78767370a7ecb2bf4ebe6e3527d2eacc','52214f002a8b83ab602a90fd40cc48336a7ce51a','f2ded1092aa11a1061b52aaf468ebcd5d2ce17a5','e3c855f980e503372fd9fc4268aeea2aa4b5aeeb','ae439a1eec4dae5729483f43356473bcb9b1dff1','3344e403ff01e17ef45b745a704a240e0917720b',LEGACY_P2,'f6970d665d5c7a39b37c866cf13dc3d4cb8fdcc5','be89e87a0da728b27be0308d7c4c9e57a212b815','a016ce27ea86fca1fa0b5199f802b198c0ed99de',
+SOURCE_RUNTIMES = frozenset({RUNTIME,DEC04_INITIAL_SOURCE_RUNTIME,DEC03_SOURCE_RUNTIME,DEC01_RUNTIME,NOV27_SOURCE_RUNTIME,NOV30_SOURCE_RUNTIME,NOV26_SOURCE_RUNTIME,LEGACY_P11,'39c08829b43c8399bd6793d715de42cc67cd0d63','d09b53af78767370a7ecb2bf4ebe6e3527d2eacc','52214f002a8b83ab602a90fd40cc48336a7ce51a','f2ded1092aa11a1061b52aaf468ebcd5d2ce17a5','e3c855f980e503372fd9fc4268aeea2aa4b5aeeb','ae439a1eec4dae5729483f43356473bcb9b1dff1','3344e403ff01e17ef45b745a704a240e0917720b',LEGACY_P2,'f6970d665d5c7a39b37c866cf13dc3d4cb8fdcc5','be89e87a0da728b27be0308d7c4c9e57a212b815','a016ce27ea86fca1fa0b5199f802b198c0ed99de',
     '706af7ea9186bdb9b3948738deb5a5afda7a331e','63c7b16d77600c4aa9dadf58b86d31e034477e44'})
 BOOTSTRAP_RUNTIMES = {*SOURCE_RUNTIMES, '140b9c192e65a2b36a6b02106496e89f1143a4a6',
                       '24a41867408ebee570349de46d3ae37bcff2a6d4',
@@ -854,6 +856,14 @@ def current_names_proof(root, target, required_asof=None, symbols=None):
     if record.get('publication_name_scope')!='maintained_plus_ST_conflicts':
         raise ValueError('Current publication names require an explicit maintained-pool scope')
     files=[name,receipt,universe]
+    if record.get('paired_board_capture') is not None:
+        from scripts.scoped_name_capture import BOARD, verify
+        if record['native_functions'][0] != BOARD:
+            raise ValueError('Paired ST proof has another declared method')
+        capture = verify(root, record['paired_board_capture'], earliest)
+        if capture['rows'] != rows or capture['observed_at'] != record['st_observed_at']:
+            raise ValueError('Current ST rows or clock differ from their paired raw evidence')
+        files.extend(capture['files'])
     if record.get('publication_name_scope')=='maintained_plus_ST_conflicts':
         witness=record['scoped_observation'];prior=witness['prior_universe']
         if prior['path']!=CACHE+'local_current_names/observations/'+prior['sha256']+'.universe.csv':
@@ -902,7 +912,7 @@ def validate_publication_names(root):
 
 
 def refresh_current_names(root, target, native_fetch, native_universe_fetch, *, provider_trace=None,scoped_observation=None,
-                          st_observer='fetch_current_st_codes'):
+                          st_observer='fetch_current_st_codes', paired_board=None):
     # Keep immutable prior observations before the target's current pointer is replaced.
     current=bound(root,CACHE+'current_st.csv')
     receipt=bound(root,CACHE+'local_current_names/'+target+'.json')
@@ -915,7 +925,7 @@ def refresh_current_names(root, target, native_fetch, native_universe_fetch, *, 
             if saved.exists() and saved.read_bytes()!=raw: raise ValueError('Immutable current-name observation collision')
             if not saved.exists(): atomic(saved,raw)
     native_fetch(force_refresh=True)
-    st_observed=datetime.now(timezone.utc).isoformat()
+    st_observed=paired_board[1]['observed_at'] if paired_board else datetime.now(timezone.utc).isoformat()
     native_universe_fetch(force_refresh=True)
     universe_observed=datetime.now(timezone.utc).isoformat()
     universe_count=validate_publication_names(root)
@@ -927,6 +937,7 @@ def refresh_current_names(root, target, native_fetch, native_universe_fetch, *, 
         native_functions=[st_observer,'fetch_tencent_realtime_quotes' if scoped_observation is not None else 'fetch_active_universe'],provider_trace=provider_trace or [],
         publication_name_scope='maintained_plus_ST_conflicts' if scoped_observation is not None else 'full_native_name_snapshot',
         scoped_observation=scoped_observation,
+        **({'paired_board_capture': paired_board[0]} if paired_board else {}),
         cache_sha256=sha(raw),native_source_sha256=sha(bound(root,
             'microcap_top100_mom16_biweekly_live_v2_0.py').read_bytes().replace(b'\r\n',b'\n')),
         universe_count=universe_count,universe_sha256=sha(bound(root,CACHE+'active_universe.csv').read_bytes()),
@@ -998,7 +1009,7 @@ def stable_current_risk_board(evidence, trace):
     raise ValueError('Stable risk board exceeded the bounded page count')
 
 
-def refresh_native_current_names(root,target,native,symbols,quote_fetch, *, stable_evidence=None):
+def refresh_native_current_names(root,target,native,symbols,quote_fetch, *, stable_evidence=None, paired_capture=None):
     from scripts import bounded_market_data as market
     original=market.fetch_akshare_frame;trace=[]
     def observed(method,*args,**kwargs):
@@ -1012,10 +1023,21 @@ def refresh_native_current_names(root,target,native,symbols,quote_fetch, *, stab
             raise
         finally:item['completed_at']=datetime.now(timezone.utc).isoformat()
     witness={}
+    paired_board = None
+    board_observer = 'fetch_current_st_codes'
+    if stable_evidence is not None:
+        board_observer = 'stable_current_risk_board'
+    if paired_capture is not None:
+        if stable_evidence is not None:
+            raise ValueError('Choose one current ST board observation')
+        from scripts.scoped_name_capture import BOARD, verify
+        folder, floor = paired_capture
+        paired_board = (folder, verify(root, folder, floor))
+        board_observer = BOARD
     def stable_fetch(*, force_refresh):
         if not force_refresh:
             raise ValueError('Stable risk-board recovery requires a fresh observation')
-        rows = stable_current_risk_board(stable_evidence, trace)
+        rows = paired_board[1]['rows'] if paired_board else stable_current_risk_board(stable_evidence, trace)
         stream = io.StringIO(newline='')
         writer = csv.DictWriter(stream, fieldnames=['code','name'])
         writer.writeheader()
@@ -1051,13 +1073,16 @@ def refresh_native_current_names(root,target,native,symbols,quote_fetch, *, stab
         stream=io.StringIO(newline='');writer=csv.DictWriter(stream,fieldnames=['symbol','name','code']);writer.writeheader();writer.writerows(original_rows)
         atomic(path,stream.getvalue().encode('utf-8'))
     market.fetch_akshare_frame=observed
-    try:refresh_current_names(root,target,native.fetch_current_st_codes if stable_evidence is None else stable_fetch,
+    try:refresh_current_names(root,target,native.fetch_current_st_codes if board_observer == 'fetch_current_st_codes' else stable_fetch,
                               scoped_universe,provider_trace=trace,scoped_observation=witness,
-                              st_observer='fetch_current_st_codes' if stable_evidence is None else 'stable_current_risk_board')
+                              st_observer=board_observer, paired_board=paired_board)
     finally:market.fetch_akshare_frame=original
 
 
-def refresh_current_name_stage(root,target,native,symbols,quote_fetch,floor,evidence):
+def refresh_current_name_stage(root,target,native,symbols,quote_fetch,floor,evidence, *, paired_capture=None):
+    if paired_capture is not None:
+        refresh_native_current_names(root,target,native,symbols,quote_fetch,paired_capture=(paired_capture,floor))
+        return
     try:
         current_names_proof(root,target,floor,symbols)
     except DuplicateCurrentRiskRows:
@@ -1150,6 +1175,7 @@ def main(argv=None):
     p.add_argument('--as-of', required=True)
     p.add_argument('--notice-source-root', type=Path)
     p.add_argument('--resume-notice-generation', type=Path)
+    p.add_argument('--current-name-capture')
     p.add_argument('--reuse-verified-stock-from', type=Path)
     args = p.parse_args(argv)
     root, state = args.root.resolve(), args.state_root.resolve()
@@ -1206,7 +1232,7 @@ def main(argv=None):
                     resume_generation=args.resume_notice_generation)
         notice = journal.run('notice', notice_action, notice_verify)
         current_names=journal.run('current-names',lambda:refresh_current_name_stage(root,args.as_of,v2.base_mod.fetch_mod,
-            symbols,v2.base_mod.fetch_tencent_realtime_quotes,floor,journal.directory),
+            symbols,v2.base_mod.fetch_tencent_realtime_quotes,floor,journal.directory,paired_capture=args.current_name_capture),
             lambda:current_names_proof(root,args.as_of,floor,symbols))
         # Native approved Tencent route has explicit suspension/status evidence.
         # No empty-response fallback or inferred suspension is introduced here.

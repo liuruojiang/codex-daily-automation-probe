@@ -1,7 +1,7 @@
 {
   "schema": "microcap_local_source_runtime_v1",
   "role": "source_preparation_only",
-  "runtime_sha": "e4aa952b13edcf33f5099f943d3ba993f48e978d",
+  "runtime_sha": "6617954f17d3d94e85f79429ad35a18e269c9fe1",
   "max_candidates": 300,
   "calculation_sources": {
     "scripts/exchange_calendar.py": "8c5f82f72fee80b8ffb5ca381bb894bdf82eeb267678800ba972bf9bad64abcb",
@@ -16,12 +16,16 @@
     "scripts/st_notice_refresh.py": "0091610545f494d3c3e347596049bee39494fc9c4a4b557fa0dbdcb838443351",
     "scripts/st_metadata_refresh.py": "14f7162e90accc385499155aed55ab540b293ec23a0ad6d357abcd212e64ca6a",
     "scripts/stock_tail_returns.py": "fc5875bdb53ed1786c7c851b8e3c9b8028f79f49a71c72cd4eb22c8f1c14d5c6",
-    "scripts/share_change_source.py": "073135a4f44ff4476c012ec2adf410495a9fa51988f61ccca7069d3db529a3ce",
+    "scripts/share_change_source.py": "dca2b942a0344e595fdf8d56598a4618ab6bc411d0fec790c5e58e8e6e92b390",
     "scripts/share_unchanged_tail.py": "80ca426b78cfda4e63fc32be0157be188ebbe31d68e2f9758664b2d7d2342491",
     "data/share_source_future_plan_reviews.json": "86c353677ec35023bc451c00ca1fd13966f117e3cc7352958d0d5b28bd1b7aa8",
     "scripts/sina_share_history.py": "fe726fa2ba56a8321d2ded915ed8c20d71a1666b4eef375ab3707a6c0380c702",
     "scripts/stock_daily_inputs.py": "d5a7f4b496798ef4e2c834b9317ebf435cf8600de0f880a202a4fc5ce6e381f5",
-    "scripts/stock_daily_alternative.py": "95dad1ffa24d13903fe845990afb2e370308ed44284f4428fd900c634a04be7d"
+    "scripts/stock_daily_alternative.py": "95dad1ffa24d13903fe845990afb2e370308ed44284f4428fd900c634a04be7d",
+    "scripts/st_notice_boundary_20261207_dec03.py": "a19f34266cd160ca887c7fdeea60adfeef92e5f02ac0d9cdd238c8d90a72dc8a",
+    "scripts/scoped_name_capture.py": "0c78e4c6f514c6a58d265c0c839fa071b60d326a0733107bf3a9d78b42f05856",
+    "scripts/st_notice_boundary_review.py": "0c1163ac03aaa5eb8bb08ba2a4604058e1c5d234ccfcd638b9af3a06533e510c",
+    "scripts/st_notice_boundary_20261207_dec02.py": "158497106d00c719625327dfa65dd5ec98578e53283c851e2de99a1332004061"
   },
   "formal_deployment_or_seed_activation": false
 }
