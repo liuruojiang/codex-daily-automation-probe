@@ -158,6 +158,8 @@ def wait_cold_stage(process, output_path, stage, deadline):
                     match = re.search(r"(?:START native |top100-refresh\] |realtime-state\] phase=)([a-zA-Z0-9_-]+)", line)
                     if match:
                         phase = match.group(1)
+                    if re.fullmatch(r"\[cold-panel\] \d+/\d+ processed; native failures=\d+\n?", line):
+                        phase = line.strip()
                 print(f"[shadow] still running {stage}, last native phase={phase or 'initialization'}", flush=True)
 
 
@@ -342,7 +344,7 @@ class Trial:
         self.save()
         # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
         admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
-        remaining = 312 * 60 - (now() - admitted).total_seconds()
+        remaining = 321 * 60 - (now() - admitted).total_seconds()
         require(remaining > 0, "Hosted runner cold-rebuild budget is exhausted before native start")
         self.py("native_explicit_cold_rebuild", Path(__file__).resolve(), "--cold-rebuild",
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=remaining)
@@ -469,7 +471,7 @@ def cold_rebuild(strategy, automation, evidence, scratch):
         bind_completed_share_sources(strategy, v20, ANCHOR)
     if fixed_archive:
         from fixed_archive_cold import rebuild_fixed_archive
-        report = rebuild_fixed_archive(strategy, v20, args, date.fromisoformat(ANCHOR))
+        report = rebuild_fixed_archive(strategy, v20, args, date.fromisoformat(ANCHOR), scratch, evidence)
     else:
         report = state.refresh_state(strategy, max_workers=8, allow_full_rebuild=True, max_anchor_age_days=None)
     require(report.get("ok") is True, str(report.get("errors", "Native cold recovery failed")))

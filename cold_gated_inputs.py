@@ -94,6 +94,14 @@ def main():
         "MICROCAP_STOCK_DELTA_SHA256":STOCK_SHA,
         "MICROCAP_SHARE_CHECKPOINTS":shares_manifest,
     }
+    if spec.get("factor_checkpoint"):
+        source = spec["factor_checkpoint"]
+        folder = download(str(source["run"]), "microcap-shadow-20261207-native-factor-source-checkpoint", temp)
+        package = folder / "native-factor-sources.zip"
+        if digest(package) != source["sha256"]:
+            raise ValueError("Previously verified ratio-source checkpoint does not match its receipt")
+        variables["MICROCAP_FACTOR_CHECKPOINT"] = package
+        variables["MICROCAP_FACTOR_CHECKPOINT_SHA256"] = source["sha256"]
     with Path(os.environ["GITHUB_ENV"]).open("a",encoding="utf-8") as stream:
         for key,value in variables.items():
             stream.write(f"{key}={value}\n")

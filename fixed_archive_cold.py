@@ -1,8 +1,10 @@
 """Run the native cold building stages against a fixed, independently closed session."""
 from datetime import date
+from pathlib import Path
+import os
 
 
-def rebuild_fixed_archive(root, v20, args, target: date):
+def rebuild_fixed_archive(root, v20, args, target: date, scratch, evidence):
     from run_top100_v1_6_v1_8_realtime_signals import ensure_static_realtime_inputs
     from scripts import realtime_state_bundle as state
     from scripts.st_notice_refresh import freshness_source_files
@@ -19,6 +21,27 @@ def rebuild_fixed_archive(root, v20, args, target: date):
     panel, end = base.build_refreshed_panel_shadow(args, paths, archive_session=target)
     if end.date()!=target:
         raise ValueError("Native hedge panel does not match the fixed archived session")
+    from factor_source_checkpoint import restore_checkpoint, write_checkpoint
+    from parallel_cold_panels import bind_isolated_process_panels
+
+    frequency = base.freq_mod
+    symbols = frequency.load_universe()
+    if len(symbols) != 5439 or len(set(symbols)) != 5439:
+        raise ValueError("The fixed archive does not contain its exact native scope")
+    prior = os.environ.get("MICROCAP_FACTOR_CHECKPOINT")
+    if prior:
+        restore_checkpoint(root, scratch, Path(prior), os.environ["MICROCAP_FACTOR_CHECKPOINT_SHA256"],
+                           symbols, target.isoformat())
+    refresh = base.refresh_price_cache_tail
+
+    def refresh_and_preserve(*args, **kwargs):
+        refresh(*args, **kwargs)
+        print("[realtime-state] phase=preserve_verified_ratio_source_checkpoint", flush=True)
+        write_checkpoint(root, evidence, symbols, target.isoformat())
+
+    base.refresh_price_cache_tail = refresh_and_preserve
+    base.ensure_strategy_files.__globals__["refresh_price_cache_tail"] = refresh_and_preserve
+    bind_isolated_process_panels(frequency, evidence)
     print("[realtime-state] phase=rebuild_fixed_dated_proxy_state",flush=True)
     base.ensure_strategy_files(args, paths, panel, end)
     print("[realtime-state] phase=validate_fixed_dated_member_context",flush=True)
