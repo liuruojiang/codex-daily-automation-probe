@@ -1,0 +1,43 @@
+name: Microcap isolated share source proof
+on:
+  push:
+    branches: [codex/microcap-cloud-share-probe-20261207]
+permissions:
+  contents: read
+jobs:
+  share-source:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: "1"
+      MICROCAP_SHARE_DATED_WINDOW: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: 1c67da62445f1252deeffe5e1ed887f8625e2096
+          path: strategy
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Install the native stock-source dependencies
+        run: python -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46 baostock==0.9.1 requests matplotlib
+      - name: Probe actual native stock and trade status inputs
+        run: |
+          mkdir -p evidence
+          curl --fail --location --max-time 120 --output "$RUNNER_TEMP/original.zip" 'https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261202-1c67da62/microcap-whole-delivery-state-20261202-1c67da62.zip'
+          python -B share_source_probe.py strategy "$RUNNER_TEMP/original.zip" evidence/share-source.json
+      - name: Preserve isolated provider probe evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-shadow-20261207-share-source-probe-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
