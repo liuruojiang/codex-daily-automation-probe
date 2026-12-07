@@ -3,7 +3,8 @@ const ASHARE_REPOSITORY = "liuruojiang/multi-asset-allocation";
 const SUBA_WORKFLOW = "a-share-suba-close.yml";
 const PORTFOLIO_WORKFLOW = "a-share-portfolio-close.yml";
 const LEGACY_SUBA_CRON = "30 9,10 * * MON-FRI";
-const ASHARE_CRON = "10,30,50 9,10,11,12,13,14 * * MON-FRI";
+const ASHARE_CRON = "30,50 9,10,11,12,13 * * MON-FRI";
+const REBALANCE_AND_LATE_PORTFOLIO_CRON = "10 7,14 * * MON-FRI";
 const VALUATION_ASHARE_CRON = "30,50 9,10,11,12 * * MON-FRI";
 const PREVIOUS_ASHARE_CRON = "30,50 9,10,12 * * MON-FRI";
 const EXISTING_CHINA_CLOSES_CRON = "0 8,12 * * MON-FRI";
@@ -394,7 +395,7 @@ export default {
         ctx.waitUntil(startLeguleguDaily(env, controller.scheduledTime));
       } else {
         const earlyPortfolio = groupedAshare && hour === 12 && (minute === 30 || minute === 50);
-        const latePortfolio = currentAshare && ((hour === 13 && minute === 30) || (hour === 14 && minute === 10));
+        const latePortfolio = currentAshare && hour === 13 && minute === 30;
         if ((earlyPortfolio || latePortfolio) && env.PORTFOLIO_ENABLED === "true") {
           ctx.waitUntil(dispatchWorkflow(env, PORTFOLIO_WORKFLOW, {}, controller.scheduledTime));
         }
@@ -412,7 +413,15 @@ export default {
     }
     // Activation follows a verified seed and no-send acceptance. The existing
     // 16:00 route remains the sole route until this explicit deployment flag.
-    if (controller.cron === "10 7 * * MON-FRI") {
+    if (controller.cron === REBALANCE_AND_LATE_PORTFOLIO_CRON && clock.getUTCHours() === 14) {
+      if (clock.getUTCMinutes() === 10 && env.PORTFOLIO_ENABLED === "true") {
+        ctx.waitUntil(dispatchWorkflow(env, PORTFOLIO_WORKFLOW, {}, controller.scheduledTime));
+      }
+      return;
+    }
+    if (controller.cron === "10 7 * * MON-FRI" ||
+        (controller.cron === REBALANCE_AND_LATE_PORTFOLIO_CRON &&
+         clock.getUTCHours() === 7 && clock.getUTCMinutes() === 10)) {
       if (env.MEMBER_DAILY_ENABLED !== "true") return;
       ctx.waitUntil(dispatchWorkflow(env, "microcap-member-maintenance.yml", { task: "rebalance" }, controller.scheduledTime));
       return;
