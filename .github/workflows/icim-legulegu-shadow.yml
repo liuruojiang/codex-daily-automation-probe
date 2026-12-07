@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   shadow:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/codex/icim-legulegu-same-day-20261207' && inputs.mode == 'preflight' && inputs.expected_date == '2026-12-07' && inputs.dispatch_key == 'preflight-20261207-same-day'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     container:
@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$RUN_MODE/$EXPECTED_DATE/$DISPATCH_KEY" in
-            preflight/2026-12-04/preflight-20261204*) ;;
+            preflight/2026-12-07/preflight-20261207-same-day) ;;
             scheduled/2026-12-07/icim-legulegu-shadow-20261207)
               [[ "$TRIGGERED_AT" =~ ^2026-12-07T11:(3[0-9]|4[0-9]):[0-5][0-9]\.[0-9]{3}Z$ ]]
               echo "Cloudflare dispatch time $TRIGGERED_AT"

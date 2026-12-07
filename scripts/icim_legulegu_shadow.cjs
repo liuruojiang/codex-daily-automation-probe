@@ -76,7 +76,7 @@ async function readPage(browser, spec, expectedDate) {
 async function main() {
   const expectedDate = process.env.EXPECTED_DATE;
   const mode = process.env.RUN_MODE;
-  if (!["preflight:2026-12-04", "scheduled:2026-12-07"].includes(mode + ":" + expectedDate)) {
+  if (!["preflight:2026-12-07", "scheduled:2026-12-07"].includes(mode + ":" + expectedDate)) {
     throw new Error("unknown shadow mode/date");
   }
   const start = new Date().toISOString();
