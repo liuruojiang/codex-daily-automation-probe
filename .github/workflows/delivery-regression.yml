@@ -2,7 +2,7 @@ name: Delivery regression gate
 
 on:
   pull_request:
-    paths: ['.github/workflows/**', 'scripts/**', 'tests/**', 'cloudflare-workers/**', 'config/microcap_local_maintenance.json']
+    paths: ['.github/workflows/**', 'scripts/**', 'tests/**', 'cloudflare-workers/**', 'config/microcap_local_maintenance.json', 'config/microcap_scoped_rebalance.json']
   push:
     branches: [main]
     paths: ['.github/workflows/**', 'scripts/**', 'tests/**', 'cloudflare-workers/**']
