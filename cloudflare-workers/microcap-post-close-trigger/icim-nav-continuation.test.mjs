@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import worker from "./worker.js";
-import { requestNav, retryDecision, rerunNav, runNavContinuation } from "./icim-nav-continuation.js";
+import { findClose, findPublished, requestNav, retryDecision, rerunNav, runNavContinuation } from "./icim-nav-continuation.js";
 
 const day = "2026-12-07";
 const time = Date.parse(day + "T12:00:00Z");
@@ -68,6 +68,8 @@ test("failure before compute resumes the same run and an unsealed computation do
   for (const [steps, staged, expected] of [
     [[{ name: model, conclusion: "skipped", started_at: stepTimes.started_at }], [], "retry_setup"],
     [[{ name: model, conclusion: "failure", ...stepTimes }], [], "blocked_unsealed_account"],
+    [[{ name: "Validate the previous FIX12 publication and checkpoint", conclusion: "failure", ...stepTimes },
+      { name: model, conclusion: "skipped" }], [], "retry_setup"],
     [[{ name: model, conclusion: "success", ...stepTimes }, { name: seal, conclusion: "success", ...stepTimes }],
       [artifact("icim-fix12-prepared-" + day + "-1")], "retry_sealed"],
   ]) {
@@ -79,9 +81,9 @@ test("failure before compute resumes the same run and an unsealed computation do
       if (options.method === "POST") return new Response(null, { status: 201 });
       return Response.json(run);
     };
-    assert.equal(await retryDecision(env, day, run, fetcher), expected);
+    assert.equal((await retryDecision(env, day, run, fetcher)).result, expected);
     if (expected.startsWith("retry_")) {
-      assert.equal(await rerunNav(env, run, fetcher), "accepted");
+      assert.deepEqual(await rerunNav(env, run, fetcher), { request: "accepted" });
       assert.match(calls.at(-1)[0], /runs\/810002\/rerun-failed-jobs$/);
     } else {
       assert.ok(calls.every(([, method]) => method === "GET"));
@@ -119,6 +121,7 @@ test("same dated interruption resumes readback against the original artifact, wi
   const oldNow = Date.now;
   let reruns = 0;
   let writes = 0;
+  let navLookups = 0;
   globalThis.fetch = async (url, options) => {
     requests.push(url);
     if (url.endsWith("/runs/810003/rerun-failed-jobs")) {
@@ -130,10 +133,15 @@ test("same dated interruption resumes readback against the original artifact, wi
     if (options.method === "POST") {
       writes++;
       assert.equal(JSON.parse(options.body).inputs.verify_existing, true);
-      return new Response(null, { status: 204 });
+      return writes === 1
+        ? new Response(null, { status: 429, headers: { "Retry-After": "12" } })
+        : Response.json({ workflow_run_id: readback.id });
     }
     if (url.includes("/workflows/ic-im-")) return listing("workflow_runs", [close]);
-    if (url.includes("/workflows/icim-fix12-")) return listing("workflow_runs", writes ? [reruns ? readback : interrupted] : []);
+    if (url.includes("/workflows/icim-fix12-")) {
+      navLookups++;
+      return navLookups === 1 ? new Response(null, { status: 503 }) : listing("workflow_runs", []);
+    }
     if (url.includes("/runs/810001/artifacts?")) return listing("artifacts", [artifact("ic-im-v1-4-r1-ledger", close)]);
     if (url.includes("/runs/810001/attempts/")) {
       return listing("jobs", [job(close, "send", [{ name: "Upload successful ledger", conclusion: "success", ...stepTimes }])]);
@@ -143,7 +151,7 @@ test("same dated interruption resumes readback against the original artifact, wi
       return listing("jobs", [job(original, "publish", [{ name: "Upload verified FIX12 model NAV", conclusion: "success", ...stepTimes }])]);
     }
     if (url.endsWith("/runs/810002")) return Response.json(original);
-    if (url.endsWith("/runs/810003")) return Response.json(interrupted);
+    if (url.endsWith("/runs/810003")) return Response.json(reruns ? readback : interrupted);
     if (url.includes("/runs/810003/attempts/1/")) {
       return listing("jobs", [job(interrupted, "publish", [
         { name: "Validate the original close before restoring the account engine", conclusion: "failure" },
@@ -160,14 +168,15 @@ test("same dated interruption resumes readback against the original artifact, wi
   };
   Date.now = () => time + 70 * 60_000;
   const steps = {
-    do(_name, _config, callback) { return callback(); },
-    sleep() {},
+    do(_name, config, callback) { return (callback ?? config)(); },
+    sleep(_name, ms) { if (ms < 15000) assert.equal(ms, 12000); },
   };
   try {
     const result = await runNavContinuation({ instanceId: "icim-fix12-acceptance-" + day,
       payload: { scheduledTime: time, verifyExisting: true } }, steps, env, (message) => new Error(message));
     assert.equal(reruns, 1);
-    assert.equal(writes, 1);
+    assert.equal(writes, 2);
+    assert.equal(navLookups, 3);
     assert.equal(result.readback_attempt, 2);
     assert.equal(result.published.nav_artifact, 820001);
     assert.equal(result.readback_run, 810003);
@@ -176,4 +185,127 @@ test("same dated interruption resumes readback against the original artifact, wi
     globalThis.fetch = oldFetch;
     Date.now = oldNow;
   }
+});
+
+test("a ledger that arrives after 22:30 is still attached to the original trade date", async (t) => {
+  const close = producer({ id: 810001, conclusion: "success",
+    path: ".github/workflows/ic-im-v1-4-daily-digest.yml",
+    repository: { full_name: probe }, head_repository: { full_name: probe },
+    display_title: "icim-dispatch:icim-close-" + day });
+  const published = producer({ conclusion: "success" });
+  let now = time;
+  const arrival = Date.parse("2026-12-08T01:00:00Z");
+  const sleeps = [];
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.method, "GET");
+    if (url.includes("/workflows/ic-im-")) {
+      assert.equal(new URL(url).searchParams.get("created"), ">=2026-12-07T11:59:00Z");
+      return listing("workflow_runs", now < arrival ? [] : [close]);
+    }
+    if (url.includes("/runs/810001/artifacts?")) return listing("artifacts", [artifact("ic-im-v1-4-r1-ledger", close)]);
+    if (url.includes("/runs/810001/attempts/")) {
+      return listing("jobs", [job(close, "send", [{ name: "Upload successful ledger", conclusion: "success", ...stepTimes }])]);
+    }
+    if (url.includes("/actions/artifacts?")) return listing("artifacts", [artifact("icim-fix12-model-nav-" + day)]);
+    if (url.endsWith("/runs/810002")) return Response.json(published);
+    if (url.includes("/runs/810002/attempts/")) {
+      return listing("jobs", [job(published, "publish",
+        [{ name: "Upload verified FIX12 model NAV", conclusion: "success", ...stepTimes }])]);
+    }
+    assert.fail("Unexpected URL " + url);
+  });
+  const result = await runNavContinuation({ instanceId: "icim-fix12-close-" + day,
+    payload: { scheduledTime: time } }, {
+    do(_name, config, callback) { return (callback ?? config)(); },
+    sleep(_name, ms) { sleeps.push(ms); now += ms; },
+  }, env, (message) => new Error(message));
+  assert.equal(result.day, day);
+  assert.equal(result.ledger.run, close.id);
+  assert.ok(sleeps.some((ms) => ms === 15 * 60_000));
+  assert.ok(now >= arrival);
+});
+
+test("failed raw output cannot shadow the unique successful attempt-scoped replacement", async () => {
+  const old = producer();
+  const accepted = producer({ run_attempt: 2, conclusion: "success" });
+  const finalPrefix = "icim-fix12-model-nav-" + day;
+  const raw = [
+    artifact(finalPrefix + "-1", old),
+    { ...artifact(finalPrefix + "-2", accepted), id: 820002 },
+  ];
+  const fetcher = async (url, options) => {
+    assert.equal(options.method, "GET");
+    if (url.includes("/actions/artifacts?")) return listing("artifacts", raw.filter(({name}) =>
+      new URL(url).searchParams.get("name") === name));
+    if (url.endsWith("/runs/810002")) return Response.json(accepted);
+    if (url.endsWith("/runs/810002/attempts/1")) return Response.json(old);
+    if (url.includes("/runs/810002/attempts/2/jobs?")) {
+      return listing("jobs", [job(accepted, "publish",
+        [{ name: "Upload verified FIX12 model NAV", conclusion: "success", ...stepTimes }])]);
+    }
+    assert.fail("Unexpected URL " + url);
+  };
+  const good = await findPublished(env, day, fetcher);
+  assert.equal(good.nav_artifact, 820002);
+  assert.equal(good.attempt, 2);
+  raw.push(artifact(finalPrefix, accepted));
+  await assert.rejects(findPublished(env, day, fetcher), /Competing successful official returns/);
+});
+
+test("a live rerun still exposes the prior official close attempt", async () => {
+  const prior = producer({ id: 810001, conclusion: "success",
+    path: ".github/workflows/ic-im-v1-4-daily-digest.yml",
+    repository: { full_name: probe }, head_repository: { full_name: probe },
+    display_title: "icim-dispatch:icim-close-" + day });
+  const current = { ...prior, run_attempt: 2, status: "in_progress", conclusion: null };
+  const fetcher = async (url, options) => {
+    assert.equal(options.method, "GET");
+    if (url.includes("/actions/workflows/")) return listing("workflow_runs", [current]);
+    if (url.includes("/actions/runs/810001/artifacts?")) return listing("artifacts", [artifact("ic-im-v1-4-r1-ledger", prior)]);
+    if (url.endsWith("/runs/810001/attempts/1")) return Response.json(prior);
+    if (url.includes("/runs/810001/attempts/1/jobs?")) {
+      return listing("jobs", [job(prior, "send",
+        [{ name: "Upload successful ledger", conclusion: "success", ...stepTimes }])]);
+    }
+    assert.fail("Unexpected URL " + url);
+  };
+  assert.deepEqual(await findClose(env, day, fetcher), { run: current.id, attempt: 1, ledger_artifact: 820001 });
+});
+
+test("a known missing predecessor preserves attempts until its exact checkpoint is uploaded", async () => {
+  const run = producer();
+  const priorDay = "2026-12-04";
+  const prior = producer({ id: 810000, conclusion: "success" });
+  const nav = artifact("icim-fix12-model-nav-" + priorDay + "-1", prior);
+  const checkpoint = artifact("icim-fix12-cloud-checkpoint-" + priorDay + "-1", prior);
+  let checkpointReady = false;
+  const fetcher = async (url, options) => {
+    assert.equal(options.method, "GET");
+    if (url.includes("/runs/810002/attempts/1/jobs?")) {
+      return listing("jobs", [job(run, "publish", [
+        { name: "Validate the previous FIX12 publication and checkpoint", conclusion: "failure", ...stepTimes },
+        { name: "Record the missing FIX12 predecessor", conclusion: "success", ...stepTimes },
+        { name: model, conclusion: "skipped" },
+      ])]);
+    }
+    if (url.includes("/runs/810002/artifacts?")) {
+      return listing("artifacts", [artifact("icim-fix12-waiting-predecessor-" + priorDay + "-1", run)]);
+    }
+    if (url.includes("/actions/artifacts?")) {
+      return listing("artifacts", new URL(url).searchParams.get("name") === nav.name ? [nav] : []);
+    }
+    if (url.endsWith("/runs/810000")) return Response.json(prior);
+    if (url.includes("/runs/810000/artifacts?")) return listing("artifacts", checkpointReady ? [checkpoint] : []);
+    if (url.includes("/runs/810000/attempts/1/jobs?")) {
+      return listing("jobs", [job(prior, "publish", [
+        { name: "Upload verified FIX12 model NAV", conclusion: "success", ...stepTimes },
+        { name: "Upload verified FIX12 model checkpoint", conclusion: "success", ...stepTimes },
+      ])]);
+    }
+    assert.fail("Unexpected URL " + url);
+  };
+  assert.deepEqual(await retryDecision(env, day, run, fetcher), { result: "wait_predecessor", previousDay: priorDay });
+  checkpointReady = true;
+  assert.deepEqual(await retryDecision(env, day, run, fetcher), { result: "retry_setup", previousDay: priorDay });
 });
