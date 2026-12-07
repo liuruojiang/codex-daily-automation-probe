@@ -9,6 +9,7 @@ All times below are Beijing / Asia/Shanghai (UTC+8):
 | 09:00 | Every day | AI HOT | 09:30 |
 | 16:00 | Monday–Friday | Microcap, close-confirmed | Existing schedule |
 | 17:30, 18:30 | Monday–Friday | Sub-A, current-session close and follow-up mail | Owner dispatch |
+| 19:30 | Monday–Friday | IC/IM Legulegu valuation on trading days | None |
 | 20:00 | Monday–Friday | IC/IM v1.4, close-confirmed | Existing schedule |
 | 20:30, 20:50 | Monday–Friday | A-share portfolio, first delivery and same-day follow-up | Owner dispatch |
 
@@ -37,6 +38,16 @@ send intent before any new SMTP transaction.
 
 Both portfolio slots submit the current Beijing date. GitHub serializes them
 and suppresses an unchanged edition by checking its previous send receipts.
-The combined A-share expression also wakes the Worker at 09:50 and 10:50 UTC;
+The combined A-share expression also wakes the Worker at 09:50, 10:50 and 11:50 UTC;
 the handler returns immediately for those slots. The Worker remains at five
 Cron Triggers, with the Microcap and IC/IM times preserved.
+
+The valuation slot starts one dated Workflow instance. The GitHub workflow
+runs an official trading-day check before collection and publishes only an
+exact-date, complete snapshot. Before activation, verify both the read-only
+preflight and the isolated Secrets permission check. The publisher credential
+is stored in the main-only `icim-legulegu-production` environment. Set
+`ICIM_LEGULEGU_CLOUD_ENABLED` in GitHub and `ICIM_LEGULEGU_DAILY_ENABLED`
+on the Worker to activate. The 20:00 digest still reads the formal snapshot
+Secret. Roll back by disabling the cloud publisher before resuming the local
+schedule.

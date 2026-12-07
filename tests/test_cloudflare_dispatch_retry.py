@@ -132,17 +132,22 @@ def test_unknown_cron_never_sends(cron):
     assert "Unexpected cron" in result["error"]
 
 
-def test_actual_config_keeps_existing_clocks_and_adds_suba():
+def test_actual_config_keeps_existing_clocks_and_adds_valuation():
     config = json.loads((WORKER.parent / "wrangler.jsonc").read_text(encoding="utf-8"))
     assert config["name"] == "china-post-close-digests"
     assert len(config["triggers"]["crons"]) == 5
     assert set(config["triggers"]["crons"]) == {
-        "0 8,12 * * MON-FRI", "30,50 9,10,12 * * MON-FRI",
+        "0 8,12 * * MON-FRI", "30,50 9,10,11,12 * * MON-FRI",
         "30 23 * * *", "0 1 * * *", "10 7 * * MON-FRI",
     }
     assert config["vars"]["SUBA_ENABLED"] == "true"
     assert config["vars"]["PORTFOLIO_ENABLED"] == "true"
     assert config["workers_dev"] is False and config["preview_urls"] is False
+    assert {
+        "name": "icim-legulegu-daily",
+        "binding": "ICIM_LEGULEGU_DAILY",
+        "class_name": "IcimLeguleguDaily",
+    } in config["workflows"]
 
 
 def test_suba_worker_transport_regressions():

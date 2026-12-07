@@ -76,11 +76,16 @@ async function readPage(browser, spec, expectedDate) {
 async function main() {
   const expectedDate = process.env.EXPECTED_DATE;
   const mode = process.env.RUN_MODE;
-  if (!["preflight:2026-12-04", "scheduled:2026-12-07"].includes(mode + ":" + expectedDate)) {
+  const production = ["production", "production-preflight"].includes(mode);
+  const knownShadow = ["preflight:2026-12-04", "scheduled:2026-12-07"].includes(mode + ":" + expectedDate);
+  if (!(knownShadow || (production && /^\d{4}-\d{2}-\d{2}$/.test(expectedDate)))) {
     throw new Error("unknown shadow mode/date");
   }
   const start = new Date().toISOString();
-  if (mode === "scheduled" && (start < "2026-12-07T11:30:00.000Z" || start >= "2026-12-07T11:50:00.000Z")) {
+  const timed = mode === "scheduled" || mode === "production";
+  const release = expectedDate + "T11:30:00.000Z";
+  const cutoff = expectedDate + "T11:50:00.000Z";
+  if (timed && (start < release || start >= cutoff)) {
     throw new Error("browser launch is outside 19:30–19:50 Beijing time");
   }
   if (!process.env.SHADOW_OBSERVATIONS) throw new Error("temporary output path is missing");
@@ -118,7 +123,7 @@ async function main() {
     browser_finished_at: finish,
   }), { flag: "wx", mode: 0o600 });
   console.log("Four visible aggregate values verified " + finish);
-  if (mode === "scheduled" && finish >= "2026-12-07T11:50:00.000Z") {
+  if (timed && finish >= cutoff) {
     throw new Error("four fields completed after the 19:50 Beijing target");
   }
 }
