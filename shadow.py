@@ -399,6 +399,11 @@ def cold_rebuild(strategy, automation, evidence, scratch):
     from resume_cold_base import install_review_and_resume
     from cold_market_metadata import check_archived_outputs
     resumed = install_review_and_resume(strategy, evidence, scratch, args, v20)
+    share_checkpoints = os.environ.get("MICROCAP_SHARE_CHECKPOINTS")
+    if share_checkpoints:
+        from share_checkpoint_restore import restore_share_checkpoints
+        shares = restore_share_checkpoints(strategy, scratch, ARCHIVE_SHA, ANCHOR, read(Path(share_checkpoints)))
+        write(evidence / "share-checkpoints-restored.json", shares)
     stock_delta = os.environ.get("MICROCAP_STOCK_DELTA")
     if stock_delta:
         from stock_delta_restore import restore_stock_delta
