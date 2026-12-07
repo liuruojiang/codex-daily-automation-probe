@@ -74,11 +74,25 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: TMPDIR="$RUNNER_TEMP" python -B shadow.py "$MICROCAP_SHADOW_MODE" strategy automation evidence
+      - name: Verify the early-stop acceptance case
+        if: failure() && github.ref_name == 'codex/microcap-cloud-notice-preflight-20261207'
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("evidence/receipt.json")
+          r = json.loads(p.read_text())
+          assert r["status"] == "source_body_review_required", r["status"]
+          assert r["issuer_evidence_gap_count"] == 6
+          assert [stage["name"] for stage in r["stages"]] == [
+              "download_public_raw_source_package", "preflight_source_body_evidence"]
+          print("Expected exact approval stop before raw expansion")
+          PY
       - name: Preserve only shadow timing, coverage and identity evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-shadow-20261207-raw-metadata-trace-evidence
+          name: microcap-shadow-20261207-raw-source-preflight-evidence
           path: evidence/
           if-no-files-found: error
           retention-days: 14

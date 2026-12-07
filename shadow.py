@@ -142,7 +142,7 @@ class Trial:
         self.evidence = evidence
         self.scratch = scratch
         self.record = {
-            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-metadata-trace", "mode": mode,
+            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-source-preflight", "mode": mode,
             "runner_admitted_at": now().isoformat(), "status": "incomplete",
             "sending": "skipped", "orders_placed": False, "production_writes": False,
             "strategy_sha": revision(strategy), "automation_sha": revision(automation), "stages": [],
@@ -284,13 +284,25 @@ class Trial:
         require(archive.stat().st_size == ARCHIVE_SIZE and digest(archive) == ARCHIVE_SHA, "Approved raw source package differs")
         self.record["historical_source_package"] = {"archive_session": "2026-12-02", "size": ARCHIVE_SIZE, "sha256": ARCHIVE_SHA}
         self.save()
+        observation = Path(os.environ["RUNNER_TEMP"]) / "notice-observation"
+        preflight_path = self.evidence / "issuer-evidence-findings.json"
+        self.py("preflight_source_body_evidence", Path(__file__).with_name("notice_evidence_preflight.py"),
+                self.strategy, archive, self.strategy / "data/st_notice_evidence/registry.json",
+                observation, self.scratch, preflight_path, timeout=180)
+        findings = read(preflight_path)
+        count = findings["incomplete_issuer_evidence_count"]
+        self.record["issuer_evidence_gap_count"] = count
+        if count:
+            self.record["status"] = "source_body_review_required"
+            self.save()
+            raise RuntimeError(f"Exact issuer-body review is required for {count} notices before raw expansion")
         self.py("install_only_raw_source_payload", Path(__file__).resolve(), "--stage-raw",
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=1200)
         self.record["raw_sources"] = read(self.evidence / "raw-input-inventory.json")
         self.save()
         # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
         admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
-        remaining = 245 * 60 - (now() - admitted).total_seconds()
+        remaining = 235 * 60 - (now() - admitted).total_seconds()
         require(remaining > 0, "Hosted runner cold-rebuild budget is exhausted before native start")
         self.py("native_explicit_cold_rebuild", Path(__file__).resolve(), "--cold-rebuild",
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=remaining)
