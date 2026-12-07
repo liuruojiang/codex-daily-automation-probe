@@ -82,6 +82,26 @@ def restore_verified_prior(root, shard, symbols):
     return verified
 
 
+def continue_share(root, symbol, share, cutoff):
+    from scripts.share_change_source import refresh_share_change
+    from scripts.share_unchanged_tail import QuoteRecoveryPending
+
+    if symbol != "603282":
+        return refresh_share_change(root=root, symbol=symbol, cache_path=share, as_of=cutoff, allow_network=True)
+    first = datetime.fromisoformat("2026-12-07T05:11:34.659116+00:00")
+    for attempt in range(3):
+        delay = (first - datetime.now(timezone.utc)).total_seconds()
+        if delay > 0:
+            time.sleep(delay + 0.5)
+        try:
+            return refresh_share_change(root=root, symbol=symbol, cache_path=share, as_of=cutoff, allow_network=True)
+        except QuoteRecoveryPending as pending:
+            if attempt == 2 or pending.retry_after <= first:
+                raise
+            first = pending.retry_after
+            print(f"Native retry-after for {symbol}: {first.isoformat()}", flush=True)
+
+
 def verify_issuer(strategy, root, symbol, last, target):
     from scripts.share_change_source import refresh_share_change, verify_share_cache
 
@@ -91,7 +111,7 @@ def verify_issuer(strategy, root, symbol, last, target):
     try:
         previous=json.loads(state.read_bytes())["query_end"]
         if previous < cutoff:
-            refresh_share_change(root=root,symbol=symbol,cache_path=share,as_of=cutoff,allow_network=True)
+            continue_share(root, symbol, share, cutoff)
         current=json.loads(state.read_bytes())["query_end"]
         if current < cutoff:
             raise ValueError("Native share proof did not reach the issuer's required cutoff")
@@ -172,6 +192,27 @@ def main():
                 last=proof["unresolved"][-3:]
                 if len(last)==3 and all("429" in x["reason"] or "403" in x["reason"] for x in last):
                     break
+        if any(item["symbol"] == "603282" for item in proof["unresolved"]):
+            from scripts.share_unchanged_tail import _backup_query_directory, typed_quote_urls
+            native = root / ".microcap_index_cache/share_sources"
+            failure = native / "quote_failover" / "603282" / TARGET
+            chosen = [failure]
+            for url, purpose in zip(typed_quote_urls(["603282"]), ("tencent_quote", "sina_quote"), strict=True):
+                chosen.append(_backup_query_directory(native, url=url, end=TARGET, purpose=purpose))
+            ledger = failure / "primary_failure.json"
+            if ledger.is_file():
+                record = json.loads(ledger.read_bytes())
+                observation = (native / record["observation_directory"]).resolve()
+                if observation.is_relative_to(native.resolve()):
+                    chosen.append(observation)
+                endpoint = record.get("original_failure", {}).get("path")
+                if endpoint:
+                    path = (native / endpoint).resolve()
+                    if path.is_relative_to(native.resolve()):
+                        chosen.append(path.parent)
+            for folder in chosen:
+                if folder.is_dir():
+                    shutil.copytree(folder, evidence / "pending-603282" / folder.relative_to(native), dirs_exist_ok=True)
         digest, files=publish_delta(root,evidence,previous,completed,symbols,shard,TARGET)
         proof.update(delta_sha256=digest,changed_files=files,
                      status="verified" if len(completed)==len(symbols) else "partial",

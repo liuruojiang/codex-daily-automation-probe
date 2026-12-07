@@ -1,7 +1,7 @@
 name: Microcap isolated share checkpoints
 on:
   push:
-    branches: [codex/microcap-cloud-share-shard6-20261207]
+    branches: [codex/microcap-cloud-share-shard10-20261207]
 permissions:
   contents: read
   actions: read
@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       max-parallel: 6
       matrix:
-        shard: [6]
+        shard: [10]
     env:
       TZ: Asia/Shanghai
       PYTHONDONTWRITEBYTECODE: "1"
@@ -43,7 +43,7 @@ jobs:
           for kind in report delta; do
             target="$RUNNER_TEMP/downloaded-share/$kind"
             for wait in 2 5 10; do
-              if gh run download 47747640620 -R liuruojiang/codex-daily-automation-probe -n "microcap-shadow-20261207-share-$kind-$SHARE_SHARD" -D "$target"; then
+              if gh run download 47748713053 -R liuruojiang/codex-daily-automation-probe -n "microcap-shadow-20261207-share-resumed-$kind-$SHARE_SHARD" -D "$target"; then
                 break
               fi
               sleep "$wait"
@@ -63,15 +63,17 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-shadow-20261207-share-fixed-report-${{ matrix.shard }}
-          path: evidence/share-report.json
+          name: microcap-shadow-20261207-share-final10-report-${{ matrix.shard }}
+          path: |
+            evidence/share-report.json
+            evidence/pending-603282/
           if-no-files-found: warn
           retention-days: 14
       - name: Preserve only successful share source deltas
         if: always() && hashFiles('evidence/share-delta.zip') != ''
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-shadow-20261207-share-fixed-delta-${{ matrix.shard }}
+          name: microcap-shadow-20261207-share-final10-delta-${{ matrix.shard }}
           path: evidence/share-delta.zip
           if-no-files-found: error
           compression-level: 0
