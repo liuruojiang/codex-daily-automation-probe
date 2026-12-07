@@ -1,7 +1,7 @@
 name: Microcap fixed close cold base and independent acceptance
 on:
   push:
-    branches: [codex/microcap-cloud-cold-gated-20261207]
+    branches: [codex/microcap-cloud-cold-gated-r2-20261207]
 permissions:
   contents: read
   actions: read
@@ -44,7 +44,7 @@ jobs:
     uses: ./.github/workflows/microcap-shadow-job.yml
     with:
       mode: raw
-      environment_name: microcap-shadow-20261207-raw-gated-fixed-close
+      environment_name: microcap-shadow-20261207-raw-gated-fixed-close-r2
       strategy: 1c67da62445f1252deeffe5e1ed887f8625e2096
       automation: 0f31ab856c6c57ab5caa3600e06eeba6815eef47
       timeout_minutes: 335

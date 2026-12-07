@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from zoneinfo import ZoneInfo
 
 BJ = ZoneInfo("Asia/Shanghai")
@@ -141,6 +142,25 @@ def classify_log(path):
     }
 
 
+def wait_cold_stage(process, output_path, stage, deadline):
+    """Emit phase-only progress for a long-lived cloud stage."""
+    with output_path.open(encoding="utf-8", errors="replace") as log:
+        phase = None
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(process.args, 0)
+            try:
+                process.wait(timeout=min(remaining, 60))
+                return
+            except subprocess.TimeoutExpired:
+                for line in log:
+                    match = re.search(r"(?:START native |top100-refresh\] |realtime-state\] phase=)([a-zA-Z0-9_-]+)", line)
+                    if match:
+                        phase = match.group(1)
+                print(f"[shadow] still running {stage}, last native phase={phase or 'initialization'}", flush=True)
+
+
 class Trial:
     def __init__(self, mode, strategy, automation, evidence, scratch):
         self.mode = mode
@@ -171,7 +191,10 @@ class Trial:
                 p = subprocess.Popen(command, cwd=self.scratch, stdout=f, stderr=subprocess.STDOUT,
                                      start_new_session=True)
                 try:
-                    p.wait(timeout=timeout)
+                    if self.mode == "raw" and timeout is not None and timeout > 120:
+                        wait_cold_stage(p, path, stage, start + timeout)
+                    else:
+                        p.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
                     try:
                         os.killpg(p.pid, signal.SIGTERM)
@@ -339,7 +362,7 @@ class Trial:
             self.py("native_dated_repackage", Path(__file__).resolve(), "--pack-cold",
                     self.strategy, self.automation, self.evidence, timeout=1200)
             self.record["repacked_base"] = read(self.evidence / "cold-package.json")
-        self.record["status"] = "raw_to_base_rebuilt_and_validated"
+        self.record["status"] = "frozen_universe_raw_to_base_rebuilt_and_validated"
 
 
 def import_strategy(strategy, automation):
@@ -436,6 +459,7 @@ def cold_rebuild(strategy, automation, evidence, scratch):
         print("[realtime-state] phase=bind_confirmed_exchange_delisting", flush=True)
         from approved_suspension import bind_cached_only_stock_gate, install_verified_suspension
         official_suspension = install_verified_suspension(strategy, ANCHOR)
+        print("[realtime-state] phase=bind_002731_delisting", flush=True)
         apply_reviewed_delisting(strategy, scratch, evidence, ANCHOR, v20.base_mod.freq_mod)
         from approved_suspension import rebuild_suspension_metadata
         rebuild_suspension_metadata(strategy, scratch, evidence, ANCHOR, v20.base_mod.freq_mod, official_suspension)
@@ -594,7 +618,17 @@ def main():
     if mode == "--stage-raw":
         return stage_raw(strategy, automation, evidence, Path(sys.argv[5]))
     if mode == "--cold-rebuild":
-        return cold_rebuild(strategy, automation, evidence, Path(sys.argv[5]))
+        try:
+            return cold_rebuild(strategy, automation, evidence, Path(sys.argv[5]))
+        except Exception as error:
+            frames = traceback.extract_tb(error.__traceback__)
+            reason = re.sub(r"https?://[^\s]+", "[public source]", str(error).splitlines()[0])[:280]
+            details = {"error": type(error).__name__, "reason": reason,
+                       "frames": [{"file": Path(frame.filename).name, "line": frame.lineno,
+                                   "function": frame.name} for frame in frames[-12:]]}
+            write(evidence / "cold-native-failure.json", details)
+            print(json.dumps(details), flush=True)
+            raise
     if mode == "--accept-cold":
         return independently_accept_cold(strategy, automation, evidence, Path(sys.argv[5]))
     if mode == "--pack-cold":

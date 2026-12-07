@@ -100,7 +100,8 @@ def main():
     out=Path("evidence")
     out.mkdir(exist_ok=True)
     (out/"accepted-stage-inputs.json").write_text(json.dumps({
-        "closed_target":TARGET,"metadata_sha256":meta["sha256"],"stock_checkpoint_sha256":variables["MICROCAP_STOCK_DELTA_SHA256"],
+        "closed_target":TARGET,"source_scope":"original_frozen_archived_universe",
+        "exchange_coverage_audit_run":47754736541,"live_market_coverage_attested":False,"metadata_sha256":meta["sha256"],"stock_checkpoint_sha256":variables["MICROCAP_STOCK_DELTA_SHA256"],
         "verified_price_symbols":stock_proof["verified_symbols"] + 1,"share_partitions":len(shares),
         "official_suspension_run":47752830939,"official_suspension_sha256":SUSPENSION_PROOF_SHA,
         "approved_issuer_packet_sha256":meta["approved_packet_sha256"],

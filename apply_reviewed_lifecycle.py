@@ -29,7 +29,7 @@ def apply_reviewed_delisting(strategy, scratch, evidence, target, frequency):
     raw_price_dates = [date.fromisoformat(row["date"]) for row in csv.DictReader(
         io.StringIO(prices.read_bytes().decode("utf-8-sig")))]
     sidecar_record = json.loads(old_sidecar)
-    if (len(affected)!=1 or affected[0]["delist_date"] or sidecar_record["lifecycle"]["delist_date"] is not None
+    if (len(affected)!=1 or affected[0]["delist_date"] or sidecar_record["lifecycle"]["delist_date"] not in (None, "")
             or not raw_price_dates or max(raw_price_dates)!=terminal):
         raise ValueError("Exact reviewed archived issuer raw-price/lifecycle boundary differs")
     if sha256(prices.read_bytes()).hexdigest()!=sidecar_record["raw_price_sha256"]:
