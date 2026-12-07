@@ -85,6 +85,7 @@ def classify_log(path):
     source_hosts = set()
     native_frames = set()
     exception_classes = set()
+    classified_errors = set()
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
             source_hosts.update(host.lower() for host in re.findall(
@@ -101,6 +102,13 @@ def classify_log(path):
             exception_classes.update(re.findall(
                 r"\b(HTTPError|StNoticeEvidenceError|ConnectionError|RemoteDisconnected|RuntimeError|Timeout|ValueError)\s*:", line
             ))
+            error = re.search(
+                r"(?:RuntimeError|StNoticeEvidenceError|SecurityMetaHistoryEvidenceUnresolved): "
+                r"((?:Required frozen market metadata cannot be reproduced|Historical ST or active eligibility changed"
+                r"|Metadata seed is not bound to previous archive): [0-9]{6})\s*$", line
+            )
+            if error:
+                classified_errors.add(error[1])
             phase_match = re.search(r"(?:START native |top100-refresh\] |realtime-state\] phase=)([a-zA-Z0-9_-]+)", line)
             if phase_match:
                 last_phases.append(phase_match.group(1))
@@ -122,6 +130,7 @@ def classify_log(path):
         "allowlisted_source_hosts": sorted(source_hosts),
         "exception_classes": sorted(exception_classes),
         "native_frames": sorted(native_frames),
+        "classified_native_errors": sorted(classified_errors),
     }
 
 
@@ -133,7 +142,7 @@ class Trial:
         self.evidence = evidence
         self.scratch = scratch
         self.record = {
-            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-resume", "mode": mode,
+            "trial": "microcap-cloud-shadow-20261207", "trial_revision": "raw-whole-metadata", "mode": mode,
             "runner_admitted_at": now().isoformat(), "status": "incomplete",
             "sending": "skipped", "orders_placed": False, "production_writes": False,
             "strategy_sha": revision(strategy), "automation_sha": revision(automation), "stages": [],
@@ -281,7 +290,7 @@ class Trial:
         self.save()
         # Do not fall back to prior NAVs, force a different pricing model or suppress native guards.
         admitted = datetime.fromisoformat((self.evidence / "runner-admitted.txt").read_text().strip())
-        remaining = 275 * 60 - (now() - admitted).total_seconds()
+        remaining = 255 * 60 - (now() - admitted).total_seconds()
         require(remaining > 0, "Hosted runner cold-rebuild budget is exhausted before native start")
         self.py("native_explicit_cold_rebuild", Path(__file__).resolve(), "--cold-rebuild",
                 self.strategy, self.automation, self.evidence, self.scratch, timeout=remaining)
@@ -358,6 +367,7 @@ def cold_rebuild(strategy, automation, evidence, scratch):
               paths["proxy_meta"], paths["proxy_members"], paths["proxy_turnover"]]
     require(not any(p.exists() for p in before), "Cold rebuild received an existing computed base")
     from resume_cold_base import install_review_and_resume
+    from cold_market_metadata import check_archived_outputs
     resumed = install_review_and_resume(strategy, evidence, scratch, args, v20)
     report = state.refresh_state(strategy, max_workers=8, allow_full_rebuild=True, max_anchor_age_days=None)
     require(report.get("ok") is True, str(report.get("errors", "Native cold recovery failed")))
@@ -370,7 +380,14 @@ def cold_rebuild(strategy, automation, evidence, scratch):
     t, m = turnout(turnover), turnout(members)
     require(t["latest_date"] == m["latest_date"] and t["latest_date"] <= ANCHOR, "Turnover does not match latest member rebalance")
     outputs.update(turnover=t, historical_members=m)
+    print("[realtime-state] phase=verify_protected_archived_outputs", flush=True)
+    parity = check_archived_outputs(strategy, scratch,
+        [(args.index_csv, "date"), (args.costed_nav_csv, "date"),
+         (paths["proxy_members"], "rebalance_date"), (paths["proxy_effective_members"], "as_of_date"),
+         (paths["proxy_turnover"], "rebalance_date")],
+        date.fromisoformat(resumed["archived_consumed_date"]), evidence)
     write(evidence / "cold-native.json", {"ok": True, "anchors": report["anchor_dates"], "verified_outputs": outputs,
+          "protected_archived_outputs": parity,
           "official_publication": False, "cold_mode": "native_explicit_full_rebuild",
           "notice_recovery": resumed,
           "source_completion_session": ANCHOR})

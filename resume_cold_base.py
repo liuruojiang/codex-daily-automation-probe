@@ -13,6 +13,7 @@ import re
 import requests
 
 from catalog_review import certify_metadata_review
+from cold_market_metadata import build_frozen_metadata, protect_historical_metadata
 from notice_recovery import resume_notice_observation
 
 ARCHIVE_BOUNDARY = date(2026, 12, 2)
@@ -57,7 +58,6 @@ def archived_consumed_boundary(scratch, strategy, args):
 
 def install_review_and_resume(strategy, evidence, scratch, args, v20):
     from scripts import st_notice_boundary_review
-    from scripts.st_metadata_refresh import refresh_metadata_after_notice
     from scripts.st_notice_evidence import StNoticeEvidenceError
 
     config_path = Path(__file__).with_name("catalog-certificate-20261202.json")
@@ -83,6 +83,14 @@ def install_review_and_resume(strategy, evidence, scratch, args, v20):
     st_notice_boundary_review.reviewed_additions = review_exact_pair
     observation = Path(os.environ["RUNNER_TEMP"]) / "notice-observation"
     consumed, index_hash = archived_consumed_boundary(scratch, strategy, args)
+    v20._sync_embedded_base_config()
+    frequency = v20.base_mod.freq_mod
+    symbols = sorted(str(symbol).zfill(6) for symbol in frequency.list_backtest_universe_symbols())
+    if not symbols or len(symbols) != len(set(symbols)):
+        raise ValueError("Whole-market cold recovery has an invalid historical universe")
+    old_snapshot = scratch / "original-period-market-metadata"
+    print("[realtime-state] phase=rebuild_metadata_at_archived_boundary", flush=True)
+    original_metadata_sha = build_frozen_metadata(strategy, frequency, consumed, old_snapshot, symbols)
     print("[realtime-state] phase=resume_verified_notice_observation", flush=True)
     resumed = resume_notice_observation(
         strategy, observation / "notice-observations.zip", observation / "notice-boundary.json",
@@ -94,10 +102,15 @@ def install_review_and_resume(strategy, evidence, scratch, args, v20):
         historical_rewrite_authorized=False, scope="isolated_cloud_shadow_only",
     )
     (evidence / "notice-resume.json").write_text(json.dumps(receipt, indent=2))
-    print("[realtime-state] phase=refresh_native_security_metadata", flush=True)
-    metadata = refresh_metadata_after_notice(
-        root=strategy, freq_mod=v20.base_mod.freq_mod, target=TARGET,
-        notice_result={"authority_changed": True}, consumed_through=consumed,
+    print("[realtime-state] phase=rebuild_metadata_at_target_session", flush=True)
+    new_snapshot = scratch / "target-session-market-metadata"
+    target_metadata_sha = build_frozen_metadata(strategy, frequency, TARGET, new_snapshot, symbols)
+    if (original_metadata_sha != resumed["initial_authority_sha256"]
+            or target_metadata_sha != resumed["resumed_authority_sha256"]):
+        raise ValueError("Frozen metadata and resumed authority do not agree")
+    print("[realtime-state] phase=verify_protected_metadata_history", flush=True)
+    metadata = protect_historical_metadata(
+        strategy, scratch, symbols, consumed, old_snapshot, new_snapshot,
     )
     receipt["metadata_refresh"] = metadata
     (evidence / "notice-resume.json").write_text(json.dumps(receipt, indent=2))
