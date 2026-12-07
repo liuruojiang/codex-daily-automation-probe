@@ -303,6 +303,38 @@ def test_unknown_discovery_failure_never_uses_explicit_fallback(git_native,tmp_p
     assert 'in-memory-test-secret' not in args['receipt'].read_text()
 
 
+@pytest.mark.parametrize("variant", ["exact", "wrong_manifest_runtime", "wrong_seed_date"])
+def test_exact_configured_release_validates_one_seed_without_artifact_discovery(
+        git_native, tmp_path, monkeypatch, variant):
+    args = recover_args(git_native, tmp_path)
+    release = git_native[2] if variant == "wrong_manifest_runtime" else args["runtime_sha"]
+    seed_date = "2026-11-09" if variant == "wrong_seed_date" else "2026-11-10"
+    manifest = dict(whole_manifest(release), expected_date=seed_date)
+    content = write_bundle(tmp_path / "seed.zip", manifest).read_bytes()
+    args.update(fallback_sha256=hashlib.sha256(content).hexdigest(),
+                exact_release_date="2026-11-10", verify_installed_files=True)
+    monkeypatch.setattr(recovery, "fetch_latest", lambda *a: pytest.fail("unexpected artifact discovery"))
+    downloaded = []
+
+    def seed(url, path, *, expected_sha):
+        assert expected_sha == args["fallback_sha256"]
+        downloaded.append(url)
+        Path(path).write_bytes(content)
+
+    monkeypatch.setattr(recovery, "stream_download", seed)
+    if variant == "exact":
+        proof = recovery.recover(**args)
+        assert proof["restored"] and proof["source_manifest_release_sha"] == args["runtime_sha"]
+        assert proof["fallback_reason"] == "configured_exact_native_acceptance"
+    else:
+        reasons = {"wrong_manifest_runtime": "configured_native_seed_manifest_runtime_differs",
+                   "wrong_seed_date": "pinned_inner_bundle_identity_invalid"}
+        with pytest.raises(recovery.RecoveryError, match=reasons[variant]):
+            recovery.recover(**args)
+        assert not (args["root"] / "native-restore-called").exists()
+    assert downloaded == [args["fallback_url"]]
+
+
 def test_explicit_seed_is_used_only_after_complete_artifact_miss(git_native,tmp_path,monkeypatch):
     args=recover_args(git_native,tmp_path);release=git_native[2]
     content=write_bundle(tmp_path/'seed.zip',whole_manifest(release)).read_bytes()

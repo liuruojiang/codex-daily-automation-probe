@@ -298,6 +298,7 @@ jobs:
           TARGET: ${{ steps.schedule.outputs.date }}
           SEED_URL: ${{ steps.config.outputs.seed_url }}
           SEED_SHA256: ${{ steps.config.outputs.seed_sha256 }}
+          EXACT_NATIVE_SEED_DATE: ${{ steps.config.outputs.exact_native_seed_date }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
           BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
           ARCHIVE_DATE: ${{ inputs.archive_date }}
@@ -319,6 +320,8 @@ jobs:
             fi
             args+=(--artifact-id "$ARTIFACT_ID" --expected-bundle-sha256 "$BUNDLE_SHA256" --expected-archive-date "$ARCHIVE_DATE")
             python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" "${installed_check[@]}"
+          elif [[ "$TASK" == 'scoped_acceptance' && -n "$EXACT_NATIVE_SEED_DATE" ]]; then
+            python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" "${installed_check[@]}" --exact-release-date "$EXACT_NATIVE_SEED_DATE"
           elif [[ "$RUNTIME_SHA" == '4608a82dd7a4b3828440523a28e19e0b8e4cbbca' ||
                   "$RUNTIME_SHA" == 'e1e014b9af50eadaa9b52d6f881e3e0855ac4846' ||
                   "$RUNTIME_SHA" == 'c169efff1fc266d0b86e26e01a3257cbde382bb4' ||
