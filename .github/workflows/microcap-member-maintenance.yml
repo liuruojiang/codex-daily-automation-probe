@@ -1,6 +1,14 @@
 name: Microcap Independent Maintenance
 run-name: ${{ inputs.dispatch_key != '' && format('microcap-dispatch:{0}', inputs.dispatch_key) || 'Microcap Independent Maintenance' }}
 on:
+  workflow_call:
+    inputs:
+      task:
+        type: string
+        required: true
+      dispatch_key:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       dispatch_key:
@@ -31,7 +39,7 @@ permissions:
   contents: read
   actions: write
 concurrency:
-  group: microcap-independent-maintenance
+  group: ${{ inputs.task == 'scoped_acceptance' && startsWith(inputs.dispatch_key, 'microcap-accept-v1-') && format('microcap-frozen-acceptance:{0}', inputs.dispatch_key) || 'microcap-independent-maintenance' }}
   cancel-in-progress: false
 jobs:
   maintain:
@@ -322,6 +330,8 @@ jobs:
             python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" "${installed_check[@]}"
           elif [[ "$TASK" == 'scoped_acceptance' && -n "$EXACT_NATIVE_SEED_DATE" ]]; then
             python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" "${installed_check[@]}" --exact-release-date "$EXACT_NATIVE_SEED_DATE"
+          elif [[ ( "$TASK" == 'rebalance' || "$TASK" == 'rebalance_recovery' ) && -n "$EXACT_NATIVE_SEED_DATE" ]]; then
+            python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" --minimum-release-date "$EXACT_NATIVE_SEED_DATE"
           elif [[ "$RUNTIME_SHA" == '4608a82dd7a4b3828440523a28e19e0b8e4cbbca' ||
                   "$RUNTIME_SHA" == 'e1e014b9af50eadaa9b52d6f881e3e0855ac4846' ||
                   "$RUNTIME_SHA" == 'c169efff1fc266d0b86e26e01a3257cbde382bb4' ||
