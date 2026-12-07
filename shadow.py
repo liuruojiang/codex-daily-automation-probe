@@ -281,9 +281,17 @@ class Trial:
         self.record["calendar"] = check_calendar(ANCHOR, DAY)
         self.record["raw_recovery_target"] = ANCHOR
         self.record["rebuild_market_session"] = DAY
-        self.record["collection_scheduled_at"], self.record["collection_admission_at"] = wait_clock("08:20", "raw")
+        fixed_archive = os.environ.get("MICROCAP_FIXED_ARCHIVE_COLD") == "1"
+        if fixed_archive:
+            from scripts.realtime_state_bundle import validate_archive_session
+            validate_archive_session(date.fromisoformat(ANCHOR))
+            self.record["archive_scope"] = "fixed_dated_cold_recovery"
+            self.record["collection_admission_at"] = now().isoformat()
+        else:
+            self.record["collection_scheduled_at"], self.record["collection_admission_at"] = wait_clock("08:20", "raw")
         from scripts.exchange_calendar import latest_completed_session
-        require(latest_completed_session().isoformat() == ANCHOR, "Raw recovery target moved")
+        if not fixed_archive:
+            require(latest_completed_session().isoformat() == ANCHOR, "Raw recovery target moved")
         self.save()
         archive = self.scratch / "original.zip"
         self.run("download_public_raw_source_package", ["curl", "--fail", "--location", "--max-time", "900",
@@ -390,7 +398,11 @@ def cold_rebuild(strategy, automation, evidence, scratch):
     import microcap_top100_mom16_biweekly_live_v2_0 as v20
 
     print("START native cold_rebuild", flush=True)
-    require(now().date().isoformat() == DAY and latest_completed_session().isoformat() == ANCHOR, "Cold recovery clock or anchor changed")
+    fixed_archive = os.environ.get("MICROCAP_FIXED_ARCHIVE_COLD") == "1"
+    if fixed_archive:
+        state.validate_archive_session(date.fromisoformat(ANCHOR))
+    else:
+        require(now().date().isoformat() == DAY and latest_completed_session().isoformat() == ANCHOR, "Cold recovery clock or anchor changed")
     args = v20._build_base_args()
     paths = v20.base_mod.build_output_paths(v20.base_mod.DEFAULT_OUTPUT_PREFIX)
     before = [Path(args.index_csv), Path(args.costed_nav_csv), paths["panel_shadow"],
@@ -417,7 +429,11 @@ def cold_rebuild(strategy, automation, evidence, scratch):
         v20._sync_embedded_base_config()
         print("[realtime-state] phase=bind_confirmed_exchange_delisting", flush=True)
         apply_reviewed_delisting(strategy, scratch, evidence, ANCHOR, v20.base_mod.freq_mod)
-    report = state.refresh_state(strategy, max_workers=8, allow_full_rebuild=True, max_anchor_age_days=None)
+    if fixed_archive:
+        from fixed_archive_cold import rebuild_fixed_archive
+        report = rebuild_fixed_archive(strategy, v20, args, date.fromisoformat(ANCHOR))
+    else:
+        report = state.refresh_state(strategy, max_workers=8, allow_full_rebuild=True, max_anchor_age_days=None)
     require(report.get("ok") is True, str(report.get("errors", "Native cold recovery failed")))
     require(all(report["anchor_dates"][x] == ANCHOR for x in ("proxy_index","costed_nav","panel_shadow")), "Wrong rebuilt anchors")
     outputs = {"proxy_index": csv_info(Path(args.index_csv))[0], "costed_nav": csv_info(Path(args.costed_nav_csv))[0],
@@ -436,7 +452,7 @@ def cold_rebuild(strategy, automation, evidence, scratch):
         date.fromisoformat(resumed["archived_consumed_date"]), evidence)
     write(evidence / "cold-native.json", {"ok": True, "anchors": report["anchor_dates"], "verified_outputs": outputs,
           "protected_archived_outputs": parity,
-          "official_publication": False, "cold_mode": "native_explicit_full_rebuild",
+          "official_publication": False, "cold_mode": "fixed_dated_native_full_rebuild" if fixed_archive else "native_explicit_full_rebuild",
           "notice_recovery": resumed,
           "source_completion_session": ANCHOR})
     print("END native cold_rebuild", flush=True)
@@ -459,9 +475,16 @@ def independently_accept_cold(strategy, automation, evidence, scratch):
     import microcap_top100_mom16_biweekly_live_v2_0 as v20
 
     anchor = date.fromisoformat(ANCHOR)
-    require(latest_completed_session() == anchor, "Independent acceptance has a different completed session")
+    fixed_archive = os.environ.get("MICROCAP_FIXED_ARCHIVE_COLD") == "1"
     install_catalog_review(scratch)
-    current = validate_refreshed_state(strategy, anchor, None)
+    if fixed_archive:
+        from scripts.realtime_state_bundle import validate_archive_state, validate_reference_summary
+        current = validate_archive_state(strategy, anchor)
+        current["errors"].extend(validate_reference_summary(strategy, anchor))
+        current["ok"] = current["ok"] and not current["errors"]
+    else:
+        require(latest_completed_session() == anchor, "Independent acceptance has a different completed session")
+        current = validate_refreshed_state(strategy, anchor, None)
     require(current.get("ok") is True, "Independent native refreshed-state verification failed")
     actual = current["anchor_dates"]
     require(all(actual[key] == ANCHOR for key in ("proxy_index", "costed_nav", "panel_shadow")),
@@ -480,7 +503,7 @@ def independently_accept_cold(strategy, automation, evidence, scratch):
          (paths["proxy_turnover"], "rebalance_date")],
         date.fromisoformat("2026-12-02"), isolated_evidence)
     write(evidence / "independent-cold-base.json", {
-        "ok": True, "scope": "base_state_only", "anchor_dates": actual,
+        "ok": True, "scope": "fixed_dated_base_state_only" if fixed_archive else "base_state_only", "anchor_dates": actual,
         "approved_review_packet_sha256": APPROVED_PACKET_SHA,
         "historical_files": parity, "production_writes": False,
     })
