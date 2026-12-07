@@ -24,7 +24,7 @@ function api(env, repository, fetcher) {
   const headers = { Authorization: "Bearer " + token, Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2026-03-10", "Content-Type": "application/json", "User-Agent": "icim-fix12-close" };
   const request = (endpoint, options) =>
-    fetcher(root + endpoint, { headers, signal: AbortSignal.timeout(15000), ...options });
+    fetcher(root + endpoint, { headers, signal: AbortSignal.timeout(options.method === "POST" ? 45000 : 15000), ...options });
   return {
     async read(endpoint) {
       const response = await request(endpoint, { method: "GET" });
@@ -34,13 +34,19 @@ function api(env, repository, fetcher) {
     async post(endpoint, payload) {
       let response;
       try {
-        response = await request(endpoint, { method: "POST", body: JSON.stringify(payload) });
-      } catch {
+        response = await request(endpoint, { method: "POST",
+          ...(payload === undefined ? {} : { body: JSON.stringify(payload) }) });
+      } catch (error) {
+        console.warn("GitHub mutation acknowledgement unavailable", repository, endpoint, error.name);
         return "unknown";
       }
       if (response.ok) return "accepted";
       // A timeout or server failure can follow a committed write. Use exact readback.
-      if (response.status === 408 || response.status === 409 || response.status >= 500) return "unknown";
+      if (response.status === 408 || response.status === 409 || response.status >= 500) {
+        console.warn("GitHub mutation acknowledgement unavailable", repository, endpoint, response.status,
+          response.headers.get("x-github-request-id"));
+        return "unknown";
+      }
       throw new Error("GitHub mutation " + repository + " failed (" + response.status + ")");
     },
   };
@@ -169,21 +175,26 @@ export async function rerunNav(env, run, fetcher = fetch) {
   const actual = await client.read("/runs/" + run.id);
   if (!original(actual, ALLOCATION, NAV) || actual.status !== "completed" ||
       actual.conclusion === "success" || actual.run_attempt !== run.run_attempt) return "already_advanced";
-  return client.post("/runs/" + run.id + "/rerun", {});
+  return client.post("/runs/" + run.id + "/rerun-failed-jobs");
 }
 
 export async function runNavContinuation(event, step, env, nonRetryable) {
   const scheduledTime = event.payload?.scheduledTime;
   const readback = event.payload?.verifyExisting === true;
+  const reconcileRun = event.payload?.reconcileRun;
+  if (reconcileRun !== undefined && (!readback || !id(reconcileRun))) {
+    throw nonRetryable("Only an existing acceptance run can be reconciled explicitly");
+  }
   if (!id(scheduledTime)) throw nonRetryable("Invalid scheduled IC/IM close");
   const slot = new Date(scheduledTime);
   const day = slot.toISOString().slice(0, 10);
-  const expectedId = readback ? "icim-fix12-acceptance-" + day : closeInstanceId(scheduledTime);
+  const expectedId = readback ? "icim-fix12-acceptance-" + day + (reconcileRun ? "-resume" : "")
+    : closeInstanceId(scheduledTime);
   if (slot.toISOString() !== day + "T12:00:00.000Z" || slot.getUTCDay() === 0 || slot.getUTCDay() === 6 ||
       event.instanceId !== expectedId) throw nonRetryable("IC/IM close date and durable instance differ");
 
   const readPolicy = { retries: { limit: 3, delay: "10 seconds" }, timeout: "1 minute" };
-  const writePolicy = { retries: { limit: 0, delay: "1 second" }, timeout: "1 minute" };
+  const writePolicy = { retries: { limit: 0, delay: "1 second" }, timeout: "2 minutes" };
   const ledger = await step.do("Wait for original close ledger", {
     retries: { limit: 45, delay: "2 minutes" }, timeout: "1 minute",
   }, async () => {
@@ -199,8 +210,13 @@ export async function runNavContinuation(event, step, env, nonRetryable) {
   });
   if (initial.existing && !readback) return { day, ledger, ...initial, result: "already_published" };
 
-  const dispatch = await step.do("Submit or attach to original producer", writePolicy,
-    () => requestNav(env, day, ledger, readback));
+  const dispatch = reconcileRun
+    ? await step.do("Attach to the existing acceptance run", readPolicy, async () => {
+      const original = await findNavRun(env, day, ledger, true);
+      if (original?.id !== reconcileRun) throw nonRetryable("Existing acceptance run identity changed");
+      return { request: "existing", run: reconcileRun };
+    })
+    : await step.do("Submit or attach to original producer", writePolicy, () => requestNav(env, day, ledger, readback));
   let retryAttempt = 0;
   for (let poll = 0; poll < 72; poll += 1) {
     const state = await step.do("Observe original producer " + poll, readPolicy, async () => {
@@ -227,6 +243,7 @@ export async function runNavContinuation(event, step, env, nonRetryable) {
     }
     if (state.result.startsWith("retry_") && state.run.run_attempt > retryAttempt) {
       retryAttempt = state.run.run_attempt;
+      await step.sleep("Let GitHub settle attempt " + retryAttempt, "45 seconds");
       await step.do("Continue original producer attempt " + retryAttempt, writePolicy, () => rerunNav(env, state.run));
     }
     await step.sleep("Wait for exact NAV and attempt " + poll, readback ? "15 seconds" : "2 minutes");

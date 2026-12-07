@@ -82,7 +82,7 @@ test("failure before compute resumes the same run and an unsealed computation do
     assert.equal(await retryDecision(env, day, run, fetcher), expected);
     if (expected.startsWith("retry_")) {
       assert.equal(await rerunNav(env, run, fetcher), "accepted");
-      assert.match(calls.at(-1)[0], /runs\/810002\/rerun$/);
+      assert.match(calls.at(-1)[0], /runs\/810002\/rerun-failed-jobs$/);
     } else {
       assert.ok(calls.every(([, method]) => method === "GET"));
     }
@@ -121,8 +121,9 @@ test("same dated interruption resumes readback against the original artifact, wi
   let writes = 0;
   globalThis.fetch = async (url, options) => {
     requests.push(url);
-    if (url.endsWith("/runs/810003/rerun")) {
+    if (url.endsWith("/runs/810003/rerun-failed-jobs")) {
       assert.equal(options.method, "POST");
+      assert.equal(options.body, undefined);
       reruns++;
       return new Response(null, { status: 201 });
     }
