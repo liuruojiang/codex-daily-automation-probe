@@ -14,6 +14,22 @@ from prepare_microcap_local import atomic, encode, sha, writer_lock
 from microcap_local_http import pooled_public_gets
 
 
+PROGRESS_WRITE_CONTENDED = 75
+
+
+class WorkerProgressContended(PermissionError):
+    pass
+
+
+def write_worker_status(path, result):
+    try:
+        atomic(path, encode(result), windows_replace_retries=5)
+    except PermissionError as error:
+        if getattr(error, 'winerror', None) not in (5, 32, 33):
+            raise
+        raise WorkerProgressContended(f'Cannot replace original worker progress: {path}') from error
+
+
 @contextmanager
 def price_slot(state, deadline_seconds=120):
     # The native price writer has a process-wide provider lock. Serialize price
@@ -86,15 +102,15 @@ def worker(root, state, slot, context_path):
             if missing: failures[symbol] = missing
             result = dict(status='running', context=context, dispatch_id=dispatch_id, total=len(symbols), processed=number,
                           complete=number-len(failures), failures=failures, reused_stages=journal.reused)
-            atomic(status_path, encode(result))
+            write_worker_status(status_path, result)
             stop = path.parent / ('stop-after-stage-' + dispatch_id + '.json')
             if (stop.exists() and json.loads(stop.read_bytes()).get('context_sha256') == sha(encode(context))
                     and json.loads(stop.read_bytes()).get('dispatch_id') == dispatch_id):
                 result.update(status='interrupted_after_symbol')
-                atomic(status_path, encode(result))
+                write_worker_status(status_path, result)
                 return 2
         result.update(status='complete', completed_at=datetime.now(timezone.utc).isoformat())
-        atomic(status_path, encode(result))
+        write_worker_status(status_path, result)
     return 0
 
 
@@ -120,6 +136,13 @@ def run_workers(root, state, symbols, context):
     dispatch_id = uuid.uuid4().hex
     atomic(context_path, encode(dict(context=context, symbols=symbols, dispatch_id=dispatch_id)))
     processes, streams = [], []
+    restarted = set()
+
+    def start_worker(slot):
+        return subprocess.Popen([sys.executable, '-B', '-X', 'utf8', __file__,
+            str(root), str(state), str(slot), str(context_path)],
+            stdout=streams[2*slot], stderr=streams[2*slot+1])
+
     try:
         for slot in (0, 1):
             # Old run summaries are not counted until this exact context agrees.
@@ -128,8 +151,7 @@ def run_workers(root, state, symbols, context):
             stdout = (directory / f'worker-{slot}.stdout.log').open('a', encoding='utf8')
             stderr = (directory / f'worker-{slot}.stderr.log').open('a', encoding='utf8')
             streams += [stdout, stderr]
-            processes.append(subprocess.Popen([sys.executable, '-B', '-X', 'utf8', __file__,
-                str(root), str(state), str(slot), str(context_path)], stdout=stdout, stderr=stderr))
+            processes.append(start_worker(slot))
         last = -1
         while True:
             statuses = [read_worker_status(directory / f'worker-{slot}.json') for slot in (0,1)]
@@ -147,6 +169,20 @@ def run_workers(root, state, symbols, context):
                 atomic(directory / 'progress.json', encode(progress))
                 print(f'[scoped-maintenance] {processed}/300 complete={progress["complete"]} failures={len(failures)}', flush=True)
                 last = processed
+            restarts_before = len(restarted)
+            for slot, process in enumerate(processes):
+                if process.poll() == PROGRESS_WRITE_CONTENDED and slot not in restarted:
+                    with writer_lock(state / f'worker-slot-{slot}.lock'):
+                        prior = read_worker_status(directory / f'worker-{slot}.json')
+                        if prior['context'] != context or prior.get('dispatch_id') != dispatch_id:
+                            raise ValueError('Failed worker progress no longer belongs to the original dispatch')
+                        atomic(directory / f'worker-{slot}-resume-{dispatch_id}.json',
+                               encode(dict(reason='progress_replace_contended', slot=slot,
+                                           dispatch_id=dispatch_id, previous=prior)))
+                    restarted.add(slot)
+                    processes[slot] = start_worker(slot)
+            if len(restarted) != restarts_before:
+                continue
             if all(p.poll() is not None for p in processes): break
             time.sleep(1)
         if any(p.returncode != 0 for p in processes) or processed != 300:
@@ -168,4 +204,9 @@ if __name__ == '__main__':
     import os
     os.environ.setdefault('MICROCAP_DAILY_STOCK_PROVIDER', 'tencent')
     os.environ['MICROCAP_SHARE_DATED_WINDOW'] = '1'
-    raise SystemExit(worker(Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4])))
+    try:
+        result = worker(Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4]))
+    except WorkerProgressContended as error:
+        print(str(error), file=sys.stderr, flush=True)
+        result = PROGRESS_WRITE_CONTENDED
+    raise SystemExit(result)

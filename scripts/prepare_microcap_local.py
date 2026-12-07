@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import uuid
 
 URL = 'https://datacenter-web.eastmoney.com/api/data/v1/get'
@@ -33,12 +34,20 @@ def encode(value):
     return (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf8')
 
 
-def atomic(path, raw):
+def atomic(path, raw, *, windows_replace_retries=0):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     temp.write_bytes(raw)
-    os.replace(temp, path)
+    for attempt in range(windows_replace_retries + 1):
+        try:
+            os.replace(temp, path)
+        except PermissionError as error:
+            if getattr(error, 'winerror', None) not in (5, 32, 33) or attempt == windows_replace_retries:
+                raise
+            time.sleep(0.1)
+        else:
+            return
 
 
 @contextmanager
