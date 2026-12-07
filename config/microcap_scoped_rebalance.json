@@ -9,8 +9,8 @@
     "date": "2026-12-02"
   },
   "weekly_roster": {
-    "url": "https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-weekly-roster-20261127/microcap-weekly-roster-20261127.zip",
-    "sha256": "0477e1ab5e9729783cd26ebe35d6c92c6999b94791db411eff5ea45af3b21ba8",
-    "date": "2026-11-27"
+    "date": "2026-12-04",
+    "sha256": "beb36503d4273676b3b8dbd662611abaf09ffed7196e3c697ff224a58dfa07d0",
+    "url": "https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-weekly-roster-20261204/microcap-weekly-roster-20261204.zip"
   }
 }
