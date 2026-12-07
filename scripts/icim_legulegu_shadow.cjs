@@ -12,11 +12,22 @@ function validateDate(date, expectedDate) {
   if (date !== expectedDate) throw new Error("visible date " + date + " instead of " + expectedDate);
 }
 
-async function readPage(browser, spec, expectedDate) {
+async function loadDocument(page, url, retryNavigation) {
+  const options = { waitUntil: "domcontentloaded", timeout: 22000 };
+  try {
+    return await page.goto(url, options);
+  } catch (error) {
+    if (!retryNavigation || error.name !== "TimeoutError") throw error;
+    console.log("Retrying a navigation timeout for " + new URL(url).pathname);
+    return await page.goto(url, options);
+  }
+}
+
+async function readPage(browser, spec, expectedDate, retryNavigation = false) {
   const page = await browser.newPage({ locale: "zh-CN" });
   try {
     const url = "https://legulegu.com/stockdata/" + spec.slug;
-    const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 22000 });
+    const response = await loadDocument(page, url, retryNavigation);
     const status = response?.status() ?? 0;
     if (status !== 200 || page.url() !== url) {
       throw new Error("unexpected HTTP or destination (" + status + ")");
@@ -76,11 +87,16 @@ async function readPage(browser, spec, expectedDate) {
 async function main() {
   const expectedDate = process.env.EXPECTED_DATE;
   const mode = process.env.RUN_MODE;
-  if (!["preflight:2026-12-07", "scheduled:2026-12-07"].includes(mode + ":" + expectedDate)) {
+  const production = ["production", "production-preflight"].includes(mode);
+  const knownShadow = ["preflight:2026-12-04", "scheduled:2026-12-07"].includes(mode + ":" + expectedDate);
+  if (!(knownShadow || (production && /^\d{4}-\d{2}-\d{2}$/.test(expectedDate)))) {
     throw new Error("unknown shadow mode/date");
   }
   const start = new Date().toISOString();
-  if (mode === "scheduled" && (start < "2026-12-07T11:30:00.000Z" || start >= "2026-12-07T11:50:00.000Z")) {
+  const timed = mode === "scheduled" || mode === "production";
+  const release = expectedDate + "T11:30:00.000Z";
+  const cutoff = expectedDate + "T11:50:00.000Z";
+  if (timed && (start < release || start >= cutoff)) {
     throw new Error("browser launch is outside 19:30–19:50 Beijing time");
   }
   if (!process.env.SHADOW_OBSERVATIONS) throw new Error("temporary output path is missing");
@@ -93,7 +109,7 @@ async function main() {
   try {
     for (const spec of pages) {
       try {
-        const observation = await readPage(browser, spec, expectedDate);
+        const observation = await readPage(browser, spec, expectedDate, production);
         (indices[spec.code] ??= {})[spec.field] = observation.value;
         console.log(spec.slug + ": HTTP " + observation.status + ", " + observation.date + ", " + spec.field + " verified");
       } catch (error) {
@@ -118,7 +134,7 @@ async function main() {
     browser_finished_at: finish,
   }), { flag: "wx", mode: 0o600 });
   console.log("Four visible aggregate values verified " + finish);
-  if (mode === "scheduled" && finish >= "2026-12-07T11:50:00.000Z") {
+  if (timed && finish >= cutoff) {
     throw new Error("four fields completed after the 19:50 Beijing target");
   }
 }

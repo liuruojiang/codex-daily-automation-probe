@@ -1,0 +1,142 @@
+name: ICIM Legulegu daily valuation
+run-name: icim-legulegu-daily:${{ inputs.dispatch_key }}:${{ inputs.triggered_at }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [preflight, permission, scheduled]
+        required: true
+      expected_date:
+        type: string
+        required: true
+      dispatch_key:
+        type: string
+        required: true
+      triggered_at:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: icim-legulegu-daily-${{ inputs.expected_date }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/codex/icim-legulegu-same-day-20261207' && inputs.mode == 'preflight'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      EXPECTED_DATE: ${{ inputs.expected_date }}
+      RUN_MODE: ${{ inputs.mode }}
+      DISPATCH_KEY: ${{ inputs.dispatch_key }}
+      TRIGGERED_AT: ${{ inputs.triggered_at }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Validate slot and resolve the formal strategy pin
+        id: slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCTION_ENABLED: ${{ vars.ICIM_LEGULEGU_CLOUD_ENABLED }}
+        run: |
+          python - <<'PY'
+          import json, os, re, subprocess
+          from datetime import date, datetime, time
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+          day = date.fromisoformat(os.environ["EXPECTED_DATE"])
+          zone = ZoneInfo("Asia/Shanghai")
+          now = datetime.now(zone)
+          mode = os.environ["RUN_MODE"]
+          slot = os.environ["TRIGGERED_AT"]
+          if os.environ["EXPECTED_DATE"] != day.isoformat() or now.date() != day:
+              raise SystemExit("Expected the current Beijing date")
+          if mode == "scheduled":
+              if os.environ["PRODUCTION_ENABLED"] != "true":
+                  raise SystemExit("Formal cloud publisher has not been activated")
+              if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T11:[34]\d:[0-5]\d\.\d{3}Z", slot):
+                  raise SystemExit("Invalid Cloudflare release timestamp")
+              if slot[:10] != day.isoformat() or not time(19, 30) <= now.time() < time(19, 50):
+                  raise SystemExit("Outside the current day's live 19:30–19:50 slot")
+          elif mode not in {"preflight", "permission"} or slot != "manual":
+              raise SystemExit("Invalid manual mode or slot")
+          expected_key = f"{mode}-{day.isoformat()}"
+          if os.environ["DISPATCH_KEY"] != expected_key:
+              raise SystemExit("Unexpected dispatch key")
+          endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          run = json.loads(subprocess.check_output(["gh", "api", endpoint]))
+          if run["run_attempt"] != 1 and mode == "scheduled":
+              raise SystemExit("Scheduled reruns require explicit investigation")
+          text = Path("automation/.github/workflows/ic-im-v1-4-daily-digest.yml").read_text()
+          pins = re.findall(r"repository: liuruojiang/ic-im-rolling-arbitrage\s+ref: ([0-9a-f]{40})", text)
+          if len(pins) != 1:
+              raise SystemExit("The consumer's formal strategy pin is ambiguous")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("strategy_sha=" + pins[0], file=output)
+              print("created_at=" + run["created_at"], file=output)
+          PY
+          scratch="$(mktemp -d "$RUNNER_TEMP/icim-legulegu.XXXXXX")"
+          printf 'SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/ic-im-rolling-arbitrage
+          ref: ${{ steps.slot.outputs.strategy_sha }}
+          path: strategy
+          persist-credentials: false
+      - name: Install the formal consumer's Python requirements
+        run: python -m pip install -r strategy/requirements-poe-v1.4-server.txt
+      - name: Require a completed trading day
+        id: calendar
+        run: |
+          PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_legulegu_production.py \
+            gate --date "$EXPECTED_DATE" --mode "$RUN_MODE" --scratch "$SCRATCH"
+      - name: Collect four same-day valuations in hosted Playwright
+        if: steps.calendar.outputs.is_session == 'true' && inputs.mode != 'permission'
+        run: |
+          npm install --prefix "$SCRATCH" --no-audit --no-fund --no-package-lock playwright@1.61.0
+          cp automation/scripts/icim_legulegu_shadow.cjs "$SCRATCH/"
+          if [[ "$RUN_MODE" == scheduled ]]; then export RUN_MODE=production; else export RUN_MODE=production-preflight; fi
+          docker run --rm --ipc=host --user "$(id -u):$(id -g)" --env HOME=/tmp \
+            --env RUN_MODE --env EXPECTED_DATE --env SHADOW_OBSERVATIONS=/work/observations.json \
+            --volume "$SCRATCH:/work" --workdir /work \
+            mcr.microsoft.com/playwright:v1.61.0-noble@sha256:57b65fdc9ceabe0ef613124c7bbe2babcf9362c4d85e382fe3b03604e84b428a \
+            node /work/icim_legulegu_shadow.cjs
+      - name: Compare and validate a same-day preflight without uploading
+        if: steps.calendar.outputs.is_session == 'true' && inputs.mode == 'preflight'
+        env:
+          REFERENCE_SNAPSHOT: ${{ secrets.ICIM_LEGULEGU_DAILY_SNAPSHOT }}
+        run: |
+          PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_legulegu_production.py \
+            preflight --date "$EXPECTED_DATE" --mode "$RUN_MODE" --scratch "$SCRATCH"
+      - name: Verify isolated cloud writing permission using a separate probe
+        if: steps.calendar.outputs.is_session == 'true' && inputs.mode == 'permission'
+        env:
+          GH_TOKEN: ${{ secrets.ICIM_LEGULEGU_PUBLISH_TOKEN }}
+        run: |
+          PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_legulegu_production.py \
+            permission --date "$EXPECTED_DATE" --mode "$RUN_MODE" --scratch "$SCRATCH"
+      - name: Publish with the formal snapshot synchronizer
+        if: steps.calendar.outputs.is_session == 'true' && inputs.mode == 'scheduled'
+        env:
+          GH_TOKEN: ${{ secrets.ICIM_LEGULEGU_PUBLISH_TOKEN }}
+          REFERENCE_SNAPSHOT: ${{ secrets.ICIM_LEGULEGU_DAILY_SNAPSHOT }}
+          RUN_CREATED_AT: ${{ steps.slot.outputs.created_at }}
+        run: |
+          PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_legulegu_production.py \
+            publish --date "$EXPECTED_DATE" --mode "$RUN_MODE" --scratch "$SCRATCH"
+      - name: Remove private temporary observations
+        if: always() && env.SCRATCH != ''
+        shell: bash
+        run: |
+          rm -f -- "$SCRATCH"/{observations.json,validated-observations.json} \
+            "$SCRATCH"/snapshot/{snapshot*.json,upload.json} strategy/runtime/legulegu/latest.json
