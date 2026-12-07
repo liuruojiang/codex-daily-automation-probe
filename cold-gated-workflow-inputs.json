@@ -3,5 +3,6 @@
     "4": {"run": 47749579371, "artifact_prefix": "microcap-shadow-20261207-share-final"},
     "6": {"run": 47750306306, "artifact_prefix": "microcap-shadow-20261207-share-fixed"},
     "10": {"run": 47752654417, "artifact_prefix": "microcap-shadow-20261207-share-final10"}
-  }
+  },
+  "factor_checkpoint": {"run": 47801298640, "head_sha": "9430605926073aad86560a63948c0c23508ae3d9"}
 }

@@ -87,11 +87,18 @@ jobs:
           path: |
             evidence/
             !evidence/native-factor-sources.zip
+            !evidence/computed-proxy-checkpoint/
           if-no-files-found: error
           retention-days: 14
 
-
-
+      - name: Retain computed proxy files if a downstream check fails
+        if: failure() && hashFiles('evidence/computed-proxy-checkpoint/receipt.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-shadow-20261207-computed-proxy-checkpoint
+          path: evidence/computed-proxy-checkpoint/
+          if-no-files-found: error
+          retention-days: 7
       - name: Preserve verified ratio factor sources for resumable reconstruction
         if: always() && hashFiles('evidence/native-factor-sources.zip') != ''
         uses: actions/upload-artifact@v7

@@ -94,14 +94,25 @@ def main():
         "MICROCAP_STOCK_DELTA_SHA256":STOCK_SHA,
         "MICROCAP_SHARE_CHECKPOINTS":shares_manifest,
     }
+    factor_origin = None
     if spec.get("factor_checkpoint"):
         source = spec["factor_checkpoint"]
+        if "head_sha" in source:
+            run = json.loads(gh("run", "view", str(source["run"]), "--repo", REPO, "--json", "headSha"))
+            if run["headSha"] != source["head_sha"]:
+                raise ValueError("Ratio source checkpoint is outside the pinned cloud producer commit")
         folder = download(str(source["run"]), "microcap-shadow-20261207-native-factor-source-checkpoint", temp)
         package = folder / "native-factor-sources.zip"
-        if digest(package) != source["sha256"]:
+        proof = read(folder / "native-factor-sources.json")
+        expected_sha = source["sha256"] if "sha256" in source else proof["sha256"]
+        if ("sha256" not in source and "head_sha" not in source
+                or proof["target"] != TARGET or proof["symbols"] != 5439 or proof["files"] != 5439 * 4
+                or package.stat().st_size != proof["bytes"] or proof["sha256"] != expected_sha
+                or digest(package) != expected_sha):
             raise ValueError("Previously verified ratio-source checkpoint does not match its receipt")
         variables["MICROCAP_FACTOR_CHECKPOINT"] = package
-        variables["MICROCAP_FACTOR_CHECKPOINT_SHA256"] = source["sha256"]
+        variables["MICROCAP_FACTOR_CHECKPOINT_SHA256"] = expected_sha
+        factor_origin = {**source, "sha256": expected_sha, "bytes": proof["bytes"]}
     with Path(os.environ["GITHUB_ENV"]).open("a",encoding="utf-8") as stream:
         for key,value in variables.items():
             stream.write(f"{key}={value}\n")
@@ -113,6 +124,7 @@ def main():
         "verified_price_symbols":stock_proof["verified_symbols"] + 1,"share_partitions":len(shares),
         "official_suspension_run":47752830939,"official_suspension_sha256":SUSPENSION_PROOF_SHA,
         "approved_issuer_packet_sha256":meta["approved_packet_sha256"],
+        "ratio_factor_checkpoint": factor_origin,
     },indent=2))
 
 

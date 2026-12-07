@@ -70,3 +70,11 @@ def restore_checkpoint(root, scratch, checkpoint, expected_sha, symbols, target)
         path = destination / name
         path.parent.mkdir(parents=True, exist_ok=True)
         os.replace(temporary / name, path)
+    return files
+
+
+def verify_restored_checkpoint(root, files):
+    source = root / ".microcap_index_cache/return_basis/sources"
+    for relative, expected in files.items():
+        if sha_file(source / relative) != expected:
+            raise ValueError("Native refresh changed a ratio source pinned for isolated replay: " + relative)

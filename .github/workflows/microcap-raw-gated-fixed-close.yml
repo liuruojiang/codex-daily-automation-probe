@@ -1,18 +1,18 @@
 name: Microcap fixed close cold base and independent acceptance
 on:
   push:
-    branches: [codex/microcap-cloud-cold-gated-r3-20261207]
+    branches: [codex/microcap-cloud-cold-gated-r4-20261207]
 permissions:
   contents: read
   actions: read
 jobs:
 
-  await-full-share-checkpoint:
+  await-factor-checkpoint:
     if: github.event.created && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 85
+    timeout-minutes: 190
     steps:
-      - name: Wait for the exact existing 603282 source continuation
+      - name: Wait for the pinned cloud factor checkpoint
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -22,29 +22,40 @@ jobs:
           import subprocess
           import time
 
-          deadline = time.monotonic() + 80 * 60
+          run = "47801298640"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          checkpoint = "microcap-shadow-20261207-native-factor-source-checkpoint"
+          state = json.loads(subprocess.check_output([
+              "gh", "run", "view", run, "-R", repo, "--json", "headSha"], text=True))
+          if state["headSha"] != "9430605926073aad86560a63948c0c23508ae3d9":
+              raise SystemExit("Factor source run does not match the isolated producer commit")
+          deadline = time.monotonic() + 185 * 60
           while time.monotonic() < deadline:
-              result = subprocess.run(["gh", "run", "view", "47752654417", "-R", os.environ["GITHUB_REPOSITORY"],
-                                       "--json", "headSha,status,conclusion"], capture_output=True, text=True)
+              result = subprocess.run(["gh", "api", f"repos/{repo}/actions/runs/{run}/artifacts"],
+                                      capture_output=True, text=True)
               if result.returncode == 0:
-                  state = json.loads(result.stdout)
-                  if state["headSha"] != "3fc1b4590b1fd087465c25a71edc2d93c377f14b":
-                      raise SystemExit("Share continuation does not match the isolated commit")
-                  if state["status"] == "completed":
-                      if state["conclusion"] != "success":
-                          raise SystemExit("The existing share continuation did not clear its native source checks")
+                  matches = [item for item in json.loads(result.stdout)["artifacts"]
+                             if item["name"] == checkpoint and not item["expired"]]
+                  if len(matches) > 1:
+                      raise SystemExit("Factor source checkpoint identity is ambiguous")
+                  if matches:
+                      print(f"Factor checkpoint ready, artifact id {matches[0]['id']}")
                       break
+                  state_result = subprocess.run(["gh", "run", "view", run, "-R", repo,
+                                                 "--json", "status"], capture_output=True, text=True)
+                  if state_result.returncode == 0 and json.loads(state_result.stdout)["status"] == "completed":
+                      raise SystemExit("Pinned cloud producer ended without a resumable factor checkpoint")
               time.sleep(30)
           else:
-              raise SystemExit("The share continuation has not cleared within this admission window")
+              raise SystemExit("Pinned cloud factor checkpoint did not become available within the admission window")
           PY
   diagnose-and-rebuild:
-    needs: await-full-share-checkpoint
+    needs: await-factor-checkpoint
     if: github.event.created && github.run_attempt == 1
     uses: ./.github/workflows/microcap-shadow-job.yml
     with:
       mode: raw
-      environment_name: microcap-shadow-20261207-raw-gated-fixed-close-r3
+      environment_name: microcap-shadow-20261207-raw-gated-fixed-close-r4
       strategy: 1c67da62445f1252deeffe5e1ed887f8625e2096
       automation: 0f31ab856c6c57ab5caa3600e06eeba6815eef47
       timeout_minutes: 345
