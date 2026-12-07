@@ -1,0 +1,43 @@
+name: Microcap isolated official suspension readback
+on:
+  push:
+    branches: [codex/microcap-cloud-688121-20261207]
+permissions:
+  contents: read
+jobs:
+  suspension:
+    if: github.event.created && github.run_attempt == 1
+    timeout-minutes: 25
+    runs-on: ubuntu-24.04
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: 1c67da62445f1252deeffe5e1ed887f8625e2096
+          path: strategy
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Collect the published issuer notices and verify original trade evidence
+        run: |
+          mkdir -p evidence/issuer-documents
+          curl --fail --location --retry 2 --max-time 20 --output evidence/issuer-documents/halt.html 'https://epaper.cs.com.cn/zgzqb/html/2026-10/29/nw.D110000zgzqb_20261029_7-B020.htm'
+          curl --fail --location --retry 2 --max-time 20 --output evidence/issuer-documents/removal.html 'https://epaper.cs.com.cn/zgzqb/html/2026-11/28/nw.D110000zgzqb_20261128_3-B012.htm'
+          python -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46
+          curl --fail --location --max-time 120 --output "$RUNNER_TEMP/original.zip" 'https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261202-1c67da62/microcap-whole-delivery-state-20261202-1c67da62.zip'
+          python -B approved_suspension.py strategy "$RUNNER_TEMP/original.zip" evidence
+      - name: Preserve exact native evidence receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-shadow-20261207-688121-native-suspension
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
