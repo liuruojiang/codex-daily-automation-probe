@@ -399,6 +399,12 @@ def cold_rebuild(strategy, automation, evidence, scratch):
     from resume_cold_base import install_review_and_resume
     from cold_market_metadata import check_archived_outputs
     resumed = install_review_and_resume(strategy, evidence, scratch, args, v20)
+    stock_delta = os.environ.get("MICROCAP_STOCK_DELTA")
+    if stock_delta:
+        from stock_delta_restore import restore_stock_delta
+        proof = restore_stock_delta(strategy, scratch, Path(stock_delta),
+                                    os.environ["MICROCAP_STOCK_DELTA_SHA256"], ANCHOR)
+        write(evidence / "stock-checkpoint-restored.json",proof)
     if os.environ.get("MICROCAP_METADATA_ONLY") == "1":
         return
     report = state.refresh_state(strategy, max_workers=8, allow_full_rebuild=True, max_anchor_age_days=None)
