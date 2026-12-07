@@ -407,6 +407,11 @@ def cold_rebuild(strategy, automation, evidence, scratch):
         write(evidence / "stock-checkpoint-restored.json",proof)
     if os.environ.get("MICROCAP_METADATA_ONLY") == "1":
         return
+    if stock_delta:
+        from apply_reviewed_lifecycle import apply_reviewed_delisting
+        v20._sync_embedded_base_config()
+        print("[realtime-state] phase=bind_confirmed_exchange_delisting", flush=True)
+        apply_reviewed_delisting(strategy, scratch, evidence, ANCHOR, v20.base_mod.freq_mod)
     report = state.refresh_state(strategy, max_workers=8, allow_full_rebuild=True, max_anchor_age_days=None)
     require(report.get("ok") is True, str(report.get("errors", "Native cold recovery failed")))
     require(all(report["anchor_dates"][x] == ANCHOR for x in ("proxy_index","costed_nav","panel_shadow")), "Wrong rebuilt anchors")
