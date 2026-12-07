@@ -7,7 +7,7 @@ const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt } = 
 
 const SUBA_PATH = "/repos/liuruojiang/multi-asset-allocation/actions/";
 const SUBA_CRON = "30 9,10 * * MON-FRI";
-const ASHARE_CRON = "30,50 9,10,11,12 * * MON-FRI";
+const ASHARE_CRON = "10,30,50 9,10,11,12,13,14 * * MON-FRI";
 const PREVIOUS_ASHARE_CRON = "30,50 9,10,12 * * MON-FRI";
 const env = {
   GITHUB_TOKEN: "fixture-existing",
@@ -129,7 +129,7 @@ test("the A-share cron dispatches only the intended Sub-A and portfolio slots", 
     posts.push([new URL(target).pathname, JSON.parse(options.body).inputs]);
     return new Response(null, { status: 204 });
   });
-  for (const time of ["09:30", "09:50", "10:30", "10:50", "12:30", "12:50"]) {
+  for (const time of ["09:30", "09:50", "10:30", "10:50", "12:30", "12:50", "13:10", "13:30", "13:50", "14:10", "14:30"]) {
     await scheduled(ASHARE_CRON, `2026-12-03T${time}:00Z`);
   }
   await scheduled(ASHARE_CRON, "2026-12-03T12:30:00Z", { ...env, PORTFOLIO_ENABLED: "false" });
@@ -137,7 +137,7 @@ test("the A-share cron dispatches only the intended Sub-A and portfolio slots", 
     { validation_only: false, recover_current_session: "2026-12-03" }];
   const portfolio = [SUBA_PATH + "workflows/a-share-portfolio-close.yml/dispatches",
     { date: "2026-12-03", deliver_portfolio: true }];
-  assert.deepEqual(posts, [suba, suba, portfolio, portfolio]);
+  assert.deepEqual(posts, [suba, suba, portfolio, portfolio, portfolio, portfolio]);
 });
 
 test("an ambiguous portfolio dispatch accepts only the same dated workflow slot", async (t) => {

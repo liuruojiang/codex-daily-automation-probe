@@ -11,7 +11,7 @@ All times below are Beijing / Asia/Shanghai (UTC+8):
 | 17:30, 18:30 | Monday–Friday | Sub-A, current-session close and follow-up mail | Owner dispatch |
 | 19:30 | Monday–Friday | IC/IM Legulegu valuation on trading days | None |
 | 20:00 | Monday–Friday | IC/IM v1.4, close-confirmed | Existing schedule |
-| 20:30, 20:50 | Monday–Friday | A-share portfolio, first delivery and same-day follow-up | Owner dispatch |
+| 20:30, 20:50, 21:30, 22:10 | Monday–Friday | A-share portfolio delivery and same-session reconciliation | Owner dispatch |
 
 The two research digests use `send_email: true`; the China-market digests retain
 their publication-mode inputs. Cron expressions are UTC, so ETF's 23:30 UTC
@@ -36,7 +36,7 @@ At 18:30, a successful archive with no verified SMTP result triggers GitHub's
 Sub-A mail recovery. GitHub checks the exact report identity and unresolved
 send intent before any new SMTP transaction.
 
-Both portfolio slots submit the current Beijing date. GitHub serializes them
+The portfolio slots submit the current Beijing date. GitHub serializes them
 and suppresses an unchanged edition by checking its previous send receipts.
 The combined A-share expression also wakes the Worker at 09:50, 10:50 and 11:50 UTC;
 the handler returns immediately for those slots. The Worker remains at five
@@ -67,10 +67,14 @@ an uncertain write or resend an alert after an ambiguous SMTP result.
 
 On Beijing trading-week evenings, the original 20:00 IC/IM close and the
 20:30/20:50 fallback ticks use one durable account-publication instance per
-session. It waits for the original ledger upload. The existing private FIX12
+session. It checks every two minutes through 22:30, then every fifteen minutes
+for the original ledger until 14:00 the next calendar day. It observes the same
+producer until 15:00. The existing private FIX12
 workflow verifies the exact ledger date, run and attempt before opening the
 account runtime. Trusted dated NAV is reused. An uncertain GitHub POST is
-reconciled by the exact workflow title and is not sent again.
+reconciled by an acknowledged run ID or the exact dated workflow title.
+Preflight read failures and explicit GitHub rate-limit rejections allow bounded
+retry while the instance owns the slot. An ambiguous write permits readback only.
 
 The instance can rerun the same private workflow run before account work or
 after a verified candidate is sealed. The seal expires after two days. If
