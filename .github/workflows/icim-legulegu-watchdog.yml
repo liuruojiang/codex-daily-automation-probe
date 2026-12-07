@@ -45,7 +45,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FORMAL_SNAPSHOT: ${{ secrets.ICIM_LEGULEGU_DAILY_SNAPSHOT }}
-        run: PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_legulegu_watchdog.py
+        run: PYTHONPATH="$GITHUB_WORKSPACE/strategy:$GITHUB_WORKSPACE/automation/scripts" python -B -m icim_legulegu_watchdog
 
   notify:
     needs: verify
@@ -73,24 +73,35 @@ jobs:
               return json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=20))
           repo = os.environ["GITHUB_REPOSITORY"]
           current = get(f"repos/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
-          queued = datetime.fromisoformat(current["created_at"]).astimezone(ZoneInfo("Asia/Shanghai"))
-          day = queued.date()
-          if queued.time() < time(19, 50):
-              day -= timedelta(days=1)
-              while day.weekday() >= 5:
+          def trading_date(run):
+              queued = datetime.fromisoformat(run["created_at"]).astimezone(ZoneInfo("Asia/Shanghai"))
+              day = queued.date()
+              if queued.time() < time(19, 50):
                   day -= timedelta(days=1)
-          day = day.isoformat()
+                  while day.weekday() >= 5:
+                      day -= timedelta(days=1)
+              return day.isoformat()
+          day = trading_date(current)
           name = f"icim-legulegu-alert-intent-{day}"
           matches = get(f"repos/{repo}/actions/artifacts?name={name}&per_page=100")
           if matches["total_count"] != len(matches["artifacts"]):
               raise SystemExit("Alert intent lookup is incomplete")
-          if any(item["name"] != name or item["expired"] for item in matches["artifacts"]):
-              raise SystemExit("Unexpected alert intent readback")
+          prior = False
+          for item in matches["artifacts"]:
+              owner = item["workflow_run"]
+              if (item["name"] != name or item["expired"] or owner["head_branch"] != "main"
+                      or owner["repository_id"] != current["repository"]["id"]):
+                  continue
+              run = get(f"repos/{repo}/actions/runs/{owner['id']}")
+              if (run["workflow_id"] == current["workflow_id"] and run["event"] == "schedule"
+                      and run["run_attempt"] == 1 and trading_date(run) == day):
+                  prior = True
+                  break
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print("send=" + str(matches["total_count"] == 0).lower(), file=output)
+              print("send=" + str(not prior).lower(), file=output)
               print("day=" + day, file=output)
               print("name=" + name, file=output)
-          if matches["total_count"] == 0:
+          if not prior:
               path = Path(os.environ["RUNNER_TEMP"]) / "icim-legulegu-alert-intent.json"
               path.write_text(json.dumps({"date": day, "watchdog_run_id": current["id"]}), encoding="utf-8")
           PY
@@ -113,14 +124,23 @@ jobs:
           python - <<'PY'
           import json, os, subprocess, time
           name = os.environ["INTENT_NAME"]
-          endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts?name={name}&per_page=100"
+          base = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
+          run_id = int(os.environ["GITHUB_RUN_ID"])
+          prefix = f"?name={name}&per_page=100"
           for attempt in range(3):
-              body = json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=15))
-              rows = body["artifacts"]
-              if body["total_count"] == len(rows) == 1 and str(rows[0]["id"]) == os.environ["INTENT_ID"] \
-                      and rows[0]["name"] == name and not rows[0]["expired"]:
+              current = json.loads(subprocess.check_output(
+                  ["gh", "api", f"{base}/runs/{run_id}/artifacts{prefix}"], timeout=12))
+              listed = json.loads(subprocess.check_output(
+                  ["gh", "api", f"{base}/artifacts{prefix}"], timeout=12))
+              rows = current["artifacts"]
+              published = [item for item in listed["artifacts"] if str(item["id"]) == os.environ["INTENT_ID"]
+                           and item["name"] == name and not item["expired"]
+                           and item.get("workflow_run", {}).get("id") == run_id]
+              if current["total_count"] == len(rows) == 1 and str(rows[0]["id"]) == os.environ["INTENT_ID"] \
+                      and rows[0]["name"] == name and not rows[0]["expired"] and len(published) == 1 \
+                      and listed["total_count"] == len(listed["artifacts"]):
                   break
-              if rows:
+              if rows and (len(rows) != 1 or str(rows[0]["id"]) != os.environ["INTENT_ID"]):
                   raise SystemExit("Alert intent identity is ambiguous")
               if attempt < 2:
                   time.sleep(2)
@@ -141,7 +161,7 @@ jobs:
           MAIL_USE_SSL: ${{ secrets.MAIL_USE_SSL }}
         run: |
           PYTHONPATH=scripts python -B - "$RUNNER_TEMP/icim-legulegu-alert-smtp.json" <<'PY'
-          from datetime import datetime, time, timedeltazone
+          from datetime import datetime, timezone
           import hashlib, json, os, sys
           from pathlib import Path
           from mail_utils import send_mail
