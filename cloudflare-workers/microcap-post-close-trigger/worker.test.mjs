@@ -7,7 +7,8 @@ const { default: worker, dispatchLeguleguDaily } = await import("data:text/javas
 
 const SUBA_PATH = "/repos/liuruojiang/multi-asset-allocation/actions/";
 const SUBA_CRON = "30 9,10 * * MON-FRI";
-const ASHARE_CRON = "30,50 9,10,12 * * MON-FRI";
+const ASHARE_CRON = "30,50 9,10,11,12 * * MON-FRI";
+const PREVIOUS_ASHARE_CRON = "30,50 9,10,12 * * MON-FRI";
 const env = {
   GITHUB_TOKEN: "fixture-existing",
   ASHARE_GITHUB_TOKEN: "fixture-suba",
@@ -163,7 +164,7 @@ test("an ambiguous portfolio dispatch accepts only the same dated workflow slot"
 
 test("the valuation cron is disabled until activation and creates one Workflow identity per slot", async () => {
   const slot = Date.parse("2026-12-08T11:30:00Z");
-  const controller = { cron: "30 11 * * MON-FRI", scheduledTime: slot };
+  const controller = { cron: ASHARE_CRON, scheduledTime: slot };
   const calls = [];
   const pending = [];
   const ctx = { waitUntil: (work) => pending.push(work) };
@@ -182,6 +183,9 @@ test("the valuation cron is disabled until activation and creates one Workflow i
   await worker.scheduled(controller, { ICIM_LEGULEGU_DAILY: binding }, ctx);
   assert.equal(calls.length, 0);
   const env = { ICIM_LEGULEGU_DAILY: binding, ICIM_LEGULEGU_DAILY_ENABLED: "true" };
+  await worker.scheduled({ ...controller, cron: PREVIOUS_ASHARE_CRON }, env, ctx);
+  await worker.scheduled({ ...controller, scheduledTime: slot + 20 * 60_000 }, env, ctx);
+  assert.equal(calls.length, 0);
   await worker.scheduled(controller, env, ctx);
   await Promise.all(pending);
   await worker.scheduled(controller, env, ctx);

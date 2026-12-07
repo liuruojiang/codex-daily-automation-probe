@@ -3,7 +3,8 @@ const ASHARE_REPOSITORY = "liuruojiang/multi-asset-allocation";
 const SUBA_WORKFLOW = "a-share-suba-close.yml";
 const PORTFOLIO_WORKFLOW = "a-share-portfolio-close.yml";
 const LEGACY_SUBA_CRON = "30 9,10 * * MON-FRI";
-const ASHARE_CRON = "30,50 9,10,12 * * MON-FRI";
+const ASHARE_CRON = "30,50 9,10,11,12 * * MON-FRI";
+const PREVIOUS_ASHARE_CRON = "30,50 9,10,12 * * MON-FRI";
 const EXISTING_CHINA_CLOSES_CRON = "0 8,12 * * MON-FRI";
 const ETF_WORKFLOW = "etf-allocation-digest.yml";
 const WORKFLOWS_BY_CRON = {
@@ -24,7 +25,6 @@ const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 const ICIM_WORKFLOW = "ic-im-v1-4-daily-digest.yml";
 const LEGULEGU_SHADOW_WORKFLOW = "icim-legulegu-shadow.yml";
 const LEGULEGU_DAILY_WORKFLOW = "icim-legulegu-daily.yml";
-const LEGULEGU_DAILY_CRON = "30 11 * * MON-FRI";
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -332,18 +332,16 @@ async function startLeguleguDaily(env, scheduledTime) {
 export default {
   async scheduled(controller, env, ctx) {
     const clock = new Date(controller.scheduledTime);
-    if (controller.cron === LEGULEGU_DAILY_CRON) {
-      if (env.ICIM_LEGULEGU_DAILY_ENABLED === "true") {
-        ctx.waitUntil(startLeguleguDaily(env, controller.scheduledTime));
-      }
-      return;
-    }
-    if (controller.cron === ASHARE_CRON || controller.cron === LEGACY_SUBA_CRON) {
+    const groupedAshare = controller.cron === ASHARE_CRON || controller.cron === PREVIOUS_ASHARE_CRON;
+    if (groupedAshare || controller.cron === LEGACY_SUBA_CRON) {
       const hour = clock.getUTCHours();
       const minute = clock.getUTCMinutes();
       if ((hour === 9 || hour === 10) && minute === 30 && env.SUBA_ENABLED === "true") {
         ctx.waitUntil(dispatchSuba(env, controller.scheduledTime));
-      } else if (controller.cron === ASHARE_CRON && hour === 12 && (minute === 30 || minute === 50)
+      } else if (controller.cron === ASHARE_CRON && hour === 11 && minute === 30 &&
+                 env.ICIM_LEGULEGU_DAILY_ENABLED === "true") {
+        ctx.waitUntil(startLeguleguDaily(env, controller.scheduledTime));
+      } else if (groupedAshare && hour === 12 && (minute === 30 || minute === 50)
                  && env.PORTFOLIO_ENABLED === "true") {
         ctx.waitUntil(dispatchWorkflow(env, PORTFOLIO_WORKFLOW, {}, controller.scheduledTime));
       }
