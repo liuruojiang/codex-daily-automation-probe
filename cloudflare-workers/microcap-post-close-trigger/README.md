@@ -62,3 +62,26 @@ only after both any admitted runs and any uncertain write have been reconciled.
 Compare the last producer receipt to the formal snapshot using the independent
 readback before deciding whether the date needs another write. Do not retry
 an uncertain write or resend an alert after an ambiguous SMTP result.
+
+### FIX12 account publication
+
+On Beijing trading-week evenings, the original 20:00 IC/IM close and the
+20:30/20:50 fallback ticks use one durable account-publication instance per
+session. It waits for the original ledger upload. The existing private FIX12
+workflow verifies the exact ledger date, run and attempt before opening the
+account runtime. Trusted dated NAV is reused. An uncertain GitHub POST is
+reconciled by the exact workflow title and is not sent again.
+
+The instance can rerun the same private workflow run before account work or
+after a verified candidate is sealed. The seal expires after two days. If
+account computation already began and no verified candidate was preserved,
+the instance records an unresolved failure without repeating the computation.
+Portfolio delivery still uses its original successful-production event.
+
+Use the existing two repository-scoped Worker secrets. The Worker binding
+`ICIM_FIX12_NAV` and flag `ICIM_FIX12_DURABLE_CLOSE_ENABLED` start this route.
+Keep the private repository's same-named variable disabled until the Worker
+is verified. Setting it to true suppresses the original GitHub scheduled
+producer; owner recovery remains available. To roll back, first return the
+private scheduled producer to service by setting its flag to false, then
+restore the preceding Worker version.

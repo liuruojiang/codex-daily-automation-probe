@@ -1,5 +1,6 @@
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
+import { runNavContinuation } from "./icim-nav-continuation.js";
 import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow, requireLeguleguDailyReceipt } from "./worker.js";
 
 const DISPATCH_KEY = "icim-legulegu-shadow-20261207";
@@ -65,6 +66,12 @@ export class IcimLeguleguDaily extends WorkflowEntrypoint {
       retries: { limit: 2, delay: "10 seconds" }, timeout: "1 minute",
     }, () => requireLeguleguDailyReceipt(this.env, released.github_run_id, date, released.dispatched_at));
     return { ...released, github_receipt_id: receiptId };
+  }
+}
+
+export class IcimFix12Nav extends WorkflowEntrypoint {
+  async run(event, step) {
+    return runNavContinuation(event, step, this.env, (message) => new NonRetryableError(message));
   }
 }
 
