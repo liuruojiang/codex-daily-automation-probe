@@ -1,13 +1,14 @@
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 from hashlib import file_digest, sha256
 from pathlib import Path, PurePosixPath
 import json
 import sys
 import tempfile
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 DAY = "2026-12-02"
+TARGET = "2026-12-04"
 ARCHIVE_SHA = "7b9aafe2c8550c64ee6b203cd82702e95283c8d1ef01242c0d53ec8aeef0b01d"
 MANIFEST_SHA = "8205456d0738ae50ff3abe49e45610f0727b73089f8be96dc9511cc89831ce7f"
 
@@ -61,13 +62,25 @@ def main():
         export_old_notice(archive, old_folder)
         previous = _native(old_folder, DAY)
         try:
-            collect_days(work / "observed", DAY, DAY)
+            started_at = datetime.now(timezone.utc)
+            collect_days(work / "observed", DAY, TARGET, required_asof=started_at)
         except Exception as exc:
             evidence.update(status="source_failed", exception_type=type(exc).__name__,
                             response_code=getattr(getattr(exc, "response", None), "status_code", None))
             output.write_text(json.dumps(evidence, indent=2))
             return 1
-        current_manifest = work / "observed" / DAY / "manifest.json"
+        observed = work / "observed"
+        source_archive = output.with_name("notice-observations.zip")
+        members = sorted(path for path in observed.rglob("*") if path.is_file())
+        if sum(path.stat().st_size for path in members) > 50 * 1024 * 1024:
+            raise ValueError("Source evidence exceeds its 50 MiB archive budget")
+        with ZipFile(source_archive, "w", compression=ZIP_DEFLATED) as z:
+            for path in members:
+                z.write(path, path.relative_to(observed).as_posix())
+        evidence.update(target=TARGET, required_asof=started_at.isoformat(),
+                        source_archive_files=len(members),
+                        source_archive_sha256=digest(source_archive.read_bytes()))
+        current_manifest = observed / DAY / "manifest.json"
         current = _native(current_manifest.parent, DAY)
         added = set(current) - set(previous)
         removed = set(previous) - set(current)
@@ -84,6 +97,14 @@ def main():
             original_rows_sha256=row_digest(previous), observed_rows_sha256=row_digest(current),
             added_row_hashes=sorted(row_digest(current[k]) for k in added),
             removed_row_hashes=sorted(row_digest(previous[k]) for k in removed),
+            non_display_changes={
+                key: {field: [previous[key].get(field), current[key].get(field)]
+                      for field in sorted(set(previous[key]) | set(current[key]))
+                      if field != "display_time" and previous[key].get(field) != current[key].get(field)}
+                for key in sorted(set(previous) & set(current))
+                if any(field != "display_time" and previous[key].get(field) != current[key].get(field)
+                       for field in set(previous[key]) | set(current[key]))
+            },
         )
         try:
             _boundary_precision_drift(previous, current)
