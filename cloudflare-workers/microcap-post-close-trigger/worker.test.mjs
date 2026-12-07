@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("./worker.js", import.meta.url));
-const { default: worker } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { default: worker, dispatchLeguleguDaily } = await import("data:text/javascript;base64," + source.toString("base64"));
 
 const SUBA_PATH = "/repos/liuruojiang/multi-asset-allocation/actions/";
 const SUBA_CRON = "30 9,10 * * MON-FRI";
@@ -158,4 +158,58 @@ test("an ambiguous portfolio dispatch accepts only the same dated workflow slot"
   });
   await scheduled(ASHARE_CRON, "2026-12-03T12:50:00Z");
   assert.equal(posts, 1);
+});
+
+
+test("the valuation cron is disabled until activation and creates one Workflow identity per slot", async () => {
+  const slot = Date.parse("2026-12-08T11:30:00Z");
+  const controller = { cron: "30 11 * * MON-FRI", scheduledTime: slot };
+  const calls = [];
+  const pending = [];
+  const ctx = { waitUntil: (work) => pending.push(work) };
+  let created = false;
+  const binding = {
+    async create(options) {
+      calls.push(options);
+      if (created) throw new Error("already exists");
+      created = true;
+    },
+    async get(id) {
+      assert.equal(id, "icim-legulegu-valuation-2026-12-08");
+      return { async status() { return { status: "running" }; } };
+    },
+  };
+  await worker.scheduled(controller, { ICIM_LEGULEGU_DAILY: binding }, ctx);
+  assert.equal(calls.length, 0);
+  const env = { ICIM_LEGULEGU_DAILY: binding, ICIM_LEGULEGU_DAILY_ENABLED: "true" };
+  await worker.scheduled(controller, env, ctx);
+  await Promise.all(pending);
+  await worker.scheduled(controller, env, ctx);
+  await Promise.all(pending);
+  assert.deepEqual(calls, [
+    { id: "icim-legulegu-valuation-2026-12-08", params: { scheduledTime: slot } },
+    { id: "icim-legulegu-valuation-2026-12-08", params: { scheduledTime: slot } },
+  ]);
+  assert.equal(created, true);
+});
+
+test("daily valuation dispatch binds date and run ID and rejects the deadline", async (t) => {
+  const slot = Date.parse("2026-12-08T11:30:00Z");
+  const release = "2026-12-08T11:30:00.328Z";
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    requests.push({ url, request });
+    return Response.json({ workflow_run_id: 81234 });
+  });
+  const env = { GITHUB_TOKEN: "test-only" };
+  const accepted = await dispatchLeguleguDaily(env, slot, release);
+  assert.deepEqual(accepted, { github_run_id: 81234, acceptance: "response" });
+  assert.match(requests[0].url, /\/icim-legulegu-daily\.yml\/dispatches$/);
+  assert.deepEqual(JSON.parse(requests[0].request.body), {
+    ref: "main",
+    inputs: { mode: "scheduled", expected_date: "2026-12-08",
+      triggered_at: release, dispatch_key: "scheduled-2026-12-08" },
+  });
+  await assert.rejects(dispatchLeguleguDaily(env, slot, "2026-12-08T11:50:00.000Z"), /outside/);
+  assert.equal(requests.length, 1);
 });

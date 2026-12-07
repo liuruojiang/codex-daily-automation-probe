@@ -23,6 +23,8 @@ const MAX_ATTEMPTS = 3;
 const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 const ICIM_WORKFLOW = "ic-im-v1-4-daily-digest.yml";
 const LEGULEGU_SHADOW_WORKFLOW = "icim-legulegu-shadow.yml";
+const LEGULEGU_DAILY_WORKFLOW = "icim-legulegu-daily.yml";
+const LEGULEGU_DAILY_CRON = "30 11 * * MON-FRI";
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -221,7 +223,7 @@ async function dispatchSuba(env, scheduledTime) {
   return dispatchWorkflow(env, SUBA_WORKFLOW, {}, scheduledTime);
 }
 
-async function findLeguleguShadowRun(url, headers, title, notBefore, deadline, repo) {
+async function findLeguleguRun(url, headers, title, notBefore, deadline, repo, workflow) {
   const recent = encodeURIComponent(">=" + new Date(notBefore).toISOString());
   const query = url.replace(/\/dispatches$/, "/runs") +
     "?event=workflow_dispatch&branch=main&per_page=100&created=" + recent;
@@ -239,7 +241,7 @@ async function findLeguleguShadowRun(url, headers, title, notBefore, deadline, r
           return Number.isSafeInteger(run?.id) && run.id > 0 &&
             run.display_title === title && run.head_branch === "main" &&
             run.event === "workflow_dispatch" &&
-            run.path === ".github/workflows/" + LEGULEGU_SHADOW_WORKFLOW &&
+            run.path === ".github/workflows/" + workflow &&
             run.repository?.full_name === repo &&
             created >= notBefore && created < deadline;
         });
@@ -255,16 +257,26 @@ async function findLeguleguShadowRun(url, headers, title, notBefore, deadline, r
 }
 
 export async function dispatchLeguleguShadow(env, scheduledTime, releasedAt) {
+  return dispatchLegulegu(env, scheduledTime, releasedAt, LEGULEGU_SHADOW_WORKFLOW);
+}
+
+export async function dispatchLeguleguDaily(env, scheduledTime, releasedAt) {
+  return dispatchLegulegu(env, scheduledTime, releasedAt, LEGULEGU_DAILY_WORKFLOW);
+}
+
+async function dispatchLegulegu(env, scheduledTime, releasedAt, workflow) {
   const requestTime = Date.parse(releasedAt);
   const deadline = scheduledTime + 20 * 60 * 1000;
   if (!Number.isFinite(requestTime) || requestTime < scheduledTime || requestTime >= deadline) {
     throw new Error("Legulegu shadow dispatch time is outside its window");
   }
   const date = new Date(scheduledTime).toISOString().slice(0, 10);
-  const key = "icim-legulegu-shadow-" + date.replaceAll("-", "");
-  const title = "icim-legulegu-shadow:" + key + ":" + releasedAt;
-  const { headers, repo } = githubTarget(env, LEGULEGU_SHADOW_WORKFLOW);
-  const url = "https://api.github.com/repos/" + repo + "/actions/workflows/" + LEGULEGU_SHADOW_WORKFLOW + "/dispatches";
+  const shadow = workflow === LEGULEGU_SHADOW_WORKFLOW;
+  const key = shadow ? "icim-legulegu-shadow-" + date.replaceAll("-", "") : "scheduled-" + date;
+  const prefix = shadow ? "icim-legulegu-shadow" : "icim-legulegu-daily";
+  const title = prefix + ":" + key + ":" + releasedAt;
+  const { headers, repo } = githubTarget(env, workflow);
+  const url = "https://api.github.com/repos/" + repo + "/actions/workflows/" + workflow + "/dispatches";
   let response;
   try {
     response = await fetch(url, {
@@ -293,15 +305,39 @@ export async function dispatchLeguleguShadow(env, scheduledTime, releasedAt) {
   }
   // GitHub's run creation timestamp may be rounded down to whole seconds.
   const notBefore = Math.max(scheduledTime, Math.floor(requestTime / 1000) * 1000);
-  const runId = await findLeguleguShadowRun(url, headers, title, notBefore, deadline, repo);
+  const runId = await findLeguleguRun(url, headers, title, notBefore, deadline, repo, workflow);
   if (runId !== null) return { github_run_id: runId, acceptance: "reconciled" };
   if (response?.ok) return { github_run_id: null, acceptance: "response" };
   throw new Error("Legulegu shadow dispatch acceptance unknown; no repeat POST");
 }
 
+async function startLeguleguDaily(env, scheduledTime) {
+  const date = new Date(scheduledTime).toISOString().slice(0, 10);
+  const id = "icim-legulegu-valuation-" + date;
+  try {
+    await env.ICIM_LEGULEGU_DAILY.create({ id, params: { scheduledTime } });
+  } catch (error) {
+    // The same scheduled event may be delivered again. Never dispatch a second run.
+    try {
+      const existing = await env.ICIM_LEGULEGU_DAILY.get(id);
+      const status = await existing.status();
+      if (status.status !== "unknown") return;
+    } catch {
+      // Preserve the original failure if the instance cannot be identified.
+    }
+    throw error;
+  }
+}
+
 export default {
   async scheduled(controller, env, ctx) {
     const clock = new Date(controller.scheduledTime);
+    if (controller.cron === LEGULEGU_DAILY_CRON) {
+      if (env.ICIM_LEGULEGU_DAILY_ENABLED === "true") {
+        ctx.waitUntil(startLeguleguDaily(env, controller.scheduledTime));
+      }
+      return;
+    }
     if (controller.cron === ASHARE_CRON || controller.cron === LEGACY_SUBA_CRON) {
       const hour = clock.getUTCHours();
       const minute = clock.getUTCMinutes();

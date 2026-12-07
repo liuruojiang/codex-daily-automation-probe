@@ -1,6 +1,6 @@
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
-import worker, { dispatchLeguleguShadow } from "./worker.js";
+import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow } from "./worker.js";
 
 const DISPATCH_KEY = "icim-legulegu-shadow-20261207";
 const INSTANCE = DISPATCH_KEY + "-r2";
@@ -35,6 +35,30 @@ export class IcimLeguleguShadow extends WorkflowEntrypoint {
         accepted_at: new Date().toISOString(),
         ...dispatch,
       };
+    });
+  }
+}
+
+export class IcimLeguleguDaily extends WorkflowEntrypoint {
+  async run(event, step) {
+    const scheduledTime = event.payload?.scheduledTime;
+    if (!Number.isSafeInteger(scheduledTime)) throw new NonRetryableError("Invalid valuation slot");
+    const slot = new Date(scheduledTime);
+    const date = slot.toISOString().slice(0, 10);
+    if (slot.toISOString() !== date + "T11:30:00.000Z" ||
+        slot.getUTCDay() === 0 || slot.getUTCDay() === 6 ||
+        event.instanceId !== "icim-legulegu-valuation-" + date) {
+      throw new NonRetryableError("Unexpected ICIM valuation instance");
+    }
+
+    return await step.do("Dispatch scheduled valuation", {
+      retries: { limit: 0, delay: "1 second" },
+      timeout: "2 minutes",
+    }, async () => {
+      const releasedAt = new Date().toISOString();
+      const dispatch = await dispatchLeguleguDaily(this.env, scheduledTime, releasedAt);
+      return { expected_date: date, scheduled_at: slot.toISOString(), dispatched_at: releasedAt,
+        accepted_at: new Date().toISOString(), ...dispatch };
     });
   }
 }
