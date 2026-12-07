@@ -1,7 +1,7 @@
 name: Microcap isolated share checkpoints
 on:
   push:
-    branches: [codex/microcap-cloud-share-resume-20261207]
+    branches: [codex/microcap-cloud-share-issuer-002671-20261207]
 permissions:
   contents: read
   actions: read
@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       max-parallel: 6
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        shard: [4]
     env:
       TZ: Asia/Shanghai
       PYTHONDONTWRITEBYTECODE: "1"
@@ -41,11 +41,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/prior-share"
           for attempt in $(seq 1 45); do
-            count=$(gh api repos/liuruojiang/codex-daily-automation-probe/actions/runs/47747640620/artifacts --jq "[.artifacts[].name | select(. == \"microcap-shadow-20261207-share-report-$SHARE_SHARD\" or . == \"microcap-shadow-20261207-share-delta-$SHARE_SHARD\")] | length")
+            count=$(gh api repos/liuruojiang/codex-daily-automation-probe/actions/runs/47748713053/artifacts --jq "[.artifacts[].name | select(. == \"microcap-shadow-20261207-share-resumed-report-$SHARE_SHARD\" or . == \"microcap-shadow-20261207-share-resumed-delta-$SHARE_SHARD\")] | length")
             if [[ "$count" == 2 ]]; then
-              gh run download 47747640620 -R liuruojiang/codex-daily-automation-probe -n "microcap-shadow-20261207-share-report-$SHARE_SHARD" -n "microcap-shadow-20261207-share-delta-$SHARE_SHARD" -D "$RUNNER_TEMP/downloaded-share"
-              cp "$RUNNER_TEMP/downloaded-share/microcap-shadow-20261207-share-report-$SHARE_SHARD/share-report.json" "$RUNNER_TEMP/prior-share/"
-              cp "$RUNNER_TEMP/downloaded-share/microcap-shadow-20261207-share-delta-$SHARE_SHARD/share-delta.zip" "$RUNNER_TEMP/prior-share/"
+              gh run download 47748713053 -R liuruojiang/codex-daily-automation-probe -n "microcap-shadow-20261207-share-resumed-report-$SHARE_SHARD" -n "microcap-shadow-20261207-share-resumed-delta-$SHARE_SHARD" -D "$RUNNER_TEMP/downloaded-share"
+              cp "$RUNNER_TEMP/downloaded-share/microcap-shadow-20261207-share-resumed-report-$SHARE_SHARD/share-report.json" "$RUNNER_TEMP/prior-share/"
+              cp "$RUNNER_TEMP/downloaded-share/microcap-shadow-20261207-share-resumed-delta-$SHARE_SHARD/share-delta.zip" "$RUNNER_TEMP/prior-share/"
               break
             fi
             sleep 20
@@ -62,7 +62,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-shadow-20261207-share-resumed-report-${{ matrix.shard }}
+          name: microcap-shadow-20261207-share-final-report-${{ matrix.shard }}
           path: evidence/share-report.json
           if-no-files-found: warn
           retention-days: 14
@@ -70,7 +70,7 @@ jobs:
         if: always() && hashFiles('evidence/share-delta.zip') != ''
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-shadow-20261207-share-resumed-delta-${{ matrix.shard }}
+          name: microcap-shadow-20261207-share-final-delta-${{ matrix.shard }}
           path: evidence/share-delta.zip
           if-no-files-found: error
           compression-level: 0

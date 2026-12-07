@@ -131,6 +131,8 @@ def main():
     if not 0<=shard<SHARDS:
         raise ValueError("Share shard index outside the configured partition")
     sys.path.insert(0,str(strategy))
+    from isolated_share_reviews import bind_verified_zero_total_event
+    bind_verified_zero_total_event()
     from scripts.exchange_calendar import sessions_for_day
     from scripts.scoped_cap_boundary import missing_active_coverage
 
