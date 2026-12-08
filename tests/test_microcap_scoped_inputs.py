@@ -61,6 +61,32 @@ def test_transport_decode_does_not_claim_native_acceptance(tmp_path):
     assert m['final_strategy_delivery'] is False
 
 
+
+def test_source_transport_enforces_distinct_exact_size_limits(tmp_path, monkeypatch):
+    def large_evidence(manifest, entries):
+        name = package.CACHE + 'share_sources/providers/type/000001/source/sina.raw'
+        entries[name] = b'0' * 8192
+        manifest['files'][name] = package.sha(entries[name])
+
+    path = archive(tmp_path, large_evidence)
+    compressed = path.stat().st_size
+    with zipfile.ZipFile(path) as bundle:
+        expanded = sum(info.file_size for info in bundle.infolist())
+    assert expanded > compressed
+    monkeypatch.setattr(package, 'MAX_BYTES', compressed)
+    monkeypatch.setattr(package, 'MAX_EXPANDED_BYTES', expanded)
+    manifest, _, digest = package.read_bundle(path, '2026-11-06')
+    assert manifest['target'] == '2026-11-06'
+    with pytest.raises(ValueError, match='archive SHA differs'):
+        package.read_bundle(path, '2026-11-06', '0' * len(digest))
+    monkeypatch.setattr(package, 'MAX_EXPANDED_BYTES', expanded - 1)
+    with pytest.raises(ValueError, match='archive expands beyond limit'):
+        package.read_bundle(path, '2026-11-06', digest)
+    monkeypatch.setattr(package, 'MAX_BYTES', compressed - 1)
+    with pytest.raises(ValueError, match='archive size is invalid'):
+        package.read_bundle(path, '2026-11-06', digest)
+
+
 def test_original_native_raw_responses_are_retained_by_transport(tmp_path):
     assert package.permitted(package.CACHE+'share_sources/providers/type/000001/id/sina.raw')
     assert package.permitted(package.CACHE+'trade_status/raw/000001.json')
