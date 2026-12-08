@@ -37,9 +37,9 @@ jobs:
           fi
           if [[ "$mode" == 'intraday' || "$mode" == 'close_confirmed' ]]; then
             read -r checkpoint_head checkpoint_result < <(gh api \
-              "repos/$GITHUB_REPOSITORY/actions/runs/47973635864" \
+              "repos/$GITHUB_REPOSITORY/actions/runs/47979715937" \
               --jq '[.head_sha,.conclusion] | @tsv')
-            if [[ "$checkpoint_head" != 'd840afbcc7a4b0124eab446ef18be54f9d928044' || "$checkpoint_result" != 'success' ]]; then
+            if [[ "$checkpoint_head" != '862a07aa0088fdd16701e70bce3ad3a8250912c4' || "$checkpoint_result" != 'success' ]]; then
               echo 'The independent checkpoint recovery drill has not cleared the live test prerequisite.' >&2
               exit 1
             fi
