@@ -364,8 +364,11 @@ async function startDatedWorkflow(binding, id, scheduledTime) {
 }
 
 function startLeguleguDaily(env, scheduledTime) {
-  const date = new Date(scheduledTime).toISOString().slice(0, 10);
-  return startDatedWorkflow(env.ICIM_LEGULEGU_DAILY, "icim-legulegu-valuation-" + date, scheduledTime);
+  const slot = new Date(scheduledTime);
+  // Cloudflare may report the event a few seconds into its scheduled minute.
+  slot.setUTCSeconds(0, 0);
+  const date = slot.toISOString().slice(0, 10);
+  return startDatedWorkflow(env.ICIM_LEGULEGU_DAILY, "icim-legulegu-valuation-" + date, slot.getTime());
 }
 
 export function closeInstanceId(scheduledTime) {

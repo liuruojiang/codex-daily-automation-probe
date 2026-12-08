@@ -203,7 +203,8 @@ test("the valuation cron is disabled until activation and creates one Workflow i
   await worker.scheduled({ ...controller, cron: PREVIOUS_ASHARE_CRON }, env, ctx);
   await worker.scheduled({ ...controller, scheduledTime: slot + 20 * 60_000 }, env, ctx);
   assert.equal(calls.length, 0);
-  await worker.scheduled(controller, env, ctx);
+  // Match the first live trigger, which arrived seven seconds into the cron minute.
+  await worker.scheduled({ ...controller, scheduledTime: slot + 7_000 }, env, ctx);
   await Promise.all(pending);
   await worker.scheduled(controller, env, ctx);
   await Promise.all(pending);
