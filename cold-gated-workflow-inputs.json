@@ -4,5 +4,6 @@
     "6": {"run": 47750306306, "artifact_prefix": "microcap-shadow-20261207-share-fixed"},
     "10": {"run": 47752654417, "artifact_prefix": "microcap-shadow-20261207-share-final10"}
   },
-  "factor_checkpoint": {"run": 47801298640, "head_sha": "9430605926073aad86560a63948c0c23508ae3d9"}
+  "factor_checkpoint": {"run": 47801298640, "head_sha": "9430605926073aad86560a63948c0c23508ae3d9", "sha256": "64ddc116b8962601743521bd67a8f771dbcd4a3dab023e93823467aa5c0d1110"},
+  "proxy_checkpoint": {"run": 47826946501, "head_sha": "f4cddb7bbd6f463193564ac5ff6dda15eb47a96d", "receipt_sha256": "8bf1988e9e966838e294ca62b230020f93b948fd528d887f1208e9d00aa3142c"}
 }

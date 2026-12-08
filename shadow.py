@@ -471,7 +471,8 @@ def cold_rebuild(strategy, automation, evidence, scratch):
         bind_completed_share_sources(strategy, v20, ANCHOR)
     if fixed_archive:
         from fixed_archive_cold import rebuild_fixed_archive
-        report = rebuild_fixed_archive(strategy, v20, args, date.fromisoformat(ANCHOR), scratch, evidence)
+        report = rebuild_fixed_archive(strategy, v20, args, date.fromisoformat(ANCHOR), scratch, evidence,
+                                       date.fromisoformat(resumed["archived_consumed_date"]))
     else:
         report = state.refresh_state(strategy, max_workers=8, allow_full_rebuild=True, max_anchor_age_days=None)
     require(report.get("ok") is True, str(report.get("errors", "Native cold recovery failed")))
@@ -490,9 +491,12 @@ def cold_rebuild(strategy, automation, evidence, scratch):
          (paths["proxy_members"], "rebalance_date"), (paths["proxy_effective_members"], "as_of_date"),
          (paths["proxy_turnover"], "rebalance_date")],
         date.fromisoformat(resumed["archived_consumed_date"]), evidence)
+    cold_mode = "fixed_dated_native_full_rebuild" if fixed_archive else "native_explicit_full_rebuild"
+    if fixed_archive and os.environ.get("MICROCAP_PROXY_CHECKPOINT"):
+        cold_mode = "fixed_dated_native_proxy_checkpoint_resume"
     write(evidence / "cold-native.json", {"ok": True, "anchors": report["anchor_dates"], "verified_outputs": outputs,
           "protected_archived_outputs": parity,
-          "official_publication": False, "cold_mode": "fixed_dated_native_full_rebuild" if fixed_archive else "native_explicit_full_rebuild",
+          "official_publication": False, "cold_mode": cold_mode,
           "notice_recovery": resumed,
           "source_completion_session": ANCHOR})
     print("END native cold_rebuild", flush=True)
