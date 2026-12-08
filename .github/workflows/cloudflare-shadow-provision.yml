@@ -1,7 +1,7 @@
 name: Short-lived authorization for isolated Cloudflare trigger
 on:
   push:
-    branches: [codex/cloudflare-independence-probe-20261208]
+    branches: [codex/cloudflare-independence-key-20261208]
 permissions:
   actions: write
   contents: read
