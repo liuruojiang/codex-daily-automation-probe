@@ -1,0 +1,29 @@
+name: Short-lived authorization for isolated Cloudflare trigger
+on:
+  push:
+    branches: [codex/cloudflare-independence-probe-20261208]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  provision:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Seal the job-scoped authorization to the one-time recipient
+        env:
+          PROBE_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$PROBE_TOKEN" | openssl pkeyutl -encrypt -pubin -inkey cloudflare-provision-public.pem \
+            -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -out sealed-token.bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cloudflare-shadow-sealed-authorization
+          path: sealed-token.bin
+          retention-days: 1
+      - name: Hold the short-lived authorization during the one-time cloud probe
+        run: sleep 440

@@ -1,0 +1,37 @@
+name: Independent Cloudflare shadow receiver
+run-name: Cloudflare shadow receiver (${{ inputs.dispatch_key }})
+on:
+  workflow_dispatch:
+    inputs:
+      observation:
+        type: choice
+        required: true
+        options: [automatic_probe, admission_delay]
+      dispatch_key:
+        type: string
+        required: true
+permissions: {}
+jobs:
+  isolated:
+    name: Isolated receiver
+    if: github.ref_name == 'codex/cloudflare-independence-probe-20261208' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    environment: ${{ inputs.observation == 'admission_delay' && 'cloudflare-shadow-deliberate-admission-delay' || 'cloudflare-shadow-ready' }}
+    steps:
+      - name: Record reception
+        env:
+          DISPATCH_KEY: ${{ inputs.dispatch_key }}
+          MODE: ${{ inputs.observation }}
+        run: |
+          case "$MODE|$DISPATCH_KEY" in
+            'automatic_probe|cf-shadow-20261208-ready'|'admission_delay|cf-shadow-20261208-delayed') ;;
+            *) exit 1 ;;
+          esac
+          jq -n --arg key "$DISPATCH_KEY" --arg time "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" \
+            '{dispatch_key:$key, runner_started_at:$time, production_writes:false}' > receiver.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cloudflare-shadow-receiver
+          path: receiver.json
+          retention-days: 14
