@@ -7,7 +7,7 @@ import sys
 import shadow
 
 
-TRIAL_SESSIONS = {date(2026, 12, 9), date(2026, 12, 10), date(2026, 12, 11)}
+TRIAL_SESSIONS = {date(2026, 12, 8), date(2026, 12, 9), date(2026, 12, 10)}
 SMOKE_SESSION = date(2026, 12, 8)
 
 

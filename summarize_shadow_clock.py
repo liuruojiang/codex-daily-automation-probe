@@ -6,8 +6,8 @@ import subprocess
 
 
 WORKFLOW = "microcap-shadow-punctuality.yml"
-SLOTS = {"intraday": "30 5 9-11 12 *", "close_confirmed": "15 7 9-11 12 *"}
-DAYS = ("2026-12-09", "2026-12-10", "2026-12-11")
+SLOTS = {"intraday": "30 5 8-10 12 *", "close_confirmed": "15 7 8-10 12 *"}
+DAYS = ("2026-12-08", "2026-12-09", "2026-12-10")
 
 
 def github(*args, allow_missing=False):
