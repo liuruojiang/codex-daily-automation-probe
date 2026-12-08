@@ -1,0 +1,30 @@
+{
+  "name": "microcap-icim-slot-audit-20261208",
+  "main": "slot-cloud.mjs",
+  "compatibility_date": "2026-12-08",
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SHADOW_SLOTS",
+        "class_name": "ShadowSlot"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "ShadowSlot"
+      ]
+    }
+  ],
+  "workflows": [
+    {
+      "name": "microcap-icim-slot-audit-20261208",
+      "binding": "SLOT_AUDIT",
+      "class_name": "SlotAudit"
+    }
+  ]
+}
