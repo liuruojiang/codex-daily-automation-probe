@@ -11,6 +11,7 @@ import tempfile
 import time
 from zoneinfo import ZoneInfo
 
+from shadow_handoff_contract import NATIVE_REPORT, icim_native
 from shadow import Trial, check_calendar, import_strategy, revision
 import shadow
 
@@ -157,9 +158,10 @@ def observe(morning_path, handoff, strategy, automation, scratch, out):
             result["digest"] == ledger["digest"] and result["advanced_sessions"] == 0 and
             set(result["signals"]) == {"IC", "IM"} and finished.time() < clock_time(15),
             "The actual result did not pass the realtime contract")
+    completeness = icim_native(result, (out / "report" / NATIVE_REPORT).read_bytes(), day, ledger)
     handoff.update(report_ready_at=finished.isoformat(), collection_delay_seconds=(start-due).total_seconds(),
                    report_delay_seconds=(finished-due).total_seconds(),
-                   signal_completeness=result.get("signal_completeness", result["status"]),
+                   signal_completeness=completeness,
                    incomplete_components=result.get("incomplete_components", {}),
                    report_sha256=result["report_sha256"], intraday_window_met=True,
                    report_within_120_seconds=(finished-due).total_seconds() <= 120)
