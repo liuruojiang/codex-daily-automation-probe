@@ -1,11 +1,18 @@
 name: Microcap shadow punctuality trial (December 8 to 10)
-run-name: Microcap shadow clock (${{ github.event.schedule || 'registration check' }})
+run-name: Microcap shadow clock (${{ github.event.schedule || inputs.observation || 'registration check' }})
 on:
   schedule:
     - cron: '30 5 8-10 12 *'
     - cron: '15 7 8-10 12 *'
     - cron: '45 8 10 12 *'
   workflow_dispatch:
+    inputs:
+      observation:
+        description: Isolated fallback slot if a scheduled trigger is missing
+        required: true
+        default: registration_only
+        type: choice
+        options: [registration_only, intraday, close_confirmed]
 permissions:
   contents: read
   actions: read
@@ -15,6 +22,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       mode: ${{ steps.slot.outputs.mode }}
+      cron_slot: ${{ steps.slot.outputs.cron_slot }}
     steps:
       - name: Admit only the three dated test sessions
         id: slot
@@ -22,12 +30,23 @@ jobs:
           TZ: Asia/Shanghai
           EVENT: ${{ github.event_name }}
           CRON_SLOT: ${{ github.event.schedule }}
+          MANUAL_SLOT: ${{ inputs.observation }}
           GH_TOKEN: ${{ github.token }}
         run: |
           mode=none
           day=$(date +%F)
           if [[ "$EVENT" == 'workflow_dispatch' ]]; then
-            mode=registration_only
+            mode="$MANUAL_SLOT"
+            case "$mode" in
+              intraday) CRON_SLOT='30 5 8-10 12 *'; due='14:15:00' ;;
+              close_confirmed) CRON_SLOT='15 7 8-10 12 *'; due='16:00:00' ;;
+              registration_only) ;;
+              *) exit 1 ;;
+            esac
+            if [[ "$mode" != registration_only ]]; then
+              [[ "$day" == '2026-12-08' || "$day" == '2026-12-09' || "$day" == '2026-12-10' ]]
+              [[ "$(date +%T)" < "$due" ]]
+            fi
           elif [[ "$day" == '2026-12-08' || "$day" == '2026-12-09' || "$day" == '2026-12-10' ]]; then
             case "$CRON_SLOT" in
               '30 5 8-10 12 *') mode=intraday ;;
@@ -45,14 +64,15 @@ jobs:
             fi
           fi
           printf 'mode=%s\n' "$mode" | tee -a "$GITHUB_OUTPUT"
+          printf 'cron_slot=%s\n' "$CRON_SLOT" >> "$GITHUB_OUTPUT"
   measure:
     needs: admit
     if: needs.admit.outputs.mode == 'intraday' || needs.admit.outputs.mode == 'close_confirmed'
-    uses: liuruojiang/codex-daily-automation-probe/.github/workflows/microcap-shadow-live-clock.yml@ab39985ab866c82075894890483e4e44f2f3bef1
+    uses: liuruojiang/codex-daily-automation-probe/.github/workflows/microcap-shadow-live-clock.yml@79475dada352830d5e568b85dd50eac8a350a916
     with:
       mode: ${{ needs.admit.outputs.mode }}
-      controller_sha: ab39985ab866c82075894890483e4e44f2f3bef1
-      cron_slot: ${{ github.event.schedule }}
+      controller_sha: 79475dada352830d5e568b85dd50eac8a350a916
+      cron_slot: ${{ needs.admit.outputs.cron_slot }}
   summarize:
     needs: admit
     if: needs.admit.outputs.mode == 'summarize'
@@ -61,14 +81,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ab39985ab866c82075894890483e4e44f2f3bef1
+          ref: 79475dada352830d5e568b85dd50eac8a350a916
           persist-credentials: false
       - name: Count all six observation slots, including missing receipts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p evidence
-          python3 -B summarize_shadow_clock.py
+          python3 -B summarize_shadow_clock.py --prior-dec07 47494629623
       - uses: actions/upload-artifact@v7
         if: always()
         with:
