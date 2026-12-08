@@ -141,6 +141,27 @@ def preserve_proxy_checkpoint(root, paths, args, target, evidence):
     }, indent=2))
 
 
+def restore_proxy_inputs(root, paths, args, target, checkpoint, expected_receipt):
+    files = [args.index_csv, args.costed_nav_csv, *(paths[name] for name in
+             ("proxy_meta", "proxy_members", "proxy_effective_members", "proxy_turnover", "panel_shadow"))]
+    locations = {origin.resolve().relative_to(root).as_posix(): origin for origin in files}
+    raw = (checkpoint / "receipt.json").read_bytes()
+    receipt = json.loads(raw)
+    if (sha256(raw).hexdigest() != expected_receipt or receipt["target"] != target.isoformat()
+            or receipt["production_writes"] is not False or set(receipt["files"]) != set(locations)
+            or receipt["stage"] != "computed_pending_protected_history_and_receiver_validation"):
+        raise ValueError("Computed proxy checkpoint has an invalid scope or inventory")
+    for name, spec in receipt["files"].items():
+        source = checkpoint / name
+        if source.stat().st_size != spec["bytes"] or sha_file(source) != spec["sha256"]:
+            raise ValueError("Computed proxy checkpoint payload differs: " + name)
+    for name, path in locations.items():
+        if path != args.costed_nav_csv:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(checkpoint / name, path)
+    return len(locations) - 1
+
+
 def rebuild_fixed_archive(root, v20, args, target: date, scratch, evidence, consumed: date):
     from run_top100_v1_6_v1_8_realtime_signals import ensure_static_realtime_inputs
     from scripts import realtime_state_bundle as state
@@ -152,10 +173,19 @@ def rebuild_fixed_archive(root, v20, args, target: date, scratch, evidence, cons
     ensure_static_realtime_inputs(force_refresh=False)
     v20._sync_embedded_base_config()
     base = v20.base_mod
-    args.allow_full_rebuild = True
+    checkpoint = os.environ.get("MICROCAP_PROXY_CHECKPOINT")
+    args.allow_full_rebuild = checkpoint is None
     paths = base.build_output_paths(base.DEFAULT_OUTPUT_PREFIX)
-    print("[realtime-state] phase=build_independently_dated_hedge_panel",flush=True)
-    panel, end = base.build_refreshed_panel_shadow(args, paths, archive_session=target)
+    if checkpoint:
+        import pandas as pd
+        print("[realtime-state] phase=restore_computed_proxy_checkpoint", flush=True)
+        panel, end = paths["panel_shadow"], pd.Timestamp(target)
+        reused = restore_proxy_inputs(root, paths, args, target, Path(checkpoint),
+                                      os.environ["MICROCAP_PROXY_RECEIPT_SHA256"])
+        base.validate_panel_exchange_sessions(pd.read_csv(panel), panel)
+    else:
+        print("[realtime-state] phase=build_independently_dated_hedge_panel",flush=True)
+        panel, end = base.build_refreshed_panel_shadow(args, paths, archive_session=target)
     if end.date()!=target:
         raise ValueError("Native hedge panel does not match the fixed archived session")
     history = protect_archived_hedge_closes(root, scratch, base, panel, consumed)
@@ -168,6 +198,8 @@ def rebuild_fixed_archive(root, v20, args, target: date, scratch, evidence, cons
         raise ValueError("The fixed archive does not contain its exact native scope")
     prior = os.environ.get("MICROCAP_FACTOR_CHECKPOINT")
     restored = None
+    if checkpoint and not prior:
+        raise ValueError("Computed proxy continuation requires the matching factor sources")
     if prior:
         restored = restore_checkpoint(root, scratch, Path(prior), os.environ["MICROCAP_FACTOR_CHECKPOINT_SHA256"],
                                       symbols, target.isoformat())
@@ -181,11 +213,20 @@ def rebuild_fixed_archive(root, v20, args, target: date, scratch, evidence, cons
         else:
             verify_restored_checkpoint(root, restored)
 
-    base.refresh_price_cache_tail = refresh_and_preserve
-    base.ensure_strategy_files.__globals__["refresh_price_cache_tail"] = refresh_and_preserve
-    bind_isolated_process_panels(frequency, evidence)
-    print("[realtime-state] phase=rebuild_fixed_dated_proxy_state",flush=True)
-    base.ensure_strategy_files(args, paths, panel, end)
+    if checkpoint:
+        print("[realtime-state] phase=revalidate_source_lineage_and_recompute_costed_nav", flush=True)
+        refresh_and_preserve(end, args.max_workers)
+        if not base.proxy_meta_matches_execution_model(json.loads(paths["proxy_meta"].read_bytes())):
+            raise ValueError("Computed proxy checkpoint differs from the rebuilt source lineage")
+        base.rebuild_costed_nav_from_proxy_turnover(args, paths, panel, target_end_date=end)
+        (evidence / "proxy-resumed.json").write_text(json.dumps({"reused_inputs": reused,
+            "native_issuer_panels_recomputed": 0, "target": target.isoformat()}, indent=2))
+    else:
+        base.refresh_price_cache_tail = refresh_and_preserve
+        base.ensure_strategy_files.__globals__["refresh_price_cache_tail"] = refresh_and_preserve
+        bind_isolated_process_panels(frequency, evidence)
+        print("[realtime-state] phase=rebuild_fixed_dated_proxy_state",flush=True)
+        base.ensure_strategy_files(args, paths, panel, end)
     history["preserved_legacy_turnover_events"] = protect_legacy_turnover_dates(
         root, scratch, base, paths["proxy_turnover"], panel, consumed)
     (evidence / "protected-source-continuity.json").write_text(json.dumps(history, indent=2))

@@ -113,6 +113,17 @@ def main():
         variables["MICROCAP_FACTOR_CHECKPOINT"] = package
         variables["MICROCAP_FACTOR_CHECKPOINT_SHA256"] = expected_sha
         factor_origin = {**source, "sha256": expected_sha, "bytes": proof["bytes"]}
+    proxy_origin = spec.get("proxy_checkpoint")
+    if proxy_origin:
+        run_id = str(proxy_origin["run"])
+        run = json.loads(gh("run", "view", run_id, "--repo", REPO, "--json", "headSha,status"))
+        if run["headSha"] != proxy_origin["head_sha"] or run["status"] != "completed":
+            raise ValueError("Computed proxy checkpoint is outside the completed isolated replay")
+        proxy = download(run_id, "microcap-shadow-20261207-computed-proxy-checkpoint", temp)
+        if digest(proxy / "receipt.json") != proxy_origin["receipt_sha256"]:
+            raise ValueError("Computed proxy checkpoint receipt differs from the pinned replay")
+        variables["MICROCAP_PROXY_CHECKPOINT"] = proxy
+        variables["MICROCAP_PROXY_RECEIPT_SHA256"] = proxy_origin["receipt_sha256"]
     with Path(os.environ["GITHUB_ENV"]).open("a",encoding="utf-8") as stream:
         for key,value in variables.items():
             stream.write(f"{key}={value}\n")
@@ -125,6 +136,7 @@ def main():
         "official_suspension_run":47752830939,"official_suspension_sha256":SUSPENSION_PROOF_SHA,
         "approved_issuer_packet_sha256":meta["approved_packet_sha256"],
         "ratio_factor_checkpoint": factor_origin,
+        "computed_proxy_checkpoint": proxy_origin,
     },indent=2))
 
 
