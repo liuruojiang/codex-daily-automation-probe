@@ -1,7 +1,7 @@
 {
   "schema": "microcap_local_source_runtime_v1",
   "role": "source_preparation_only",
-  "runtime_sha": "6617954f17d3d94e85f79429ad35a18e269c9fe1",
+  "runtime_sha": "bf14455dbfe8fc8631abd0846e0c7acf1e0ed347",
   "max_candidates": 300,
   "calculation_sources": {
     "scripts/exchange_calendar.py": "8c5f82f72fee80b8ffb5ca381bb894bdf82eeb267678800ba972bf9bad64abcb",
@@ -24,8 +24,20 @@
     "scripts/stock_daily_alternative.py": "95dad1ffa24d13903fe845990afb2e370308ed44284f4428fd900c634a04be7d",
     "scripts/st_notice_boundary_20261207_dec03.py": "a19f34266cd160ca887c7fdeea60adfeef92e5f02ac0d9cdd238c8d90a72dc8a",
     "scripts/scoped_name_capture.py": "0c78e4c6f514c6a58d265c0c839fa071b60d326a0733107bf3a9d78b42f05856",
-    "scripts/st_notice_boundary_review.py": "0c1163ac03aaa5eb8bb08ba2a4604058e1c5d234ccfcd638b9af3a06533e510c",
-    "scripts/st_notice_boundary_20261207_dec02.py": "158497106d00c719625327dfa65dd5ec98578e53283c851e2de99a1332004061"
+    "scripts/st_notice_boundary_review.py": "46317217c6b3947ac4dd1fc20ddc693f5601d2b84ad64a372ac889ef9378ba23",
+    "scripts/st_notice_boundary_20261207_dec02.py": "158497106d00c719625327dfa65dd5ec98578e53283c851e2de99a1332004061",
+    "data/st_notice_boundary_reviews/reviewed_20261208/AN202612021832300828.pdf": "0f953406843a0e4cb21a4dd8c98271c232962b14a14e121c23a911aed967269e",
+    "data/st_notice_boundary_reviews/reviewed_20261208/AN202612021832300828.receipt.json": "7022e5a38d19b9d37774dd7945bb85e4d6868854b9a564f378143a1cb27ae2aa",
+    "data/st_notice_boundary_reviews/reviewed_20261208/AN202612041832379885.pdf": "8392e0df43cffce0c5998a8622d3feff540462f6665162c0ff05e25150ea86e7",
+    "data/st_notice_boundary_reviews/reviewed_20261208/AN202612041832379885.receipt.json": "9ee24755324e16d0e62a3f086ae132a0c80c10a1ed37165d680a5c92a63c3414",
+    "data/st_notice_boundary_reviews/reviewed_20261208/AN202612041832390386.pdf": "b2588ee0b87fe7f2508cecfa2171ef71ed74a3b293ea3a0916a6a13913714942",
+    "data/st_notice_boundary_reviews/reviewed_20261208/AN202612041832390386.receipt.json": "e198c922de4af08e17d58b089a67e5f162c4d1df9c3834e3ba7a563ba29d75b6",
+    "data/st_notice_boundary_reviews/reviewed_20261208/AN202612041832390793.pdf": "910d6c070c2e44813dd5bd524963e0dfa533e0d6cb66fd9b52bc522fd15b4086",
+    "data/st_notice_boundary_reviews/reviewed_20261208/AN202612041832390793.receipt.json": "de617ffb96b818ab37acc4d4d0c9a22e9757ee86ff617b9a138c77040901344a",
+    "data/st_notice_boundary_reviews/reviewed_20261208/AN202612071832450102.pdf": "f88d23db51165bc2e8213d5f16af3c0613f618c8f330d20c0111eedc45706af5",
+    "data/st_notice_boundary_reviews/reviewed_20261208/AN202612071832450102.receipt.json": "04a3098a1737497cea7ef53a7c4944935d3cb59f93c92fbf031ca59d7f0056cf",
+    "data/st_notice_boundary_reviews/reviewed_20261208/registry.json": "0b763d5e5e9b31fda83077ad9d215fbfe9a90cf52e6109b0d31a876dff48a0d9",
+    "scripts/st_notice_boundary_20261208.py": "1f1dd8f87223a97ff3e8dba78ac21c18c0901b90a6f10e864e1b353810543476"
   },
   "formal_deployment_or_seed_activation": false
 }
