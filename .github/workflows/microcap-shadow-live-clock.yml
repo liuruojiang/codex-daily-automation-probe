@@ -1,0 +1,66 @@
+name: Microcap isolated live clock observer
+on:
+  workflow_call:
+    inputs:
+      mode:
+        required: true
+        type: string
+      controller_sha:
+        required: true
+        type: string
+      cron_slot:
+        required: true
+        type: string
+  push:
+    branches: [codex/microcap-shadow-clock-smoke-20261208]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: '1'
+      MPLBACKEND: Agg
+      SHADOW_MODE: ${{ inputs.mode || 'preflight' }}
+      SHADOW_CRON_SLOT: ${{ inputs.cron_slot || 'preflight' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.controller_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: e1e014b9af50eadaa9b52d6f881e3e0855ac4846
+          path: strategy
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/codex-daily-automation-probe
+          ref: 3380b6028db616d4436fa1143d34747b4e1b4a0d
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Set up the exact previously tested dependencies
+        run: |
+          mkdir -p evidence
+          date +'%Y-%m-%dT%H:%M:%S%:z' > evidence/environment-ready.txt
+          python -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46 baostock==0.9.1 requests matplotlib
+      - name: Observe the live clock with no publication or orders
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: TMPDIR="$RUNNER_TEMP" python -B live_shadow_window.py "$SHADOW_MODE" strategy automation evidence
+      - name: Preserve the observation receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-shadow-clock-${{ inputs.mode || 'preflight' }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14

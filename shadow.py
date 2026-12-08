@@ -234,14 +234,16 @@ class Trial:
             "--strategy-sha", LIVE_SHA, "--not-after-date", ANCHOR, "--expected-date", ANCHOR,
             "--current-only", "--out", cp_dir, timeout=180)
         source = read(saved)
-        require(source.get("source") == "published_checkpoint_artifact"
-                and source.get("artifact_id") == CHECKPOINT_ARTIFACT, "Friday checkpoint identity did not match")
+        artifact = source.get("artifact_id")
+        require(source.get("source") == "published_checkpoint_artifact" and type(artifact) is int
+                and (CHECKPOINT_ARTIFACT is None or artifact == CHECKPOINT_ARTIFACT),
+                "Exact previous-session checkpoint identity did not match")
         cp = cp_dir / "checkpoint.json"
         value = read(cp)
         require(value["as_of_date"] == ANCHOR and value["next_trade_date"] == DAY, "Wrong checkpoint session")
         self.py("verify_checkpoint", self.strategy / "scripts/member_period_handoff.py",
                 "verify", "--checkpoint", cp, timeout=120)
-        self.record["checkpoint"] = {"artifact_id": CHECKPOINT_ARTIFACT, "date": ANCHOR, "sha256": digest(cp)}
+        self.record["checkpoint"] = {"artifact_id": artifact, "date": ANCHOR, "sha256": digest(cp)}
         self.save()
         return cp
 
