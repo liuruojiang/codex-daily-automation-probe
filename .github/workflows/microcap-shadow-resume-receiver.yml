@@ -1,0 +1,59 @@
+name: Microcap shadow receiver-only continuation
+on:
+  push:
+    branches: [codex/microcap-shadow-resume-receiver-20261208]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-received-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: "1"
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: 1c67da62445f1252deeffe5e1ed887f8625e2096
+          path: strategy
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/codex-daily-automation-probe
+          ref: 0f31ab856c6c57ab5caa3600e06eeba6815eef47
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Bootstrap the independent receiver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p evidence "$RUNNER_TEMP/pack-source" "$RUNNER_TEMP/pack"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47973635864/attempts/1/jobs" | python -B -c 'import json,sys; jobs=json.load(sys.stdin)["jobs"]; assert any(j["id"]==147165572717 and j["conclusion"]=="success" for j in jobs); assert any(j["id"]==147185177166 and j["conclusion"]=="failure" for j in jobs)'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47973635864/artifacts" | python -B -c 'import json,sys; items=json.load(sys.stdin)["artifacts"]; assert len([i for i in items if i["id"]==16131304923 and not i["expired"]])==1'
+          printf '{"producer_run":47973635864,"producer_job":147165572717,"prior_failed_receiver_job":147185177166,"archive_artifact":16131304923,"producer_recomputed":false}\n' > evidence/resume-handoff.json
+          python -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46 baostock==0.9.1 requests matplotlib
+          gh run download 47973635864 --repo "$GITHUB_REPOSITORY" --name microcap-shadow-20261207-raw-gated-fixed-close-evidence --dir "$RUNNER_TEMP/pack-source"
+          gh run download 47973635864 --repo "$GITHUB_REPOSITORY" --name microcap-shadow-20261207-rebuilt-cold-base --dir "$RUNNER_TEMP/pack"
+          curl --fail --location --max-time 180 --output "$RUNNER_TEMP/original.zip" 'https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261202-1c67da62/microcap-whole-delivery-state-20261202-1c67da62.zip'
+      - name: Restore and validate the cold archive on this separate runner
+        run: |
+          date +'%Y-%m-%dT%H:%M:%S%:z' > evidence/receiver-started-at.txt
+          python -B shadow.py --verify-received-cold strategy automation evidence "$RUNNER_TEMP/pack/rebuilt-cold-base.zip" "$RUNNER_TEMP/pack-source" "$RUNNER_TEMP/original.zip"
+          date +'%Y-%m-%dT%H:%M:%S%:z' > evidence/receiver-finished-at.txt
+      - name: Preserve independent recovery verification
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-shadow-20261208-resumed-receiver
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
