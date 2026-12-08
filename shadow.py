@@ -363,7 +363,7 @@ class Trial:
         self.record["independent_acceptance"] = acceptance
         if fixed_archive:
             self.py("native_dated_repackage", Path(__file__).resolve(), "--pack-cold",
-                    self.strategy, self.automation, self.evidence, timeout=45 * 60)
+                    self.strategy, self.automation, self.evidence, self.scratch, timeout=45 * 60)
             self.record["repacked_base"] = read(self.evidence / "cold-package.json")
         self.record["status"] = "frozen_universe_raw_to_base_rebuilt_and_validated"
 
@@ -553,9 +553,10 @@ def independently_accept_cold(strategy, automation, evidence, scratch):
         "historical_files": parity, "production_writes": False,
     })
 
-def pack_cold_base(strategy, automation, evidence):
+def pack_cold_base(strategy, automation, evidence, scratch):
     import_strategy(strategy, automation)
-    install_cold_share_review()
+    os.chdir(strategy)
+    install_cold_validation_reviews(scratch)
     from scripts.realtime_state_bundle import pack_state
 
     sources = {
@@ -566,11 +567,61 @@ def pack_cold_base(strategy, automation, evidence):
         shutil.copyfile(origin, strategy / relative)
     bundle = Path(os.environ["RUNNER_TEMP"]) / "rebuilt-cold-base.zip"
     payload = pack_state(strategy, bundle, None, extra_files=sources, archive_session=date.fromisoformat(ANCHOR))
-    require(payload["ok"] is True and bundle.is_file(), "Native fixed-date cold packaging failed: " +
-            str(payload.get("errors", [])[:4]))
+    if payload["ok"] is not True or not bundle.is_file():
+        problems = [classify_pack_error(str(error)) for error in payload.get("errors", [])]
+        write(evidence / "cold-package-failure.json", {
+            "ok": False, "archive_session": ANCHOR, "package_exists": bundle.is_file(),
+            "rejected_checks": problems[:40], "error_count": len(problems),
+        })
+        raise RuntimeError("Native fixed-date cold packaging validation failed")
     write(evidence / "cold-package.json", {"ok": True, "archive_session": ANCHOR,
           "scope": "isolated_fixed_dated_base_state_only", "bytes": bundle.stat().st_size,
           "sha256": digest(bundle), "package": bundle.name, "current_signal_ready": False})
+
+
+def classify_pack_error(message):
+    patterns = (
+        ("member_cache", r"^incomplete member cache for transport: ([a-zA-Z0-9_./-]+): (.*)"),
+        ("ranking_cache", r"^ranking universe cache unavailable: ([a-zA-Z0-9_./-]+): (.*)"),
+        ("missing_file", r"^missing required file: ([a-zA-Z0-9_./-]+)$"),
+    )
+    for check, pattern in patterns:
+        match = re.match(pattern, message)
+        if match:
+            result = {"check": check, "relative_cache": match[1]}
+            if match.lastindex == 2:
+                detail = match[2]
+                dates = re.fullmatch(r"raw-price cache ends at (\d{4}-\d{2}-\d{2}), before anchor (\d{4}-\d{2}-\d{2})", detail)
+                if dates:
+                    result.update(reason="stale_close", cache_session=dates[1], archive_session=dates[2])
+                elif "columns" in detail or "invalid cache schema" in detail:
+                    result["reason"] = "invalid_schema"
+                elif "empty" in detail:
+                    result["reason"] = "empty"
+                elif "No such file" in detail:
+                    result["reason"] = "not_found"
+            return result
+    lower = message.lower()
+    for token, check in (
+        ("security metadata lineage", "metadata_lineage"),
+        ("stock return basis", "return_basis"),
+        ("reference summary", "reference_summary"),
+        ("archive daily anchor", "archive_anchor"),
+        ("effective member", "effective_members"),
+        ("raw-price", "raw_prices"),
+        ("share", "share_sources"),
+        ("notice", "notice_sources"),
+    ):
+        if token in lower:
+            return {"check": check}
+    return {"check": "other_native_validation"}
+
+
+def install_cold_validation_reviews(scratch):
+    # Same exact-scope review setup and relative path base as producer verification.
+    from resume_cold_base import install_catalog_review
+    install_catalog_review(scratch)
+    install_cold_share_review()
 
 
 def install_cold_share_review():
@@ -580,7 +631,8 @@ def install_cold_share_review():
 
 def verify_received_cold_package(strategy, automation, evidence, bundle, source_evidence, original):
     import_strategy(strategy, automation)
-    install_cold_share_review()
+    os.chdir(strategy)
+    install_cold_validation_reviews(original.parent)
     from scripts.realtime_state_bundle import restore_state, validate_archive_state, validate_reference_summary
 
     receipt = read(source_evidence / "cold-package.json")
@@ -636,7 +688,7 @@ def main():
     if mode == "--accept-cold":
         return independently_accept_cold(strategy, automation, evidence, Path(sys.argv[5]))
     if mode == "--pack-cold":
-        return pack_cold_base(strategy, automation, evidence)
+        return pack_cold_base(strategy, automation, evidence, Path(sys.argv[5]).resolve())
     if mode == "--verify-received-cold":
         return verify_received_cold_package(strategy, automation, evidence, *(Path(n).resolve() for n in sys.argv[5:]))
     import_strategy(strategy, automation)
