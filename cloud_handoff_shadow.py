@@ -74,6 +74,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--morning", type=Path)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--recovery", action="store_true")
     args = parser.parse_args()
     strategy, automation, out = (p.resolve() for p in (args.strategy, args.automation, args.output))
     day, anchor = args.day, ANCHORS[args.day]
@@ -82,10 +83,14 @@ def main():
             (args.smoke and args.mode != "observe" and current.date().isoformat() == anchor),
             "Outside the fixed shadow trial date")
     if args.mode != "observe" and not args.smoke:
-        require(clock_time(8, 30) <= current.time() < clock_time(12), "Outside morning trial window")
+        if args.recovery:
+            require(args.mode == "icim" and clock_time(12) <= current.time() < clock_time(14, 12),
+                    "Outside the bounded ICIM recovery window")
+        else:
+            require(clock_time(8, 30) <= current.time() < clock_time(12), "Outside morning trial window")
     run = os.environ["GITHUB_RUN_ID"]
     handoff = {"status": "incomplete", "session": day, "anchor": anchor, "source": "cloud",
-               "smoke": args.smoke, "github_run_id": run, "started_at": current.isoformat(),
+               "smoke": args.smoke, "recovery": args.recovery, "github_run_id": run, "started_at": current.isoformat(),
                "sending": "skipped", "production_writes": False, "orders_placed": False}
     out.mkdir(parents=True, exist_ok=True)
     receipt = out / "receipt.json"
@@ -126,6 +131,7 @@ def observe(morning_path, handoff, strategy, automation, scratch, out):
     require(artifact == morning["artifact_id"], "Restored artifact differs from morning handoff")
     require(icim_ledger(strategy, state, anchor) == morning["ledger"], "Ledger differs from morning handoff")
     handoff.update(artifact_id=artifact, ledger=morning["ledger"],
+                   used_afternoon_recovery=morning.get("recovery", False),
                    morning_receipt_sha256=hashlib.sha256(morning_path.read_bytes()).hexdigest())
     due = datetime.combine(date.fromisoformat(day), clock_time(14, 15), ZONE)
     remaining = (due - now()).total_seconds()

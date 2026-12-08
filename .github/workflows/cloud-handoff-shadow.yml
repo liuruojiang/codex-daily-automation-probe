@@ -112,10 +112,23 @@ jobs:
           python-version: '3.11'
       - run: pip install --no-cache-dir -r strategy/requirements-poe-v1.4-server.txt
       - name: Read the morning receipt from cloud storage
+        continue-on-error: true
         uses: actions/download-artifact@v7
         with:
           name: shadow-morning-icim-${{ matrix.day }}
           path: morning
+      - name: Recover only the morning handoff if it is missing or blocked
+        env:
+          DAY: ${{ matrix.day }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -f morning/receipt.json ]] && jq -e '.status == "verified"' morning/receipt.json >/dev/null; then
+            exit 0
+          fi
+          python -B cloud_handoff_shadow.py icim "$DAY" strategy automation morning-recovery --recovery
+          mkdir -p morning evidence
+          cp morning-recovery/receipt.json morning/receipt.json
+          cp morning-recovery/receipt.json evidence/recovered-morning.json
       - name: Reopen the exact ledger, admit only at 14:15, and collect
         env:
           DAY: ${{ matrix.day }}
@@ -127,5 +140,26 @@ jobs:
         with:
           name: shadow-icim-intraday-${{ matrix.day }}
           path: evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  independent-readback:
+    if: github.event.created && github.ref_name == 'codex/cloud-handoff-shadow-20261208' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: shadow-handoff-final-readback
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify original results and externally visible report timing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B verify_cloud_handoff_shadow.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shadow-two-strategy-independent-readback
+          path: readback/
           if-no-files-found: error
           retention-days: 14
