@@ -81,7 +81,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 79475dada352830d5e568b85dd50eac8a350a916
+          ref: 8f5be891983ada78a53d9faee4e2ef05404482e3
           persist-credentials: false
       - name: Count all six observation slots, including missing receipts
         env:
