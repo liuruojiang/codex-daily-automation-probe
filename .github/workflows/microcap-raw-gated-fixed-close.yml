@@ -8,7 +8,7 @@ permissions:
 jobs:
 
   await-factor-checkpoint:
-    if: github.event.created && github.run_attempt == 1
+    if: github.event_name == 'push' && !github.event.created && github.event.before == '61fbc407f6a7efd842ef9164945feba1f8f01a44' && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 190
     steps:
@@ -51,7 +51,7 @@ jobs:
           PY
   diagnose-and-rebuild:
     needs: await-factor-checkpoint
-    if: github.event.created && github.run_attempt == 1
+    if: github.event_name == 'push' && !github.event.created && github.event.before == '61fbc407f6a7efd842ef9164945feba1f8f01a44' && github.run_attempt == 1
     uses: ./.github/workflows/microcap-shadow-job.yml
     with:
       mode: raw
