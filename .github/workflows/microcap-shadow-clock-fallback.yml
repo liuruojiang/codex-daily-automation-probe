@@ -1,0 +1,72 @@
+name: Microcap shadow clock fallback for December 9 and 10
+on:
+  push:
+    branches: [codex/microcap-shadow-clock-fallback-20261208]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fallback:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {test_day: '2026-12-09', mode: intraday, cron: '30 5 8-10 12 *', latest: '14:15:00'}
+          - {test_day: '2026-12-09', mode: close_confirmed, cron: '15 7 8-10 12 *', latest: '16:00:00'}
+          - {test_day: '2026-12-10', mode: intraday, cron: '30 5 8-10 12 *', latest: '14:15:00'}
+          - {test_day: '2026-12-10', mode: close_confirmed, cron: '15 7 8-10 12 *', latest: '16:00:00'}
+    environment: microcap-shadow-fallback-${{ matrix.test_day }}-${{ matrix.mode }}
+    steps:
+      - name: Dispatch only the isolated slot if the original trigger is missing
+        env:
+          TZ: Asia/Shanghai
+          GH_TOKEN: ${{ github.token }}
+          TEST_DAY: ${{ matrix.test_day }}
+          MODE: ${{ matrix.mode }}
+          CRON: ${{ matrix.cron }}
+          LATEST: ${{ matrix.latest }}
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == intraday ]]; then earliest='13:40:00'; else earliest='15:25:00'; fi
+          [[ "$(date +%F)" == "$TEST_DAY" ]]
+          local_now=$(date +%T)
+          [[ "$local_now" > "$earliest" && "$local_now" < "$LATEST" ]]
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/444986598/runs?per_page=50")
+          matches=$(jq --arg day "$TEST_DAY" --arg cron "Microcap shadow clock ($CRON)" \
+            --arg fallback "Microcap shadow clock ($MODE)" \
+            '[.workflow_runs[] | select((.created_at | startswith($day)) and
+            ((.event == "schedule" and .display_title == $cron) or
+             (.event == "workflow_dispatch" and .display_title == $fallback)))] | length' <<< "$runs")
+          if [[ "$matches" -gt 0 ]]; then
+            echo 'An observation was already triggered. Leave its receipt and schedule intact.'
+          else
+            gh workflow run 444986598 --ref main --repo "$GITHUB_REPOSITORY" -f "observation=$MODE"
+          fi
+  final-readback:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: microcap-shadow-fallback-2026-12-10-readback
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read all six original cloud receipts
+        env:
+          TZ: Asia/Shanghai
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$(date +%F)" == '2026-12-10' && "$(date +%T)" > '16:45:00' ]]
+          python3 -B summarize_shadow_clock.py --prior-dec07 47494629623
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: microcap-shadow-independent-final-readback
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
