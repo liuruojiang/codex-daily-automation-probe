@@ -1,0 +1,131 @@
+name: Isolated cloud morning handoff and ICIM intraday
+on:
+  push:
+    branches:
+      - codex/cloud-handoff-shadow-20261208
+      - codex/cloud-handoff-smoke-20261208
+permissions:
+  contents: read
+  actions: read
+env:
+  TZ: Asia/Shanghai
+  PYTHONDONTWRITEBYTECODE: '1'
+  MPLBACKEND: Agg
+  ICIM_REQUIRE_MIGRATION: '1'
+jobs:
+  morning:
+    if: github.event.created && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        day: ['2026-12-09', '2026-12-10']
+        strategy: [microcap, icim]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    environment: ${{ github.ref_name == 'codex/cloud-handoff-smoke-20261208' && 'shadow-handoff-smoke' || format('shadow-handoff-morning-{0}', matrix.day) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: scope
+        env:
+          DAY: ${{ matrix.day }}
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-smoke-* && "$DAY" != '2026-12-09' ]]; then
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v6
+        if: steps.scope.outputs.skip != 'true'
+        with:
+          repository: liuruojiang/codex-daily-automation-probe
+          ref: ${{ matrix.strategy == 'microcap' && '3380b6028db616d4436fa1143d34747b4e1b4a0d' || '4829432b3d35422ecdf22cb07c0bc5bbccc919cb' }}
+          path: automation
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        if: steps.scope.outputs.skip != 'true'
+        with:
+          repository: ${{ matrix.strategy == 'microcap' && 'liuruojiang/microcap' || 'liuruojiang/ic-im-rolling-arbitrage' }}
+          ref: ${{ matrix.strategy == 'microcap' && 'e1e014b9af50eadaa9b52d6f881e3e0855ac4846' || 'b0a4f799722222219820362d8ff44808c2850fe0' }}
+          path: strategy
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        if: steps.scope.outputs.skip != 'true'
+        with:
+          python-version: ${{ matrix.strategy == 'microcap' && '3.14.4' || '3.11' }}
+      - name: Install native dependencies
+        if: steps.scope.outputs.skip != 'true'
+        env:
+          STRATEGY: ${{ matrix.strategy }}
+        run: |
+          if [[ "$STRATEGY" == microcap ]]; then
+            pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 akshare==1.18.46 baostock==0.9.1 requests matplotlib
+          else
+            pip install --no-cache-dir -r strategy/requirements-poe-v1.4-server.txt
+          fi
+      - name: Restore and verify exact previous-session cloud state
+        if: steps.scope.outputs.skip != 'true'
+        env:
+          DAY: ${{ matrix.day }}
+          STRATEGY: ${{ matrix.strategy }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_NAME" == *-smoke-* ]]; then args+=(--smoke); fi
+          python -B cloud_handoff_shadow.py "$STRATEGY" "$DAY" strategy automation evidence "${args[@]}"
+      - name: Preserve the morning handoff receipt
+        if: always() && steps.scope.outputs.skip != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: shadow-morning-${{ matrix.strategy }}-${{ matrix.day }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  icim-intraday:
+    if: github.event.created && github.ref_name == 'codex/cloud-handoff-shadow-20261208' && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        day: ['2026-12-09', '2026-12-10']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: shadow-handoff-intraday-${{ matrix.day }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/codex-daily-automation-probe
+          ref: 4829432b3d35422ecdf22cb07c0bc5bbccc919cb
+          path: automation
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/ic-im-rolling-arbitrage
+          ref: b0a4f799722222219820362d8ff44808c2850fe0
+          path: strategy
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: pip install --no-cache-dir -r strategy/requirements-poe-v1.4-server.txt
+      - name: Read the morning receipt from cloud storage
+        uses: actions/download-artifact@v7
+        with:
+          name: shadow-morning-icim-${{ matrix.day }}
+          path: morning
+      - name: Reopen the exact ledger, admit only at 14:15, and collect
+        env:
+          DAY: ${{ matrix.day }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B cloud_handoff_shadow.py observe "$DAY" strategy automation evidence --morning morning/receipt.json
+      - name: Preserve the observation and its timing
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shadow-icim-intraday-${{ matrix.day }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
