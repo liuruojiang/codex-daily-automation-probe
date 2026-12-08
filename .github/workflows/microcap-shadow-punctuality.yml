@@ -1,0 +1,78 @@
+name: Microcap shadow punctuality trial (December 8 to 10)
+run-name: Microcap shadow clock (${{ github.event.schedule || 'registration check' }})
+on:
+  schedule:
+    - cron: '30 5 8-10 12 *'
+    - cron: '15 7 8-10 12 *'
+    - cron: '45 8 10 12 *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  admit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.slot.outputs.mode }}
+    steps:
+      - name: Admit only the three dated test sessions
+        id: slot
+        env:
+          TZ: Asia/Shanghai
+          EVENT: ${{ github.event_name }}
+          CRON_SLOT: ${{ github.event.schedule }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mode=none
+          day=$(date +%F)
+          if [[ "$EVENT" == 'workflow_dispatch' ]]; then
+            mode=registration_only
+          elif [[ "$day" == '2026-12-08' || "$day" == '2026-12-09' || "$day" == '2026-12-10' ]]; then
+            case "$CRON_SLOT" in
+              '30 5 8-10 12 *') mode=intraday ;;
+              '15 7 8-10 12 *') mode=close_confirmed ;;
+              '45 8 10 12 *') [[ "$day" != '2026-12-10' ]] || mode=summarize ;;
+            esac
+          fi
+          if [[ "$mode" == 'intraday' || "$mode" == 'close_confirmed' ]]; then
+            read -r checkpoint_head checkpoint_result < <(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/runs/47973635864" \
+              --jq '[.head_sha,.conclusion] | @tsv')
+            if [[ "$checkpoint_head" != 'd840afbcc7a4b0124eab446ef18be54f9d928044' || "$checkpoint_result" != 'success' ]]; then
+              echo 'The independent checkpoint recovery drill has not cleared the live test prerequisite.' >&2
+              exit 1
+            fi
+          fi
+          printf 'mode=%s\n' "$mode" | tee -a "$GITHUB_OUTPUT"
+  measure:
+    needs: admit
+    if: needs.admit.outputs.mode == 'intraday' || needs.admit.outputs.mode == 'close_confirmed'
+    uses: liuruojiang/codex-daily-automation-probe/.github/workflows/microcap-shadow-live-clock.yml@ab39985ab866c82075894890483e4e44f2f3bef1
+    with:
+      mode: ${{ needs.admit.outputs.mode }}
+      controller_sha: ab39985ab866c82075894890483e4e44f2f3bef1
+      cron_slot: ${{ github.event.schedule }}
+  summarize:
+    needs: admit
+    if: needs.admit.outputs.mode == 'summarize'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ab39985ab866c82075894890483e4e44f2f3bef1
+          persist-credentials: false
+      - name: Count all six observation slots, including missing receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p evidence
+          python3 -B summarize_shadow_clock.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: microcap-shadow-three-session-summary
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
