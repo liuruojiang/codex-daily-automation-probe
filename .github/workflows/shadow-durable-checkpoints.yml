@@ -1,0 +1,52 @@
+name: Isolated shadow checkpoint retention and restore
+on:
+  push:
+    branches: [codex/shadow-reliability-repair-20261208]
+permissions:
+  contents: read
+concurrency:
+  group: isolated-shadow-retention-dec04
+  cancel-in-progress: false
+jobs:
+  preserve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3
+      - name: Copy the exact earned archive bytes into private recovery storage
+        run: python3 -B durable_shadow_checkpoint.py preserve --out evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shadow-retention-publisher-receipt
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
+  restore:
+    needs: preserve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3
+      - name: Independently restore from release assets with contents read only
+        run: python3 -B durable_shadow_checkpoint.py restore --out evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shadow-retention-independent-receipt
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
