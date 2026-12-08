@@ -1,0 +1,16 @@
+name: Microcap shadow fallback token check
+on:
+  push:
+    branches: [codex/microcap-shadow-fallback-token-smoke-20261208]
+permissions:
+  actions: write
+jobs:
+  confirm-dispatch:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Confirm Actions token can dispatch an isolated registration-only run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run 444986598 --ref main --repo "$GITHUB_REPOSITORY" -f observation=registration_only
