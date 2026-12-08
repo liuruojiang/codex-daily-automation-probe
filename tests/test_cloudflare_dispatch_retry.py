@@ -137,7 +137,7 @@ def test_actual_config_keeps_existing_clocks_and_groups_late_portfolio_checks():
     assert config["name"] == "china-post-close-digests"
     assert len(config["triggers"]["crons"]) == 5
     assert set(config["triggers"]["crons"]) == {
-        "0 8,12 * * MON-FRI", "30,50 9,10,11,12,13 * * MON-FRI",
+        "0 8,12 * * MON-FRI", "30,40,50 9,10,11,12,13 * * MON-FRI",
         "30 23 * * *", "0 1 * * *", "10 7,14 * * MON-FRI",
     }
     assert config["vars"]["SUBA_ENABLED"] == "true"

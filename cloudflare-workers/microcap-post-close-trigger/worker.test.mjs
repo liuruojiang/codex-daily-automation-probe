@@ -206,7 +206,8 @@ test("the valuation cron is disabled until activation and creates one Workflow i
   // Match the first live trigger, which arrived seven seconds into the cron minute.
   await worker.scheduled({ ...controller, scheduledTime: slot + 7_000 }, env, ctx);
   await Promise.all(pending);
-  await worker.scheduled(controller, env, ctx);
+  await worker.scheduled({ ...controller,
+    cron: "30,40,50 9,10,11,12,13 * * MON-FRI", scheduledTime: slot + 10 * 60_000 }, env, ctx);
   await Promise.all(pending);
   assert.deepEqual(calls, [
     { id: "icim-legulegu-valuation-2026-12-08", params: { scheduledTime: slot } },
