@@ -1,0 +1,42 @@
+name: Microcap shadow official Shenzhen listing source check
+on:
+  push:
+    branches: [codex/microcap-shadow-szse-listing-20261208]
+permissions:
+  contents: read
+jobs:
+  official-listing:
+    if: github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --no-cache-dir numpy==2.4.3 pandas==2.3.3 openpyxl
+      - name: Verify official source count and workbook together
+        run: |
+          mkdir -p evidence
+          python3 -B - <<'PY'
+          import json
+          from pathlib import Path
+          from audit_security_master_coverage import direct_exchange
+          evidence = Path("evidence")
+          try:
+              records, digest = direct_exchange(evidence, "SZSE")
+          except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+              (evidence / "source-result.json").write_text(json.dumps({
+                  "status": "unverified", "error": type(error).__name__, "detail": str(error),
+              }) + "\n")
+              raise
+          (evidence / "source-result.json").write_text(json.dumps({
+              "status": "verified", "count": len(records), "sha256": digest,
+          }) + "\n")
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: microcap-shadow-official-szse-listing
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
