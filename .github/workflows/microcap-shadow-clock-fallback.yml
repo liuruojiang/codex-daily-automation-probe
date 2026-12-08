@@ -1,7 +1,7 @@
 name: Microcap shadow clock fallback for December 9 and 10
 on:
   push:
-    branches: [codex/microcap-shadow-clock-fallback-20261208]
+    branches: [codex/microcap-shadow-clock-fallback-v2-20261208]
 permissions:
   contents: read
   actions: read

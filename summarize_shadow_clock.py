@@ -42,7 +42,7 @@ def inspect_run(repo, output, run, day, mode, *, legacy=False):
         candidates = [x for x in artifacts if x["name"] == artifact_name and not x["expired"]]
         require(len(candidates) == 1, "missing_artifact" if not candidates else "ambiguous_artifact")
         artifact = candidates[0]
-        row.update(artifact_id=artifact["id"], artifact_available_utc=artifact["created_at"])
+        row.update(artifact_id=artifact["id"], artifact_created_utc=artifact["created_at"])
         with TemporaryDirectory(prefix="shadow-receipt-", dir=output) as temporary:
             target = Path(temporary) / "payload"
             require(github("run", "download", str(run_id), "--repo", repo, "--name", artifact_name,
@@ -59,8 +59,6 @@ def inspect_run(repo, output, run, day, mode, *, legacy=False):
             row.update(native)
             if not legacy:
                 verify_timing_claim(read_receipt(target / "punctuality.json"), native, day, mode, run_id)
-        artifact_delay, visible = availability(artifact["created_at"], native)
-        row.update(artifact_delay_seconds=artifact_delay, artifact_punctual=visible)
         jobs = json.loads(github("api", root + "/jobs"))["jobs"]
         if legacy:
             label = "intraday-1415 / run" if mode == "intraday" else "close-1600 / run"
@@ -69,6 +67,15 @@ def inspect_run(repo, output, run, day, mode, *, legacy=False):
             observer = [j for j in jobs if j["name"].endswith(" / observe")]
         require(len(observer) == 1, "missing_or_ambiguous_observer")
         row["github_runner_started_at"] = observer[0]["started_at"]
+        step_name = ("Preserve only shadow timing, coverage and identity evidence" if legacy
+                     else "Preserve the observation receipt")
+        uploads = [step for step in observer[0]["steps"] if step["name"] == step_name]
+        require(len(uploads) == 1 and uploads[0]["conclusion"] == "success", "artifact_upload_unverified")
+        uploaded = uploads[0]["completed_at"]
+        available_by = max((artifact["created_at"], uploaded), key=stamp)
+        artifact_delay, visible = availability(available_by, native)
+        row.update(artifact_upload_completed_utc=uploaded, artifact_available_utc=available_by,
+                   artifact_delay_seconds=artifact_delay, artifact_punctual=visible)
         require(observer[0]["conclusion"] == "success" and (legacy or run["conclusion"] == "success"),
                 "github_run_or_observer_failed")
         row["status"] = ("late_native" if not native["punctual"] else
