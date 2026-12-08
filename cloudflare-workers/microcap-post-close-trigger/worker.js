@@ -3,7 +3,8 @@ const ASHARE_REPOSITORY = "liuruojiang/multi-asset-allocation";
 const SUBA_WORKFLOW = "a-share-suba-close.yml";
 const PORTFOLIO_WORKFLOW = "a-share-portfolio-close.yml";
 const LEGACY_SUBA_CRON = "30 9,10 * * MON-FRI";
-const ASHARE_CRON = "30,50 9,10,11,12,13 * * MON-FRI";
+const ASHARE_CRON = "30,40,50 9,10,11,12,13 * * MON-FRI";
+const PREVIOUS_LATE_ASHARE_CRON = "30,50 9,10,11,12,13 * * MON-FRI";
 const REBALANCE_AND_LATE_PORTFOLIO_CRON = "10 7,14 * * MON-FRI";
 const VALUATION_ASHARE_CRON = "30,50 9,10,11,12 * * MON-FRI";
 const PREVIOUS_ASHARE_CRON = "30,50 9,10,12 * * MON-FRI";
@@ -365,10 +366,19 @@ async function startDatedWorkflow(binding, id, scheduledTime) {
 
 function startLeguleguDaily(env, scheduledTime) {
   const slot = new Date(scheduledTime);
-  // Cloudflare may report the event a few seconds into its scheduled minute.
-  slot.setUTCSeconds(0, 0);
+  // All ticks inside the valuation window refer to the original 19:30 Beijing task.
+  slot.setUTCHours(11, 30, 0, 0);
   const date = slot.toISOString().slice(0, 10);
   return startDatedWorkflow(env.ICIM_LEGULEGU_DAILY, "icim-legulegu-valuation-" + date, slot.getTime());
+}
+
+async function checkLeguleguDaily(env, clock) {
+  const day = clock.toISOString().slice(0, 10);
+  const instance = await env.ICIM_LEGULEGU_DAILY.get("icim-legulegu-valuation-" + day);
+  const { status } = await instance.status();
+  if (!["queued", "running", "waiting", "complete"].includes(status)) {
+    throw new Error(`Valuation ${day} has no healthy instance at the close of its dispatch window: ${status ?? "unknown"}`);
+  }
 }
 
 export function closeInstanceId(scheduledTime) {
@@ -385,7 +395,7 @@ function startIcimNav(env, scheduledTime) {
 export default {
   async scheduled(controller, env, ctx) {
     const clock = new Date(controller.scheduledTime);
-    const currentAshare = controller.cron === ASHARE_CRON;
+    const currentAshare = controller.cron === ASHARE_CRON || controller.cron === PREVIOUS_LATE_ASHARE_CRON;
     const valuationAshare = currentAshare || controller.cron === VALUATION_ASHARE_CRON;
     const groupedAshare = valuationAshare || controller.cron === PREVIOUS_ASHARE_CRON;
     if (groupedAshare || controller.cron === LEGACY_SUBA_CRON) {
@@ -393,9 +403,10 @@ export default {
       const minute = clock.getUTCMinutes();
       if ((hour === 9 || hour === 10) && minute === 30 && env.SUBA_ENABLED === "true") {
         ctx.waitUntil(dispatchSuba(env, controller.scheduledTime));
-      } else if (valuationAshare && hour === 11 && minute === 30 &&
+      } else if (valuationAshare && hour === 11 && minute >= 30 && minute <= 50 &&
+                 clock.getUTCDay() >= 1 && clock.getUTCDay() <= 5 &&
                  env.ICIM_LEGULEGU_DAILY_ENABLED === "true") {
-        ctx.waitUntil(startLeguleguDaily(env, controller.scheduledTime));
+        ctx.waitUntil(minute < 50 ? startLeguleguDaily(env, controller.scheduledTime) : checkLeguleguDaily(env, clock));
       } else {
         const earlyPortfolio = groupedAshare && hour === 12 && (minute === 30 || minute === 50);
         const latePortfolio = currentAshare && hour === 13 && minute === 30;
