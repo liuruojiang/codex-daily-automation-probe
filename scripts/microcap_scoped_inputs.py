@@ -10,6 +10,7 @@ import csv
 from datetime import date
 from decimal import Decimal
 import io
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -25,6 +26,9 @@ from microcap_local_due import completed, pool_binding
 SCHEMA = 'microcap_scoped_source_inputs_v1'
 PREFIXES = tuple(CACHE + p + '/' for p in ('prices_raw', 'share_change', 'trade_status', 'share_sources', 'return_basis'))
 MAX_BYTES = 1024 * 1024 * 1024
+# The transport and decompressed evidence have separate limits. Hash the ZIP
+# from disk to leave the former ZIP-buffer budget available to source objects.
+MAX_EXPANDED_BYTES = 2 * MAX_BYTES
 DEC02_CONSUMER = '1c67da62445f1252deeffe5e1ed887f8625e2096'
 DEC04_CONSUMER = 'ad9165fcb2c7f0ef6672cfc9937977262a11eb3f'
 DEC04_CANONICAL_CONSUMER = '47a52c472e0ae847fbe113ffb614ed4a0f2b47d7'
@@ -133,45 +137,48 @@ def export(root, state, target, bundle, pool=None):
 
 def read_bundle(bundle, not_after, expected_sha=None):
     bundle=Path(bundle)
-    if not 0 < bundle.stat().st_size <= MAX_BYTES: raise ValueError('Scoped input archive size is invalid')
-    raw=bundle.read_bytes();digest=sha(raw)
-    if expected_sha is not None and digest!=expected_sha: raise ValueError('Scoped input archive SHA differs')
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        names=archive.namelist()
-        if len(names)!=len(set(names)) or 'manifest.json' not in names: raise ValueError('Duplicate or absent archive manifest')
-        if sum(i.file_size for i in archive.infolist()) > MAX_BYTES: raise ValueError('Scoped input archive expands beyond limit')
-        if archive.getinfo('manifest.json').file_size > 32 * 1024 * 1024:
-            raise ValueError('Scoped input manifest exceeds its size limit')
-        manifest=json.loads(archive.read('manifest.json'))
-        if (manifest.get('schema')!=SCHEMA or manifest.get('runtime_sha') not in SOURCE_RUNTIMES
-                or manifest.get('source_inputs_only') is not True
-                or manifest.get('native_ST_refresh_required_at_consumer') is not True
-                or manifest.get('final_strategy_delivery') is not False):
-            raise ValueError('Scoped input producer identity or scope differs')
-        target=date.fromisoformat(manifest['target'])
-        if target>date.fromisoformat(not_after): raise ValueError('Scoped source inputs are from a future session')
-        symbols=manifest['symbols']
-        if len(symbols)!=300 or len(set(symbols))!=300 or any(not isinstance(s,str) or len(s)!=6 or not s.isascii() or not s.isdigit() for s in symbols):
-            raise ValueError('Scoped archive requires 300 unique issuer codes')
-        if any(not permitted(p) for p in manifest['files']): raise ValueError('Scoped archive contains an unsupported file role')
-        for name in manifest['files']:
-            parts=PurePosixPath(name).parts
-            if parts[1] in ('prices_raw','share_change') and (len(parts)!=3 or Path(parts[2]).stem not in symbols):
-                raise ValueError('Scoped archive writes outside its declared issuers')
-            if parts[1] in ('trade_status','share_sources') and len(parts)==3 and Path(parts[2]).stem.isdigit() and Path(parts[2]).stem not in symbols:
-                raise ValueError('Scoped archive changes another issuer pointer')
-            if parts[1]=='return_basis' and (len(parts)<4 or
-                (Path(parts[3]).stem if parts[2] in ('manifests','prices_adj') else parts[3]) not in symbols):
-                raise ValueError('Return basis writes outside declared issuer scope')
-        if set(manifest.get('evidence',{}))!={'maintenance-evidence/master.csv'}:
-            raise ValueError('Scoped archive master evidence role differs')
-        expected={'manifest.json',*manifest['files'],*manifest['evidence']}
-        if set(names)!=expected: raise ValueError('Undeclared or missing archive entries')
-        bodies={name:archive.read(name) for name in names if name!='manifest.json'}
-        for name,h in {**manifest['files'],**manifest['evidence']}.items():
-            if sha(bodies[name])!=h: raise ValueError('Scoped source object hash differs')
-        if sha(bodies['maintenance-evidence/master.csv'])!=manifest['master_sha256']:
-            raise ValueError('Source master evidence hash differs')
+    with bundle.open('rb') as raw:
+        if not 0 < os.fstat(raw.fileno()).st_size <= MAX_BYTES:
+            raise ValueError('Scoped input archive size is invalid')
+        digest = file_digest(raw, 'sha256').hexdigest()
+        if expected_sha is not None and digest != expected_sha:
+            raise ValueError('Scoped input archive SHA differs')
+        with zipfile.ZipFile(raw) as archive:
+            names=archive.namelist()
+            if len(names)!=len(set(names)) or 'manifest.json' not in names: raise ValueError('Duplicate or absent archive manifest')
+            if sum(i.file_size for i in archive.infolist()) > MAX_EXPANDED_BYTES: raise ValueError('Scoped input archive expands beyond limit')
+            if archive.getinfo('manifest.json').file_size > 32 * 1024 * 1024:
+                raise ValueError('Scoped input manifest exceeds its size limit')
+            manifest=json.loads(archive.read('manifest.json'))
+            if (manifest.get('schema')!=SCHEMA or manifest.get('runtime_sha') not in SOURCE_RUNTIMES
+                    or manifest.get('source_inputs_only') is not True
+                    or manifest.get('native_ST_refresh_required_at_consumer') is not True
+                    or manifest.get('final_strategy_delivery') is not False):
+                raise ValueError('Scoped input producer identity or scope differs')
+            target=date.fromisoformat(manifest['target'])
+            if target>date.fromisoformat(not_after): raise ValueError('Scoped source inputs are from a future session')
+            symbols=manifest['symbols']
+            if len(symbols)!=300 or len(set(symbols))!=300 or any(not isinstance(s,str) or len(s)!=6 or not s.isascii() or not s.isdigit() for s in symbols):
+                raise ValueError('Scoped archive requires 300 unique issuer codes')
+            if any(not permitted(p) for p in manifest['files']): raise ValueError('Scoped archive contains an unsupported file role')
+            for name in manifest['files']:
+                parts=PurePosixPath(name).parts
+                if parts[1] in ('prices_raw','share_change') and (len(parts)!=3 or Path(parts[2]).stem not in symbols):
+                    raise ValueError('Scoped archive writes outside its declared issuers')
+                if parts[1] in ('trade_status','share_sources') and len(parts)==3 and Path(parts[2]).stem.isdigit() and Path(parts[2]).stem not in symbols:
+                    raise ValueError('Scoped archive changes another issuer pointer')
+                if parts[1]=='return_basis' and (len(parts)<4 or
+                    (Path(parts[3]).stem if parts[2] in ('manifests','prices_adj') else parts[3]) not in symbols):
+                    raise ValueError('Return basis writes outside declared issuer scope')
+            if set(manifest.get('evidence',{}))!={'maintenance-evidence/master.csv'}:
+                raise ValueError('Scoped archive master evidence role differs')
+            expected={'manifest.json',*manifest['files'],*manifest['evidence']}
+            if set(names)!=expected: raise ValueError('Undeclared or missing archive entries')
+            bodies={name:archive.read(name) for name in names if name!='manifest.json'}
+            for name,h in {**manifest['files'],**manifest['evidence']}.items():
+                if sha(bodies[name])!=h: raise ValueError('Scoped source object hash differs')
+            if sha(bodies['maintenance-evidence/master.csv'])!=manifest['master_sha256']:
+                raise ValueError('Source master evidence hash differs')
     return manifest,bodies,digest
 
 
