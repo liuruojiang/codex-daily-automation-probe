@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 import re
 import subprocess
@@ -50,7 +50,7 @@ def identify_run(day, listed: dict) -> dict:
             raise ValueError("A valuation run did not match its dated dispatch identity")
         matches.append(run)
     if len(matches) != 1:
-        raise ValueError("Expected exactly one dated production valuation run")
+        raise ValueError(f"Expected one scheduled valuation producer for {day}; found {len(matches)}")
     run = matches[0]
     if (type(run.get("id")) is not int or run["id"] <= 0 or run.get("status") != "completed"
             or run.get("conclusion") != "success" or run.get("run_attempt") != 1):
@@ -89,25 +89,29 @@ def verify_receipt(day, run: dict, receipt: dict, raw: str) -> None:
         raise ValueError("Unrecognized valuation publication disposition")
 
 
+def verification_day(queued: datetime, event: str, expected_date: str = "") -> date:
+    day = queued.date()
+    if queued.time() < publication_window(day)[1].time():
+        if event != "schedule" and not expected_date:
+            raise ValueError("Manual verification before 19:50 requires the last completed slot date")
+        day -= timedelta(days=1)
+        while day.weekday() >= 5:
+            day -= timedelta(days=1)
+    if expected_date and expected_date != day.isoformat():
+        raise ValueError("Explicit verification date differs from the latest elapsed slot")
+    return day
+
+
 def main() -> None:
     watchdog_id = os.environ["GITHUB_RUN_ID"]
     if not watchdog_id.isascii() or not watchdog_id.isdecimal():
         raise ValueError("Malformed watchdog run identity")
     watchdog = gh_json(f"repos/{REPOSITORY}/actions/runs/{watchdog_id}")
     queued = parse_timestamp(watchdog["created_at"])
-    now = datetime.now(BEIJING)
-    day = queued.date()
-    if queued.time() < time(19, 50):
-        if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
-            raise ValueError("Manual verification requires the current Beijing day after 19:50")
-        day -= timedelta(days=1)
-        while day.weekday() >= 5:
-            day -= timedelta(days=1)
+    day = verification_day(queued, watchdog["event"], os.environ.get("EXPECTED_DATE", ""))
     if not completed_session(day, datetime.combine(day, time(20), BEIJING)):
         print(f"IC/IM valuation verification skipped on market closure {day}")
         return
-    if day != now.date():
-        raise ValueError("The publication watchdog missed its Beijing trading day")
     # The 19:30 Beijing slot is 11:30 UTC on the same calendar date.
     endpoint = (f"repos/{REPOSITORY}/actions/workflows/{WORKFLOW}/runs?"
                 f"event=workflow_dispatch&branch=main&created=%3E%3D{day}T11%3A30%3A00Z&per_page=100")
