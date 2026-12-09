@@ -305,7 +305,7 @@ test("receipt handoff requires exact run identity and exactly one active artifac
 });
 
 test("the new clock reserves one durable slot and leaves disabled production paths idle", async () => {
-  const cron = "0,10,20,40,55 2,3,6,12,14 * * MON-FRI";
+  const cron = "0,5,10,15,20,25,40,45,55 1,2,3,6,12,13,14 * * MON-FRI";
   const calls = [];
   const active = { ...env, ICIM_CLOUD_PREPARE_ENABLED: "true", QUANT_CLOUD_SLOT: {
     async create({ id }) {
@@ -323,7 +323,7 @@ test("the new clock reserves one durable slot and leaves disabled production pat
   await scheduled(cron, "2026-12-09T02:10:00Z", active);
   assert.deepEqual(calls, []);
   await scheduled(cron, morning, active);
-  await scheduled(cron, morning, active);
+  await scheduled(cron, "2026-12-09T02:05:00Z", active);
   assert.deepEqual(new Set(calls), new Set(["quant-cloud-prepare-2026-12-09"]));
   assert.equal(quantCloudSlot(Date.parse("2026-12-12T02:00:00Z")), null);
   assert.equal(quantCloudRequests("prepare", active).length, 1);
@@ -345,4 +345,21 @@ test("cloud readback uses the original private workflow without sending or recom
     token: "Bearer fixture-suba",
     body: { ref: "main", inputs: { date: "2026-12-09", readback_closeout: true, readback_slot: "1100" } },
   }]);
+});
+
+test("the 09:00 owner flag selects one source route at the existing clock", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push([new URL(url).pathname, JSON.parse(options.body)]);
+    return new Response(null, { status: 204 });
+  });
+  const clock = "2026-12-09T01:00:00Z";
+  await scheduled("0 1 * * *", clock);
+  assert.equal(requests.filter(([path]) => path.endsWith("microcap-member-maintenance.yml/dispatches")).length, 1);
+  const reserved = [];
+  requests.length = 0;
+  await scheduled("0 1 * * *", clock, { ...env, MICROCAP_CLOUD_SOURCE_ENABLED: "true",
+    QUANT_CLOUD_SLOT: { async create({ id }) { reserved.push(id); } } });
+  assert.deepEqual(reserved, ["quant-cloud-source_prepare-2026-12-09"]);
+  assert.equal(requests.filter(([path]) => path.endsWith("microcap-member-maintenance.yml/dispatches")).length, 0);
 });

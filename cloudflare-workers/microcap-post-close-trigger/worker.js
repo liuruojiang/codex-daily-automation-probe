@@ -27,9 +27,9 @@ const MAX_ATTEMPTS = 3;
 const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 const ICIM_WORKFLOW = "ic-im-v1-4-daily-digest.yml";
 const ICIM_CLOUD_WORKFLOW = "ic-im-v1-4-delivery-readiness.yml";
-const QUANT_CLOUD_CRON = "0,10,20,40,55 2,3,6,12,14 * * MON-FRI";
+const QUANT_CLOUD_CRON = "0,5,10,15,20,25,40,45,55 1,2,3,6,12,13,14 * * MON-FRI";
 const QUANT_CLOUD_SLOTS = Object.freeze({
-  "02:00": "prepare", "03:00": "1100", "03:40": "1140", "06:10": "intraday",
+  "01:00": "source_prepare", "02:00": "prepare", "03:00": "1100", "03:40": "1140", "06:10": "intraday",
   "12:55": "2055", "14:20": "2220",
 });
 const LEGULEGU_SHADOW_WORKFLOW = "icim-legulegu-shadow.yml";
@@ -47,6 +47,9 @@ function dispatchKey(workflow, inputs, scheduledTime) {
     return new Date(scheduledTime).toISOString().slice(0, 10);
   }
   const day = new Date(scheduledTime).toISOString().slice(0, 10);
+  if (workflow === "microcap-member-maintenance.yml" && inputs.task === "source_prepare") {
+    return `microcap-source-prepare-${day}`;
+  }
   if (workflow === ICIM_CLOUD_WORKFLOW) return `icim-${inputs.cloud_phase}-${day}`;
   if (workflow === "microcap-member-daily.yml") {
     if (inputs.cloud_prepare) return `microcap-prepare-${day}`;
@@ -411,6 +414,7 @@ function startIcimNav(env, scheduledTime) {
 export function quantCloudSlot(scheduledTime) {
   if (!Number.isSafeInteger(scheduledTime)) return null;
   const clock = new Date(scheduledTime);
+  if (!Number.isFinite(clock.getTime())) return null;
   const clockText = clock.toISOString();
   const phase = QUANT_CLOUD_SLOTS[clockText.slice(11, 16)];
   if (!phase || clock.getUTCDay() === 0 || clock.getUTCDay() === 6) return null;
@@ -419,6 +423,9 @@ export function quantCloudSlot(scheduledTime) {
 }
 
 export function quantCloudRequests(phase, env) {
+  if (phase === "source_prepare" && env.MICROCAP_CLOUD_SOURCE_ENABLED === "true") {
+    return [["microcap-member-maintenance.yml", { task: "source_prepare" }]];
+  }
   if (phase === "prepare" || phase === "intraday") {
     const preparing = phase === "prepare";
     const requests = [];
@@ -447,9 +454,11 @@ export default {
   async scheduled(controller, env, ctx) {
     const clock = new Date(controller.scheduledTime);
     if (controller.cron === QUANT_CLOUD_CRON) {
-      const slot = quantCloudSlot(controller.scheduledTime);
+      const stamp = controller.scheduledTime;
+      const original = quantCloudSlot(stamp) ? stamp : stamp - 5 * 60_000;
+      const slot = quantCloudSlot(original);
       if (slot && quantCloudRequests(slot.phase, env).length > 0) {
-        ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, slot.id, controller.scheduledTime));
+        ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, slot.id, original));
       }
       return;
     }
@@ -501,7 +510,14 @@ export default {
     if (controller.cron === "0 1 * * *" && env.MEMBER_DAILY_ENABLED === "true") {
       const weekday = new Date(controller.scheduledTime).getUTCDay();
       if (weekday >= 1 && weekday <= 5) {
-        ctx.waitUntil(dispatchWorkflow(env, "microcap-member-maintenance.yml", { task: "maintenance" }, controller.scheduledTime));
+        if (env.MICROCAP_CLOUD_SOURCE_ENABLED === "true") {
+          const slot = quantCloudSlot(controller.scheduledTime);
+          if (slot?.phase === "source_prepare") {
+            ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, slot.id, controller.scheduledTime));
+          }
+        } else {
+          ctx.waitUntil(dispatchWorkflow(env, "microcap-member-maintenance.yml", { task: "maintenance" }, controller.scheduledTime));
+        }
       }
     }
     // Keep both former cron expressions valid during Cloudflare propagation.
