@@ -1,0 +1,48 @@
+name: Microcap candidate evidence continuation
+run-name: ${{ format('Microcap candidate evidence {0}', inputs.candidate_run || github.event.workflow_run.id) }}
+on:
+  workflow_run:
+    workflows: [Microcap Frozen Candidate Acceptance]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        type: string
+        description: 'Resume this exact frozen acceptance run'
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: microcap-candidate-evidence-${{ inputs.candidate_run || github.event.workflow_run.id }}
+  cancel-in-progress: false
+jobs:
+  witness:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ORIGINAL_RUN: ${{ inputs.candidate_run || github.event.workflow_run.id }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Resume the original accepted candidate without duplicating its registration
+        id: witness
+        run: |
+          python -B scripts/read_microcap_cloud_candidate.py --run-id "$ORIGINAL_RUN" --out proposal --register
+          if test -f proposal/candidate-evidence.json; then
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Preserve the exact data for owner review
+        if: steps.witness.outputs.new == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-source-proposal-${{ env.ORIGINAL_RUN }}
+          path: proposal/candidate-evidence.json
+          if-no-files-found: error
+          retention-days: 90
