@@ -495,6 +495,72 @@ export function quantCloudRequests(phase, env) {
   return [];
 }
 
+export function quantReadOnlyRepairSlot(stamp) {
+  if (!Number.isSafeInteger(stamp)) return null;
+  const clock = new Date(stamp);
+  if (clock.getUTCDay() < 1 || clock.getUTCDay() > 5) return null;
+  const day = clock.toISOString().slice(0, 10);
+  const minute = clock.toISOString().slice(11, 16);
+  if (minute === "02:15" || minute === "06:25") {
+    const phase = minute === "02:15" ? "prepare" : "intraday";
+    const original = Date.parse(day + (phase === "prepare" ? "T02:00:00Z" : "T06:10:00Z"));
+    return { phase, original, id: `quant-cloud-verify-${phase}-${day}` };
+  }
+  return null;
+}
+
+export async function repairQuantReadOnly(env, workflow, inputs, slot, now = Date.now()) {
+  const allowed = quantCloudRequests(slot.phase, env).some(([name, accepted]) =>
+    name === workflow && Object.keys(accepted).length === Object.keys(inputs).length &&
+    Object.entries(accepted).every(([key, value]) => inputs[key] === value));
+  if (!allowed || !["microcap-member-daily.yml", ICIM_CLOUD_WORKFLOW].includes(workflow) ||
+      now < slot.original + 13 * 60_000 || now >= slot.original + 35 * 60_000) {
+    throw new Error("Original no-send recovery window or route differs");
+  }
+  const key = dispatchKey(workflow, inputs, slot.original);
+  const { repo, headers } = githubTarget(env, workflow);
+  const api = `https://api.github.com/repos/${repo}/actions`;
+  const query = new URLSearchParams({ event: "workflow_dispatch", branch: "main", per_page: "100",
+    created: ">=" + new Date(slot.original - 60_000).toISOString() });
+  const read = async (url) => {
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
+    if (!response.ok) throw new Error("Original cloud operation could not be read");
+    return response.json();
+  };
+  const data = await read(`${api}/workflows/${workflow}/runs?${query}`);
+  if (!Array.isArray(data.workflow_runs) || data.total_count !== data.workflow_runs.length) {
+    throw new Error("Original no-send run lookup is incomplete");
+  }
+  const title = (workflow === ICIM_CLOUD_WORKFLOW ? "icim-cloud-dispatch:" : "microcap-dispatch:") + key;
+  const matches = data.workflow_runs.filter(run => run.display_title === title);
+  if (matches.length > 1) throw new Error("Ambiguous original no-send run");
+  if (matches.length === 0) {
+    await dispatchWorkflow(env, workflow, inputs, slot.original);
+    return { key, status: "requested_missing_original_once" };
+  }
+  const [run] = matches;
+  if (run.event !== "workflow_dispatch" || run.path !== ".github/workflows/" + workflow ||
+      run.repository?.full_name !== repo || run.head_branch !== "main" || !Number.isSafeInteger(run.id) || run.id < 1 ||
+      !(Date.parse(run.created_at) >= slot.original - 60_000)) {
+    throw new Error("The matched run differs from the original dated dispatch");
+  }
+  const result = { key, run_id: run.id, original_status: run.status, conclusion: run.conclusion };
+  if (run.status !== "completed" || !["startup_failure", "timed_out"].includes(run.conclusion) || run.run_attempt !== 1) {
+    return { ...result, status: "attached_existing_run" };
+  }
+  const artifacts = await read(`${api}/runs/${run.id}/artifacts?per_page=1`);
+  if (artifacts.total_count !== 0) return { ...result, status: "preserve_existing_receipt" };
+  const current = await read(`${api}/runs/${run.id}`);
+  if (current.run_attempt !== 1 || current.status !== "completed" || current.conclusion !== run.conclusion) {
+    return { ...result, status: "original_already_changed" };
+  }
+  const response = await fetch(`${api}/runs/${run.id}/rerun-failed-jobs`, {
+    method: "POST", headers, signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok) throw new Error("Retry was not confirmed. Reconcile the original run before repeating");
+  return { ...result, status: "requested_original_failed_job_once" };
+}
+
 export function dispatchQuantCloudSlot(env, workflow, inputs, scheduledTime) {
   if (!quantCloudSlot(scheduledTime)) throw new Error("Invalid original quant cloud slot");
   return dispatchWorkflow(env, workflow, inputs, scheduledTime);
@@ -505,6 +571,10 @@ export default {
     const clock = new Date(controller.scheduledTime);
     if (controller.cron === QUANT_CLOUD_CRON) {
       const stamp = controller.scheduledTime;
+      const repair = env.QUANT_COLLECTION_RECOVERY_ENABLED === "true" && quantReadOnlyRepairSlot(stamp);
+      if (repair && quantCloudRequests(repair.phase, env).length > 0) {
+        ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, repair.id, stamp));
+      }
       if (env.ICIM_PREOPEN_ENABLED === "true" && env.ICIM_PREOPEN_OWNER === "cloud") {
         const preopen = icimPreopenSlot(stamp);
         if (preopen) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, preopen.id, preopen.scheduledTime));
