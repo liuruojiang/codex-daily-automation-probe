@@ -17,7 +17,7 @@ on:
         default: ''
       task:
         type: choice
-        options: [maintenance, rebalance, rebalance_recovery, scoped_acceptance, scoped_readback, source_notice_readback]
+        options: [maintenance, rebalance, rebalance_recovery, scoped_acceptance, scoped_readback, source_notice_readback, source_prepare]
         default: maintenance
       requested_recovery_date:
         description: 'Exact completed trading session for the local recovery dispatch'
@@ -39,11 +39,11 @@ permissions:
   contents: read
   actions: write
 concurrency:
-  group: ${{ inputs.task == 'scoped_acceptance' && startsWith(inputs.dispatch_key, 'microcap-accept-v1-') && format('microcap-frozen-acceptance:{0}', inputs.dispatch_key) || inputs.task == 'source_notice_readback' && 'microcap-source-notice-readback' || 'microcap-independent-maintenance' }}
+  group: ${{ inputs.task == 'scoped_acceptance' && startsWith(inputs.dispatch_key, 'microcap-accept-v1-') && format('microcap-frozen-acceptance:{0}', inputs.dispatch_key) || (inputs.task == 'source_notice_readback' || inputs.task == 'source_prepare') && 'microcap-source-notice-readback' || 'microcap-independent-maintenance' }}
   cancel-in-progress: false
 jobs:
   maintain:
-    if: inputs.task != 'source_notice_readback'
+    if: inputs.task != 'source_notice_readback' && inputs.task != 'source_prepare'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -200,7 +200,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
   scoped:
-    if: inputs.task != 'maintenance' && inputs.task != 'source_notice_readback'
+    if: inputs.task != 'maintenance' && inputs.task != 'source_notice_readback' && inputs.task != 'source_prepare'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -719,9 +719,9 @@ jobs:
           retention-days: 90
 
   source-notice-readback:
-    if: inputs.task == 'source_notice_readback'
+    if: inputs.task == 'source_notice_readback' || inputs.task == 'source_prepare'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 110
     env:
       GITHUB_TOKEN: ${{ github.token }}
       PYTHONDONTWRITEBYTECODE: '1'
@@ -733,6 +733,18 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.14.4'
+      - name: Admit the original source preparation before restoring the large seed
+        if: inputs.task == 'source_prepare'
+        env:
+          KEY: ${{ inputs.dispatch_key }}
+        run: |
+          day=$(TZ=Asia/Shanghai date +%F)
+          [[ "$KEY" == "microcap-source-prepare-$day" ]]
+          hhmm=$(TZ=Asia/Shanghai date +%H%M)
+          (( 10#$hhmm >= 900 && 10#$hhmm < 1200 ))
+          free=$(df -B1 --output=avail "$RUNNER_TEMP" | tail -1)
+          # 18.24 GB was measured for the isolated original source run, plus the 4 GiB recovery reserve.
+          (( free >= 18240000000 + 4 * 1024 * 1024 * 1024 ))
       - name: Read the exact selected source and accepted whole archive
         id: original
         run: |
@@ -757,8 +769,9 @@ jobs:
                   or scoped['weekly_roster']['sha256'] == ''):
               raise ValueError("The actual main branch has not selected the original paired notice and source assets")
           asset = published_asset(gh_api, pin)
+          Path('selected-scoped-settings.json').write_text(json.dumps(scoped), encoding='utf8')
           for k, v in dict(head=head, reader=scoped['runtime_sha'], date=day, seed_url=seed['url'],
-                           whole_sha=seed['sha256'], stock_sha=pin['sha256'], asset=asset['id'],
+                           whole_sha=seed['sha256'], stock_sha=pin['sha256'], asset=asset['id'], producer=scoped['producer_sha'],
                            binding_sha=sha256(raw).hexdigest()).items():
               print(f'{k}={v}')
           PY
@@ -805,11 +818,47 @@ jobs:
                         market_data_collected=False, mail_sent=False)
           Path('evidence/notice.json').write_text(json.dumps(result, indent=2) + '\n')
           PY
+      - name: Check out the actual scoped source producer
+        if: inputs.task == 'source_prepare'
+        uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: ${{ steps.original.outputs.producer }}
+          path: source-candidate-state/runtime
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*.py
+            /scripts/
+            /data/
+            /.gitattributes
+            /AGENTS.md
+          persist-credentials: false
+      - name: Run the original scoped 300-stock producer and its independent receiver
+        if: inputs.task == 'source_prepare'
+        env:
+          KEY: ${{ inputs.dispatch_key }}
+          STOCK_SHA: ${{ steps.original.outputs.stock_sha }}
+          WHOLE_SHA: ${{ steps.original.outputs.whole_sha }}
+          BINDING_SHA: ${{ steps.original.outputs.binding_sha }}
+        run: |
+          python -B automation/scripts/microcap_scoped_settings.py --config selected-scoped-settings.json \
+            --roster-bundle "$RUNNER_TEMP/morning-roster.zip" > evidence/roster-pointer.json
+          roster_sha=$(python -c 'import json; print(json.load(open("evidence/roster-pointer.json"))["sha256"])')
+          roster_date=$(TZ=Asia/Shanghai date +%F)
+          python -B automation/scripts/microcap_scoped_roster.py restore --bundle "$RUNNER_TEMP/morning-roster.zip" \
+            --sha256 "$roster_sha" --date "$roster_date" --out source-roster
+          python -B automation/scripts/run_microcap_morning_cloud.py --consumer independent-reader \
+            --producer source-candidate-state/runtime --state source-candidate-state \
+            --pool source-roster/latest.json --binding automation/config/microcap_morning_producer_notice.json \
+            --restore evidence/restore.json --out "$RUNNER_TEMP/morning-source-candidate" \
+            --dispatch-key "$KEY" --binding-sha256 "$BINDING_SHA" --stock-sha256 "$STOCK_SHA" --whole-sha256 "$WHOLE_SHA"
       - name: Preserve the independent producer notice readback
         if: always() && steps.original.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-source-notice-readback-${{ steps.original.outputs.date }}
-          path: evidence/
+          name: ${{ inputs.task == 'source_prepare' && inputs.dispatch_key || format('microcap-source-notice-readback-{0}', steps.original.outputs.date) }}
+          path: |
+            evidence/
+            ${{ runner.temp }}/morning-source-candidate/receipt.json
           if-no-files-found: error
           retention-days: 90
