@@ -1,0 +1,17 @@
+{
+  "schema": "microcap_morning_producer_notice_v1",
+  "status": "bound_exact_originals",
+  "target": "2026-12-08",
+  "producer_runtime": "b842c091458f2f6faa16243046366f07028bc9a3",
+  "scope_sha256": "b924d2b4e7507ebdda5640d9f0667164a86d975bf3c32e158e8594d08be0a74f",
+  "source_result_sha256": "1eedcfbf74b256edc17d68596fc980568a88d82c95d9f6e28713471c6b4d8db3",
+  "source_bundle_sha256": "a110a5a85f92cf804ea981f8ccabf82947243fb4d12b6c08bdc65dfc79b731ad",
+  "whole_bundle_sha256": "0271306e6107d65f44b9e68121f78ef9495884119f37b304ec3d3d3e0a91ea38",
+  "whole_manifest_sha256": "88bab126b24652810ff7f4efd5356260c00dfdf2659d866525a2c141fd080fd8",
+  "notice_authority": [
+    ".microcap_index_cache/st_notice_sources/refresh_20261209T010032801027Z_4ec35e199dcf/archive.json",
+    "4697014766c5a856b49c428a0ea21aefa62276dede90e1b546576fb9a615cb68"
+  ],
+  "notice_objects": 33392,
+  "notice_closure_sha256": "d926ab4658da063fcebaea23f14b5de10552c100b0fd97c09e0da99f09448fb2"
+}

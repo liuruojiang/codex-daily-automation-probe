@@ -17,7 +17,7 @@ on:
         default: ''
       task:
         type: choice
-        options: [maintenance, rebalance, rebalance_recovery, scoped_acceptance, scoped_readback]
+        options: [maintenance, rebalance, rebalance_recovery, scoped_acceptance, scoped_readback, source_notice_readback]
         default: maintenance
       requested_recovery_date:
         description: 'Exact completed trading session for the local recovery dispatch'
@@ -39,10 +39,11 @@ permissions:
   contents: read
   actions: write
 concurrency:
-  group: ${{ inputs.task == 'scoped_acceptance' && startsWith(inputs.dispatch_key, 'microcap-accept-v1-') && format('microcap-frozen-acceptance:{0}', inputs.dispatch_key) || 'microcap-independent-maintenance' }}
+  group: ${{ inputs.task == 'scoped_acceptance' && startsWith(inputs.dispatch_key, 'microcap-accept-v1-') && format('microcap-frozen-acceptance:{0}', inputs.dispatch_key) || inputs.task == 'source_notice_readback' && 'microcap-source-notice-readback' || 'microcap-independent-maintenance' }}
   cancel-in-progress: false
 jobs:
   maintain:
+    if: inputs.task != 'source_notice_readback'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -199,7 +200,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
   scoped:
-    if: inputs.task != 'maintenance'
+    if: inputs.task != 'maintenance' && inputs.task != 'source_notice_readback'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -715,4 +716,100 @@ jobs:
             !scoped-source-state/runtime/.microcap_index_cache/**/*.lock
           include-hidden-files: true
           if-no-files-found: warn
+          retention-days: 90
+
+  source-notice-readback:
+    if: inputs.task == 'source_notice_readback'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Read the exact selected source and accepted whole archive
+        id: original
+        run: |
+          python -B - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, sys
+          from pathlib import Path
+          from hashlib import sha256
+          import json
+          sys.path.insert(0, 'automation/scripts')
+          from check_microcap_morning_publication import published_asset, remote_contract
+          from dispatch_microcap_recovery import gh_api
+          raw = Path('automation/config/microcap_morning_producer_notice.json').read_bytes()
+          binding = json.loads(raw)
+          head, host, scoped = remote_contract(gh_api)
+          pin, seed = host['scoped_inputs'], scoped['whole_seed']
+          day = binding['target']
+          if (not scoped['enabled'] or pin['target'] != seed['date'] or pin['target'] != day
+                  or pin['runtime_sha'] != binding['producer_runtime']
+                  or scoped['producer_sha'] != binding['producer_runtime']
+                  or pin['sha256'] != binding['source_bundle_sha256']
+                  or seed['sha256'] != binding['whole_bundle_sha256']
+                  or scoped['weekly_roster']['sha256'] == ''):
+              raise ValueError("The actual main branch has not selected the original paired notice and source assets")
+          asset = published_asset(gh_api, pin)
+          for k, v in dict(head=head, reader=scoped['runtime_sha'], date=day, seed_url=seed['url'],
+                           whole_sha=seed['sha256'], stock_sha=pin['sha256'], asset=asset['id'],
+                           binding_sha=sha256(raw).hexdigest()).items():
+              print(f'{k}={v}')
+          PY
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: ${{ steps.original.outputs.reader }}
+          path: independent-reader
+          persist-credentials: false
+      - name: Install the native receiver dependencies
+        run: python -m pip install numpy==2.4.3 pandas==2.3.3 requests matplotlib akshare==1.18.46 baostock==0.9.1
+      - name: Restore the already accepted whole asset without collecting market data
+        env:
+          READER: ${{ steps.original.outputs.reader }}
+          TARGET: ${{ steps.original.outputs.date }}
+          SEED_URL: ${{ steps.original.outputs.seed_url }}
+          WHOLE_SHA: ${{ steps.original.outputs.whole_sha }}
+        run: |
+          mkdir -p evidence
+          python -B automation/scripts/microcap_scoped_whole_recovery.py             --root independent-reader --bundle "$RUNNER_TEMP/notice-seed.zip" --receipt evidence/restore.json             --runtime-sha "$READER" --not-after-date "$TARGET"             --fallback-url "$SEED_URL" --fallback-sha256 "$WHOLE_SHA"             --exact-release-date "$TARGET" --verify-installed-files
+      - name: Verify the installed producer notice closure and recheck the active owner
+        env:
+          HEAD: ${{ steps.original.outputs.head }}
+          TARGET: ${{ steps.original.outputs.date }}
+          STOCK_SHA: ${{ steps.original.outputs.stock_sha }}
+          WHOLE_SHA: ${{ steps.original.outputs.whole_sha }}
+          SOURCE_ASSET: ${{ steps.original.outputs.asset }}
+          BINDING_SHA: ${{ steps.original.outputs.binding_sha }}
+        run: |
+          python -B automation/scripts/microcap_morning_producer_notice.py verify             --native-root independent-reader --date "$TARGET" --out evidence/notice.json             --whole-sha256 "$WHOLE_SHA" --stock-sha256 "$STOCK_SHA"             --binding automation/config/microcap_morning_producer_notice.json --binding-sha256 "$BINDING_SHA"
+          python -B - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'automation/scripts')
+          from check_microcap_morning_publication import published_asset, remote_contract
+          from dispatch_microcap_recovery import gh_api
+          head, host, scoped = remote_contract(gh_api)
+          asset = published_asset(gh_api, host['scoped_inputs'])
+          if (head != os.environ['HEAD'] or str(asset['id']) != os.environ['SOURCE_ASSET']
+                  or scoped['whole_seed']['sha256'] != os.environ['WHOLE_SHA']):
+              raise ValueError("The selected production revision changed during readback")
+          result = json.loads(Path('evidence/notice.json').read_bytes())
+          result.update(configuration_sha=head, source_asset_id=asset['id'], source_owner=host['owner'],
+                        market_data_collected=False, mail_sent=False)
+          Path('evidence/notice.json').write_text(json.dumps(result, indent=2) + '\n')
+          PY
+      - name: Preserve the independent producer notice readback
+        if: always() && steps.original.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-source-notice-readback-${{ steps.original.outputs.date }}
+          path: evidence/
+          if-no-files-found: error
           retention-days: 90
