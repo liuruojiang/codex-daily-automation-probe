@@ -3,6 +3,7 @@ from datetime import datetime
 from hashlib import sha256
 import json
 from pathlib import Path
+from zipfile import ZipFile
 import subprocess
 import sys
 from zoneinfo import ZoneInfo
@@ -85,3 +86,23 @@ def test_cloud_source_resumes_only_recoverable_native_checkpoint(monkeypatch, tm
             morning.native_maintenance(command, tmp_path, tmp_path, target, scope, receipt, native=execute)
         assert calls == ["maintain"]
         assert receipt["maintenance_attempts"][0]["gaps"] == {"301272": {"share": "ValueError"}}
+
+def test_new_approved_notice_pair_does_not_depend_on_previous_binding(monkeypatch, tmp_path):
+    import microcap_scoped_inputs
+
+    target = "2026-12-09"
+    pin = dict(target=target, runtime_sha="b"*40, producer_commit="c"*40, sha256="d"*64)
+    manifest = dict(target=target, runtime_sha=pin["runtime_sha"], producer_commit=pin["producer_commit"],
+                    scope_sha256="a"*64, producer_context=dict(runtime_sha=pin["runtime_sha"], scope_sha256="a"*64))
+    bundle = tmp_path / "approved-source.zip"
+    with ZipFile(bundle, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+    monkeypatch.setattr(microcap_scoped_inputs, "read_bundle", lambda *args: (manifest, {}, pin["sha256"]))
+    monkeypatch.setattr(notice, "notice_snapshot", lambda *args: (["notice", "f"*64], {"notice": "f"*64}))
+    monkeypatch.setattr(notice, "whole_coverage", lambda *args: "e"*64)
+    bound = notice.bind_approved_pair(tmp_path, target, bundle, pin, "whole.zip", "1"*64)
+    assert bound["status"] == "bound_exact_approved_pair"
+    assert bound["target"] == target and bound["notice_objects"] == 1
+    with pytest.raises(ValueError, match="differs from its formal pointer"):
+        notice.bind_approved_pair(tmp_path, target, bundle, dict(pin, producer_commit="0"*40),
+                                  "whole.zip", "1"*64)

@@ -81,7 +81,7 @@ def native_maintenance(command, out, run, target, scope, receipt, *, native=run_
                                           for stages in gaps.values() for reason in stages.values()))))
             failures.append(dict(attempt=attempt, exit_code=error.returncode,
                                  status=checkpoint.get('status') if checkpoint else 'no_checkpoint',
-                                 gaps=gaps, checkpointed_stages=bool(checkpoint),
+                                 gaps=gaps, checkpointed_stages=bool(checkpoint), retryable=retryable,
                                  automatic_resume=attempt == 1 and retryable))
             if attempt == 2 or not retryable:
                 raise
@@ -100,6 +100,7 @@ def main():
     parser.add_argument('--binding-sha256', required=True)
     parser.add_argument('--stock-sha256', required=True)
     parser.add_argument('--whole-sha256', required=True)
+    parser.add_argument('--resume-checkpoint', action='store_true')
     args = parser.parse_args()
     consumer, producer, state, out = (path.resolve() for path in (args.consumer, args.producer, args.state, args.out))
     if not producer.is_relative_to(state) or consumer.is_relative_to(state) or out.is_relative_to(state):
@@ -111,24 +112,35 @@ def main():
     try:
         archived = json.loads(args.restore.read_bytes())
         if (archived['status'] != 'scoped_whole_restore_verified'
-                or archived['bundle_sha256'] != args.whole_sha256 or archived['seed_date'] >= target):
+                or archived['bundle_sha256'] != args.whole_sha256 or archived['seed_date'] > target):
             raise ValueError('The input was not restored from the exact accepted whole asset')
         seed = archived['seed_date']
         notice = verify(consumer, seed, args.binding, args.binding_sha256, args.stock_sha256, args.whole_sha256)
         value.update(verified_producer_notice=notice)
+        if seed == target:
+            value.update(status='already_approved_and_read_back', source_sha256=args.stock_sha256)
+            return
         # Match the same-day roster before opening the source role, independently
         # of the approved whole archive used to seed the source runtime.
         symbols, scope = pool_binding(state, target, args.pool)
         runtime = validate_runtime(producer, consumer)
         common = ['--root', producer, '--protected-root', consumer, '--state-root', state,
                   '--pool', args.pool.resolve(), '--as-of', target]
-        run_native('bootstrap', [SCRIPTS / 'maintain_microcap_local.py', 'bootstrap', *common], out)
-        with writer_lock(state / 'writer.lock'):
-            import_notice_evidence(consumer, producer, seed)
         run = state / 'runs' / target
-        native_maintenance([SCRIPTS / 'maintain_microcap_local.py', 'run', *common],
-                           out, run, target, scope, value)
-        if not completed(run, producer, target, expected_scope=scope, expected_symbols=symbols):
+        if args.resume_checkpoint:
+            checkpoint = maintenance_checkpoint(run, target, scope)
+            if checkpoint is None or not (state / 'bootstrap.json').is_file():
+                raise ValueError('Private checkpoint is missing its original native journal')
+            value.update(restored_private_checkpoint=True, previous_native_status=checkpoint['status'])
+        else:
+            run_native('bootstrap', [SCRIPTS / 'maintain_microcap_local.py', 'bootstrap', *common], out)
+            with writer_lock(state / 'writer.lock'):
+                import_notice_evidence(consumer, producer, seed)
+        gates = dict(expected_scope=scope, expected_symbols=symbols)
+        if not args.resume_checkpoint or not completed(run, producer, target, **gates):
+            native_maintenance([SCRIPTS / 'maintain_microcap_local.py', 'run', *common],
+                               out, run, target, scope, value)
+        if not completed(run, producer, target, **gates):
             raise ValueError('Candidate did not pass all 903 original native source gates')
         bundle = out / 'sources.zip'
         run_native('export', [SCRIPTS / 'microcap_scoped_inputs.py', 'export', '--root', producer,

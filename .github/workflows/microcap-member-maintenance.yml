@@ -9,6 +9,10 @@ on:
       dispatch_key:
         type: string
         required: true
+      automation_ref:
+        type: string
+        required: false
+        default: ''
   workflow_dispatch:
     inputs:
       dispatch_key:
@@ -721,13 +725,22 @@ jobs:
   source-notice-readback:
     if: inputs.task == 'source_notice_readback' || inputs.task == 'source_prepare'
     runs-on: ubuntu-24.04
-    timeout-minutes: 110
+    timeout-minutes: 165
     env:
       GITHUB_TOKEN: ${{ github.token }}
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
+      - name: Validate the private source caller
+        if: github.repository != 'liuruojiang/codex-daily-automation-probe'
+        env:
+          AUTOMATION_REF: ${{ inputs.automation_ref }}
+        run: |
+          [[ "$GITHUB_REPOSITORY" == "liuruojiang/multi-asset-allocation" ]]
+          [[ "$AUTOMATION_REF" =~ ^[0-9a-f]{40}$ ]]
       - uses: actions/checkout@v6
         with:
+          repository: liuruojiang/codex-daily-automation-probe
+          ref: ${{ inputs.automation_ref || github.sha }}
           path: automation
           persist-credentials: false
       - uses: actions/setup-python@v6
@@ -751,28 +764,21 @@ jobs:
           python -B - <<'PY' >> "$GITHUB_OUTPUT"
           import os, sys
           from pathlib import Path
-          from hashlib import sha256
           import json
           sys.path.insert(0, 'automation/scripts')
           from check_microcap_morning_publication import published_asset, remote_contract
           from dispatch_microcap_recovery import gh_api
-          raw = Path('automation/config/microcap_morning_producer_notice.json').read_bytes()
-          binding = json.loads(raw)
           head, host, scoped = remote_contract(gh_api)
           pin, seed = host['scoped_inputs'], scoped['whole_seed']
-          day = binding['target']
-          if (not scoped['enabled'] or pin['target'] != seed['date'] or pin['target'] != day
-                  or pin['runtime_sha'] != binding['producer_runtime']
-                  or scoped['producer_sha'] != binding['producer_runtime']
-                  or pin['sha256'] != binding['source_bundle_sha256']
-                  or seed['sha256'] != binding['whole_bundle_sha256']
-                  or scoped['weekly_roster']['sha256'] == ''):
-              raise ValueError("The actual main branch has not selected the original paired notice and source assets")
+          if (not scoped['enabled'] or not pin or pin['target'] != seed['date']
+                  or pin['runtime_sha'] != scoped['producer_sha']):
+              raise ValueError("The actual main branch has not approved matching source and whole assets")
           asset = published_asset(gh_api, pin)
           Path('selected-scoped-settings.json').write_text(json.dumps(scoped), encoding='utf8')
-          for k, v in dict(head=head, reader=scoped['runtime_sha'], date=day, seed_url=seed['url'],
-                           whole_sha=seed['sha256'], stock_sha=pin['sha256'], asset=asset['id'], producer=scoped['producer_sha'],
-                           binding_sha=sha256(raw).hexdigest()).items():
+          Path('selected-source-host.json').write_text(json.dumps(host), encoding='utf8')
+          for k, v in dict(head=head, reader=scoped['runtime_sha'], date=pin['target'], seed_url=seed['url'],
+                           whole_sha=seed['sha256'], stock_sha=pin['sha256'], asset=asset['id'],
+                           producer=scoped['producer_sha'], roster_sha=scoped['weekly_roster']['sha256']).items():
               print(f'{k}={v}')
           PY
       - uses: actions/checkout@v6
@@ -792,6 +798,36 @@ jobs:
         run: |
           mkdir -p evidence
           python -B automation/scripts/microcap_scoped_whole_recovery.py             --root independent-reader --bundle "$RUNNER_TEMP/notice-seed.zip" --receipt evidence/restore.json             --runtime-sha "$READER" --not-after-date "$TARGET"             --fallback-url "$SEED_URL" --fallback-sha256 "$WHOLE_SHA"             --exact-release-date "$TARGET" --verify-installed-files
+      - name: Bind the installed notice authority to the current approved pair
+        id: binding
+        env:
+          TARGET: ${{ steps.original.outputs.date }}
+          WHOLE_SHA: ${{ steps.original.outputs.whole_sha }}
+          STOCK_SHA: ${{ steps.original.outputs.stock_sha }}
+        run: |
+          python -B - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, sys
+          from hashlib import sha256
+          from pathlib import Path
+          sys.path[:0] = ['automation/scripts', 'independent-reader']
+          from microcap_morning_producer_notice import bind_approved_pair
+          from microcap_scoped_settings import download_sources
+          from prepare_microcap_local import encode
+          target, stock, whole = (os.environ[k] for k in ('TARGET', 'STOCK_SHA', 'WHOLE_SHA'))
+          original = Path('automation/config/microcap_morning_producer_notice.json').read_bytes()
+          seeded = json.loads(original)
+          if (seeded['target'], seeded['source_bundle_sha256'], seeded['whole_bundle_sha256']) != (target, stock, whole):
+              host_config = Path('selected-source-host.json')
+              host = json.loads(host_config.read_bytes())
+              work = Path(os.environ['RUNNER_TEMP'])
+              source = work / 'notice-pair-stock.zip'
+              download_sources(host_config, source, target)
+              rebased = bind_approved_pair(Path('independent-reader'), target, source,
+                                           host['scoped_inputs'], work / 'notice-seed.zip', whole)
+              original = encode(rebased)
+          Path('evidence/binding.json').write_bytes(original)
+          print('sha256=' + sha256(original).hexdigest())
+          PY
       - name: Verify the installed producer notice closure and recheck the active owner
         env:
           HEAD: ${{ steps.original.outputs.head }}
@@ -799,9 +835,9 @@ jobs:
           STOCK_SHA: ${{ steps.original.outputs.stock_sha }}
           WHOLE_SHA: ${{ steps.original.outputs.whole_sha }}
           SOURCE_ASSET: ${{ steps.original.outputs.asset }}
-          BINDING_SHA: ${{ steps.original.outputs.binding_sha }}
+          BINDING_SHA: ${{ steps.binding.outputs.sha256 }}
         run: |
-          python -B automation/scripts/microcap_morning_producer_notice.py verify             --native-root independent-reader --date "$TARGET" --out evidence/notice.json             --whole-sha256 "$WHOLE_SHA" --stock-sha256 "$STOCK_SHA"             --binding automation/config/microcap_morning_producer_notice.json --binding-sha256 "$BINDING_SHA"
+          python -B automation/scripts/microcap_morning_producer_notice.py verify             --native-root independent-reader --date "$TARGET" --out evidence/notice.json             --whole-sha256 "$WHOLE_SHA" --stock-sha256 "$STOCK_SHA"             --binding evidence/binding.json --binding-sha256 "$BINDING_SHA"
           python -B - <<'PY'
           import json, os, sys
           from pathlib import Path
@@ -833,13 +869,28 @@ jobs:
             /.gitattributes
             /AGENTS.md
           persist-credentials: false
+      - name: Restore only this private run's previous checkpoint
+        id: private_checkpoint
+        if: inputs.task == 'source_prepare' && github.repository == 'liuruojiang/multi-asset-allocation'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            source-candidate-state/runtime/.microcap_index_cache
+            source-candidate-state/runs
+            source-candidate-state/bootstrap.json
+            source-candidate-state/reference-proxy.csv
+          key: morning-source-v1-${{ github.run_id }}-${{ inputs.automation_ref }}-${{ steps.original.outputs.stock_sha }}-${{ steps.original.outputs.whole_sha }}-${{ steps.original.outputs.roster_sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            morning-source-v1-${{ github.run_id }}-${{ inputs.automation_ref }}-${{ steps.original.outputs.stock_sha }}-${{ steps.original.outputs.whole_sha }}-${{ steps.original.outputs.roster_sha }}-
       - name: Run the original scoped 300-stock producer and its independent receiver
+        id: native_source
         if: inputs.task == 'source_prepare'
         env:
           KEY: ${{ inputs.dispatch_key }}
+          PRIVATE_CHECKPOINT: ${{ steps.private_checkpoint.outputs.cache-matched-key }}
           STOCK_SHA: ${{ steps.original.outputs.stock_sha }}
           WHOLE_SHA: ${{ steps.original.outputs.whole_sha }}
-          BINDING_SHA: ${{ steps.original.outputs.binding_sha }}
+          BINDING_SHA: ${{ steps.binding.outputs.sha256 }}
         run: |
           python -B automation/scripts/microcap_scoped_settings.py --config selected-scoped-settings.json \
             --roster-bundle "$RUNNER_TEMP/morning-roster.zip" > evidence/roster-pointer.json
@@ -847,11 +898,23 @@ jobs:
           roster_date=$(TZ=Asia/Shanghai date +%F)
           python -B automation/scripts/microcap_scoped_roster.py restore --bundle "$RUNNER_TEMP/morning-roster.zip" \
             --sha256 "$roster_sha" --date "$roster_date" --out source-roster
+          resume=()
+          if [[ -n "$PRIVATE_CHECKPOINT" ]]; then resume+=(--resume-checkpoint); fi
           python -B automation/scripts/run_microcap_morning_cloud.py --consumer independent-reader \
             --producer source-candidate-state/runtime --state source-candidate-state \
-            --pool source-roster/latest.json --binding automation/config/microcap_morning_producer_notice.json \
+            --pool source-roster/latest.json --binding evidence/binding.json \
             --restore evidence/restore.json --out "$RUNNER_TEMP/morning-source-candidate" \
-            --dispatch-key "$KEY" --binding-sha256 "$BINDING_SHA" --stock-sha256 "$STOCK_SHA" --whole-sha256 "$WHOLE_SHA"
+            --dispatch-key "$KEY" --binding-sha256 "$BINDING_SHA" --stock-sha256 "$STOCK_SHA" --whole-sha256 "$WHOLE_SHA" "${resume[@]}"
+      - name: Save the current native checkpoint only to the private caller
+        if: always() && inputs.task == 'source_prepare' && github.repository == 'liuruojiang/multi-asset-allocation' && (steps.native_source.outcome == 'success' || steps.native_source.outcome == 'failure') && hashFiles('source-candidate-state/bootstrap.json') != '' && hashFiles('source-candidate-state/runs/*/progress.json', 'source-candidate-state/runs/*/result.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            source-candidate-state/runtime/.microcap_index_cache
+            source-candidate-state/runs
+            source-candidate-state/bootstrap.json
+            source-candidate-state/reference-proxy.csv
+          key: morning-source-v1-${{ github.run_id }}-${{ inputs.automation_ref }}-${{ steps.original.outputs.stock_sha }}-${{ steps.original.outputs.whole_sha }}-${{ steps.original.outputs.roster_sha }}-${{ github.run_attempt }}
       - name: Preserve the independent producer notice readback
         if: always() && steps.original.outcome == 'success'
         uses: actions/upload-artifact@v7

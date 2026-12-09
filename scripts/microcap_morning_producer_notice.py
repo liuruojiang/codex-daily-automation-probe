@@ -105,12 +105,35 @@ def bind(root, state, target, stock_bundle, whole_bundle, whole_sha):
                 notice_objects=len(objects), notice_closure_sha256=closure_hash(objects))
 
 
+def bind_approved_pair(root, target, stock_bundle, stock_pin, whole_bundle, whole_sha):
+    from microcap_scoped_inputs import read_bundle
+
+    manifest, _, stock_sha = read_bundle(stock_bundle, target, stock_pin['sha256'])
+    context = manifest['producer_context']
+    if (manifest['target'] != target or stock_pin['target'] != target
+            or manifest['runtime_sha'] != stock_pin['runtime_sha']
+            or context['runtime_sha'] != stock_pin['runtime_sha']
+            or manifest['producer_commit'] != stock_pin['producer_commit']
+            or manifest['scope_sha256'] != context['scope_sha256']):
+        raise ValueError('Approved stock archive identity differs from its formal pointer')
+    authority, objects = notice_snapshot(root, target)
+    manifest_sha = whole_coverage(whole_bundle, whole_sha, objects)
+    with ZipFile(stock_bundle) as archive:
+        _, stock_manifest_sha = archive_manifest(archive, 'manifest.json')
+    return dict(schema=SCHEMA, status='bound_exact_approved_pair', target=target,
+                producer_runtime=manifest['runtime_sha'], scope_sha256=manifest['scope_sha256'],
+                stock_manifest_sha256=stock_manifest_sha, source_bundle_sha256=stock_sha,
+                whole_bundle_sha256=whole_sha, whole_manifest_sha256=manifest_sha,
+                notice_authority=authority, notice_objects=len(objects),
+                notice_closure_sha256=closure_hash(objects))
+
+
 def verify(root, target, binding_file, binding_sha, stock_sha, whole_sha):
     raw = Path(binding_file).read_bytes()
     if sha(raw) != checked_digest(binding_sha):
         raise ValueError('Producer notice binding SHA-256 differs')
     value = json.loads(raw)
-    if (value['schema'] != SCHEMA or value['status'] != 'bound_exact_originals'
+    if (value['schema'] != SCHEMA or value['status'] not in ('bound_exact_originals', 'bound_exact_approved_pair')
             or value['target'] != target or value['source_bundle_sha256'] != checked_digest(stock_sha)
             or value['whole_bundle_sha256'] != checked_digest(whole_sha)):
         raise ValueError('Producer notice binding refers to a different date or original asset')
