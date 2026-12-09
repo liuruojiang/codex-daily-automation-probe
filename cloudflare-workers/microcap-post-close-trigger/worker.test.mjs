@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("./worker.js", import.meta.url));
-const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt, dispatchQuantCloudSlot, quantCloudSlot, quantCloudRequests, icimPreopenSlot, dispatchIcimPreopen } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt, dispatchQuantCloudSlot, quantCloudSlot, quantCloudRequests, icimPreopenSlot, dispatchIcimPreopen, quantReadOnlyRepairSlot, repairQuantReadOnly } = await import("data:text/javascript;base64," + source.toString("base64"));
 
 const SUBA_PATH = "/repos/liuruojiang/multi-asset-allocation/actions/";
 const SUBA_CRON = "30 9,10 * * MON-FRI";
@@ -459,4 +459,58 @@ test("the activated morning producer uses its existing private owner and exact d
     authorization: "Bearer fixture-suba",
     body: { ref: "main", inputs: { session: "2026-12-09", mode: "source_prepare" } },
   }]);
+});
+
+test("Cloud recovery requests only a missing original no-send route", async (t) => {
+  const stamp = Date.parse("2026-12-10T06:25:02Z");
+  const slot = quantReadOnlyRepairSlot(stamp);
+  const bindings = { ...env, ICIM_CLOUD_INTRADAY_ENABLED: "true" };
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    if (request.method === "POST") {
+      posts.push([url, JSON.parse(request.body)]);
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ total_count: 0, workflow_runs: [] });
+  });
+  const [[workflow, inputs]] = quantCloudRequests(slot.phase, bindings);
+  assert.equal((await repairQuantReadOnly(bindings, workflow, inputs, slot, stamp)).status,
+    "requested_missing_original_once");
+  assert.deepEqual(posts, [[`https://api.github.com/repos/liuruojiang/codex-daily-automation-probe/actions/workflows/${workflow}/dispatches`, {
+    ref: "main", inputs: { cloud_phase: "intraday", dispatch_key: "icim-intraday-2026-12-10" },
+  }]]);
+  await assert.rejects(repairQuantReadOnly(bindings, "ic-im-v1-4-daily-digest.yml",
+    { preopen: true }, slot, stamp), /no-send/);
+});
+
+test("Cloud recovery preserves an incomplete receipt and only retries one original infrastructure failure", async (t) => {
+  const stamp = Date.parse("2026-12-10T02:15:00Z");
+  const slot = quantReadOnlyRepairSlot(stamp);
+  const bindings = { ...env, MICROCAP_CLOUD_PREPARE_ENABLED: "true" };
+  const [[workflow, inputs]] = quantCloudRequests(slot.phase, bindings);
+  const run = { id: 81, run_attempt: 1, status: "completed", conclusion: "timed_out",
+    display_title: "microcap-dispatch:microcap-prepare-2026-12-10", event: "workflow_dispatch",
+    head_branch: "main", path: ".github/workflows/" + workflow, created_at: "2026-12-10T02:00:05Z",
+    repository: { full_name: "liuruojiang/codex-daily-automation-probe" } };
+  let assets = 1;
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    if (request.method === "POST") {
+      posts.push(url);
+      run.run_attempt = 2;
+      return new Response(null, { status: 201 });
+    }
+    if (url.includes("/workflows/")) return Response.json({ total_count: 1, workflow_runs: [run] });
+    if (url.includes("/artifacts")) return Response.json({ total_count: assets });
+    return Response.json(run);
+  });
+  assert.equal((await repairQuantReadOnly(bindings, workflow, inputs, slot, stamp)).status,
+    "preserve_existing_receipt");
+  assets = 0;
+  assert.equal((await repairQuantReadOnly(bindings, workflow, inputs, slot, stamp)).status,
+    "requested_original_failed_job_once");
+  assert.equal((await repairQuantReadOnly(bindings, workflow, inputs, slot, stamp)).status,
+    "attached_existing_run");
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], /\/runs\/81\/rerun-failed-jobs$/);
 });
