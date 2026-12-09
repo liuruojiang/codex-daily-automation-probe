@@ -2,6 +2,7 @@ const REPOSITORY = "liuruojiang/codex-daily-automation-probe";
 const ASHARE_REPOSITORY = "liuruojiang/multi-asset-allocation";
 const SUBA_WORKFLOW = "a-share-suba-close.yml";
 const PORTFOLIO_WORKFLOW = "a-share-portfolio-close.yml";
+const PRIVATE_SOURCE_WORKFLOW = "microcap-source-checkpoint.yml";
 const LEGACY_SUBA_CRON = "30 9,10 * * MON-FRI";
 const ASHARE_CRON = "30,40,50 9,10,11,12,13 * * MON-FRI";
 const PREVIOUS_LATE_ASHARE_CRON = "30,50 9,10,11,12,13 * * MON-FRI";
@@ -42,7 +43,7 @@ function dispatchKey(workflow, inputs, scheduledTime) {
     const beijing = new Date(scheduledTime + 8 * 60 * 60 * 1000);
     return `etf-${beijing.toISOString().slice(0, 10)}`;
   }
-  if (workflow === SUBA_WORKFLOW || workflow === PORTFOLIO_WORKFLOW) {
+  if ([SUBA_WORKFLOW, PORTFOLIO_WORKFLOW, PRIVATE_SOURCE_WORKFLOW].includes(workflow)) {
     // All A-share close slots share the same UTC and Beijing calendar date.
     return new Date(scheduledTime).toISOString().slice(0, 10);
   }
@@ -68,7 +69,7 @@ function dispatchKey(workflow, inputs, scheduledTime) {
 }
 
 function githubTarget(env, workflow) {
-  const ashare = workflow === SUBA_WORKFLOW || workflow === PORTFOLIO_WORKFLOW;
+  const ashare = [SUBA_WORKFLOW, PORTFOLIO_WORKFLOW, PRIVATE_SOURCE_WORKFLOW].includes(workflow);
   const token = ashare ? env.ASHARE_GITHUB_TOKEN : env.GITHUB_TOKEN;
   if (!token) throw new Error(`Missing ${ashare ? "ASHARE_GITHUB_TOKEN" : "GITHUB_TOKEN"} secret`);
   return {
@@ -92,6 +93,7 @@ async function reconcileDispatch(env, workflow, key, scheduledTime, inputs) {
     : workflow === SUBA_WORKFLOW ? `Sub-A same-session recovery ${key}`
     : workflow === PORTFOLIO_WORKFLOW && inputs.deliver_suba ? `Sub-A mail delivery ${key}`
     : workflow === PORTFOLIO_WORKFLOW && inputs.readback_closeout ? `Microcap and ICIM closeout ${key} ${inputs.readback_slot}`
+    : workflow === PRIVATE_SOURCE_WORKFLOW ? `Microcap private source source_prepare ${key}`
     : workflow === ICIM_CLOUD_WORKFLOW ? `icim-cloud-dispatch:${key}`
     : workflow === PORTFOLIO_WORKFLOW ? `A-share portfolio delivery ${key}`
     : `${workflow === ICIM_WORKFLOW ? "icim" : "microcap"}-dispatch:${key}`;
@@ -133,6 +135,8 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
     inputs = inputs.readback_closeout
       ? { date: key, readback_closeout: true, readback_slot: inputs.readback_slot }
       : { date: key, [inputs.deliver_suba ? "deliver_suba" : "deliver_portfolio"]: true };
+  } else if (workflow === PRIVATE_SOURCE_WORKFLOW) {
+    inputs = { session: key, mode: "source_prepare" };
   } else if (key) {
     inputs = { ...inputs, dispatch_key: key };
   }
@@ -470,7 +474,7 @@ export function quantCloudSlot(scheduledTime) {
 
 export function quantCloudRequests(phase, env) {
   if (phase === "source_prepare" && env.MICROCAP_CLOUD_SOURCE_ENABLED === "true") {
-    return [["microcap-member-maintenance.yml", { task: "source_prepare" }]];
+    return [[PRIVATE_SOURCE_WORKFLOW, {}]];
   }
   if (phase === "prepare" || phase === "intraday") {
     const preparing = phase === "prepare";

@@ -443,3 +443,20 @@ test("preopen attaches to the exact run and fails closed on ambiguous or incompl
   await dispatchIcimPreopen(bindings, slot, slot.scheduledTime + 10000);
   assert.deepEqual(posts, [{ ref: "main", inputs: { preopen: true, dispatch_key: slot.id } }]);
 });
+
+test("the activated morning producer uses its existing private owner and exact dated input", async (t) => {
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    posts.push({ url, authorization: request.headers.Authorization, body: JSON.parse(request.body) });
+    return new Response(null, { status: 204 });
+  });
+  const stamp = Date.parse("2026-12-09T01:00:00Z");
+  const bindings = { ...env, MICROCAP_CLOUD_SOURCE_ENABLED: "true" };
+  const [[workflow, inputs]] = quantCloudRequests(quantCloudSlot(stamp).phase, bindings);
+  await dispatchQuantCloudSlot(bindings, workflow, inputs, stamp);
+  assert.deepEqual(posts, [{
+    url: "https://api.github.com/repos/liuruojiang/multi-asset-allocation/actions/workflows/microcap-source-checkpoint.yml/dispatches",
+    authorization: "Bearer fixture-suba",
+    body: { ref: "main", inputs: { session: "2026-12-09", mode: "source_prepare" } },
+  }]);
+});
