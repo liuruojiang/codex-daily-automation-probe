@@ -915,6 +915,39 @@ jobs:
             source-candidate-state/bootstrap.json
             source-candidate-state/reference-proxy.csv
           key: morning-source-v1-${{ github.run_id }}-${{ inputs.automation_ref }}-${{ steps.original.outputs.stock_sha }}-${{ steps.original.outputs.whole_sha }}-${{ steps.original.outputs.roster_sha }}-${{ github.run_attempt }}
+      - name: Verify the prepared source archive before private transfer
+        id: private_source_bundle
+        if: inputs.task == 'source_prepare' && github.repository == 'liuruojiang/multi-asset-allocation' && steps.native_source.outcome == 'success'
+        env:
+          ORIGINAL_KEY: ${{ inputs.dispatch_key }}
+        run: |
+          python -B - <<'PY' >> "$GITHUB_OUTPUT"
+          from hashlib import file_digest
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP']) / 'morning-source-candidate'
+          receipt = json.loads((root / 'receipt.json').read_bytes())
+          if receipt['dispatch_key'] != os.environ['ORIGINAL_KEY']:
+              raise ValueError('The candidate source belongs to a different original slot')
+          if receipt['status'] == 'verified_cloud_source_candidate':
+              with (root / 'sources.zip').open('rb') as stream:
+                  if file_digest(stream, 'sha256').hexdigest() != receipt['source_sha256']:
+                      raise ValueError('The independently verified candidate source archive changed')
+              print('ready=true')
+          elif receipt['status'] != 'already_approved_and_read_back':
+              raise ValueError('The private archive is missing its native receiver proof')
+          PY
+      - name: Transfer the exact verified candidate inside the private repository
+        if: steps.private_source_bundle.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.dispatch_key }}-candidate-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/morning-source-candidate/sources.zip
+            ${{ runner.temp }}/morning-source-candidate/receipt.json
+            ${{ runner.temp }}/morning-source-candidate/independent-source-readback.log
+          if-no-files-found: error
+          retention-days: 30
       - name: Preserve the independent producer notice readback
         if: always() && steps.original.outcome == 'success'
         uses: actions/upload-artifact@v7
