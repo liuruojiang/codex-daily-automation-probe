@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("./worker.js", import.meta.url));
-const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt, dispatchQuantCloudSlot, quantCloudSlot, quantCloudRequests } = await import("data:text/javascript;base64," + source.toString("base64"));
 
 const SUBA_PATH = "/repos/liuruojiang/multi-asset-allocation/actions/";
 const SUBA_CRON = "30 9,10 * * MON-FRI";
@@ -302,4 +302,47 @@ test("receipt handoff requires exact run identity and exactly one active artifac
   run.display_title = "wrong";
   await assert.rejects(requireLeguleguDailyReceipt(env, 456, date, released), /did not complete/);
   assert.ok(reads.every((method) => method === "GET"));
+});
+
+test("the new clock reserves one durable slot and leaves disabled production paths idle", async () => {
+  const cron = "0,10,20,40,55 2,3,6,12,14 * * MON-FRI";
+  const calls = [];
+  const active = { ...env, ICIM_CLOUD_PREPARE_ENABLED: "true", QUANT_CLOUD_SLOT: {
+    async create({ id }) {
+      calls.push(id);
+      if (calls.length > 1) throw new Error("existing instance");
+    },
+    async get(id) {
+      assert.equal(id, "quant-cloud-prepare-2026-12-09");
+      return { status: async () => ({ status: "running" }) };
+    },
+  } };
+  const morning = "2026-12-09T02:00:00Z";
+  await scheduled(cron, morning, env);
+  assert.deepEqual(calls, []);
+  await scheduled(cron, "2026-12-09T02:10:00Z", active);
+  assert.deepEqual(calls, []);
+  await scheduled(cron, morning, active);
+  await scheduled(cron, morning, active);
+  assert.deepEqual(new Set(calls), new Set(["quant-cloud-prepare-2026-12-09"]));
+  assert.equal(quantCloudSlot(Date.parse("2026-12-12T02:00:00Z")), null);
+  assert.equal(quantCloudRequests("prepare", active).length, 1);
+});
+
+test("cloud readback uses the original private workflow without sending or recomputing", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push({ path: new URL(url).pathname, token: options.headers.Authorization,
+      body: JSON.parse(options.body) });
+    return new Response(null, { status: 204 });
+  });
+  const bindings = { ...env, MICROCAP_CLOUD_CLOSEOUT_ENABLED: "true" };
+  const stamp = Date.parse("2026-12-09T03:00:00Z");
+  const [[workflow, inputs]] = quantCloudRequests("1100", bindings);
+  await dispatchQuantCloudSlot(bindings, workflow, inputs, stamp);
+  assert.deepEqual(requests, [{
+    path: SUBA_PATH + "workflows/a-share-portfolio-close.yml/dispatches",
+    token: "Bearer fixture-suba",
+    body: { ref: "main", inputs: { date: "2026-12-09", readback_closeout: true, readback_slot: "1100" } },
+  }]);
 });

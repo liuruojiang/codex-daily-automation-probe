@@ -1,7 +1,7 @@
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
 import { runNavContinuation } from "./icim-nav-continuation.js";
-import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow, requireLeguleguDailyReceipt } from "./worker.js";
+import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow, requireLeguleguDailyReceipt, quantCloudSlot, quantCloudRequests, dispatchQuantCloudSlot } from "./worker.js";
 
 const DISPATCH_KEY = "icim-legulegu-shadow-20261207";
 const INSTANCE = DISPATCH_KEY + "-r2";
@@ -75,4 +75,27 @@ export class IcimFix12Nav extends WorkflowEntrypoint {
   }
 }
 
+export class QuantCloudSlot extends WorkflowEntrypoint {
+  async run(event, step) {
+    const stamp = event.payload?.scheduledTime;
+    const slot = quantCloudSlot(stamp);
+    if (!slot || event.instanceId !== slot.id) {
+      throw new NonRetryableError("Invalid original quant cloud slot identity");
+    }
+    const requests = quantCloudRequests(slot.phase, this.env);
+    const outcomes = await Promise.allSettled(requests.map(([workflow, inputs]) =>
+      step.do("Dispatch original " + workflow, { retries: { limit: 0, delay: "1 second" }, timeout: "2 minutes" },
+        async () => {
+          const now = Date.now();
+          if (now < stamp || now >= stamp + 8 * 60_000) {
+            throw new NonRetryableError("Original quant cloud dispatch window has expired");
+          }
+          await dispatchQuantCloudSlot(this.env, workflow, inputs, stamp);
+          return { workflow, ...slot, accepted_at: new Date().toISOString() };
+        })));
+    const errors = outcomes.filter(value => value.status === "rejected");
+    if (errors.length) throw new AggregateError(errors.map(error => error.reason), "Original quant cloud slot needs reconciliation");
+    return outcomes.map(value => value.value);
+  }
+}
 export default worker;

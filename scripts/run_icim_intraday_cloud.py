@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from time import sleep
 import subprocess
 import sys
 from zoneinfo import ZoneInfo
@@ -87,6 +88,12 @@ def main():
         ledger = check_ledger(root, state, args.anchor)
         value.update(ledger=ledger, status='ledger_verified')
         if args.phase == 'intraday':
+            current = datetime.now(BEIJING)
+            admit = current.replace(hour=14, minute=15, second=0, microsecond=0)
+            if current.date().isoformat() != args.session or (admit - current).total_seconds() > 600:
+                raise ValueError('IC/IM cloud preparation is outside the current intraday slot')
+            while (remaining := (admit - datetime.now(BEIJING)).total_seconds()) > 0:
+                sleep(min(remaining, 15))
             start = datetime.now(BEIJING)
             if start.date().isoformat() != args.session or not time(14, 15) <= start.time() < time(15):
                 raise ValueError('IC/IM native collection is outside the authorized intraday window')

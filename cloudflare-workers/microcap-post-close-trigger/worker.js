@@ -26,6 +26,12 @@ const INPUTS_BY_WORKFLOW = {
 const MAX_ATTEMPTS = 3;
 const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 const ICIM_WORKFLOW = "ic-im-v1-4-daily-digest.yml";
+const ICIM_CLOUD_WORKFLOW = "ic-im-v1-4-delivery-readiness.yml";
+const QUANT_CLOUD_CRON = "0,10,20,40,55 2,3,6,12,14 * * MON-FRI";
+const QUANT_CLOUD_SLOTS = Object.freeze({
+  "02:00": "prepare", "03:00": "1100", "03:40": "1140", "06:10": "intraday",
+  "12:55": "2055", "14:20": "2220",
+});
 const LEGULEGU_SHADOW_WORKFLOW = "icim-legulegu-shadow.yml";
 const LEGULEGU_DAILY_WORKFLOW = "icim-legulegu-daily.yml";
 
@@ -39,6 +45,12 @@ function dispatchKey(workflow, inputs, scheduledTime) {
   if (workflow === SUBA_WORKFLOW || workflow === PORTFOLIO_WORKFLOW) {
     // All A-share close slots share the same UTC and Beijing calendar date.
     return new Date(scheduledTime).toISOString().slice(0, 10);
+  }
+  const day = new Date(scheduledTime).toISOString().slice(0, 10);
+  if (workflow === ICIM_CLOUD_WORKFLOW) return `icim-${inputs.cloud_phase}-${day}`;
+  if (workflow === "microcap-member-daily.yml") {
+    if (inputs.cloud_prepare) return `microcap-prepare-${day}`;
+    if (inputs.publication_mode === "realtime") return `microcap-intraday-${day}`;
   }
   if (workflow === ICIM_WORKFLOW) {
     if (inputs.preopen === true) {
@@ -76,6 +88,8 @@ async function reconcileDispatch(env, workflow, key, scheduledTime, inputs) {
   const displayTitle = workflow === ETF_WORKFLOW ? `etf-dispatch:${key}`
     : workflow === SUBA_WORKFLOW ? `Sub-A same-session recovery ${key}`
     : workflow === PORTFOLIO_WORKFLOW && inputs.deliver_suba ? `Sub-A mail delivery ${key}`
+    : workflow === PORTFOLIO_WORKFLOW && inputs.readback_closeout ? `Microcap and ICIM closeout ${key} ${inputs.readback_slot}`
+    : workflow === ICIM_CLOUD_WORKFLOW ? `icim-cloud-dispatch:${key}`
     : workflow === PORTFOLIO_WORKFLOW ? `A-share portfolio delivery ${key}`
     : `${workflow === ICIM_WORKFLOW ? "icim" : "microcap"}-dispatch:${key}`;
   const url = `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?event=workflow_dispatch&branch=main&per_page=100&created=${encodeURIComponent(">=" + since)}`;
@@ -113,7 +127,9 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
   if (workflow === SUBA_WORKFLOW) {
     inputs = { validation_only: false, recover_current_session: key };
   } else if (workflow === PORTFOLIO_WORKFLOW) {
-    inputs = { date: key, [inputs.deliver_suba ? "deliver_suba" : "deliver_portfolio"]: true };
+    inputs = inputs.readback_closeout
+      ? { date: key, readback_closeout: true, readback_slot: inputs.readback_slot }
+      : { date: key, [inputs.deliver_suba ? "deliver_suba" : "deliver_portfolio"]: true };
   } else if (key) {
     inputs = { ...inputs, dispatch_key: key };
   }
@@ -392,9 +408,51 @@ function startIcimNav(env, scheduledTime) {
   return startDatedWorkflow(env.ICIM_FIX12_NAV, closeInstanceId(original), original);
 }
 
+export function quantCloudSlot(scheduledTime) {
+  if (!Number.isSafeInteger(scheduledTime)) return null;
+  const clock = new Date(scheduledTime);
+  const clockText = clock.toISOString();
+  const phase = QUANT_CLOUD_SLOTS[clockText.slice(11, 16)];
+  if (!phase || clock.getUTCDay() === 0 || clock.getUTCDay() === 6) return null;
+  const day = clockText.slice(0, 10);
+  return { day, phase, id: `quant-cloud-${phase}-${day}` };
+}
+
+export function quantCloudRequests(phase, env) {
+  if (phase === "prepare" || phase === "intraday") {
+    const preparing = phase === "prepare";
+    const requests = [];
+    if ((preparing ? env.MICROCAP_CLOUD_PREPARE_ENABLED : env.MICROCAP_CLOUD_INTRADAY_ENABLED) === "true") {
+      requests.push(["microcap-member-daily.yml", preparing
+        ? { validation_only: true, cloud_prepare: true }
+        : { validation_only: true, publication_mode: "realtime" }]);
+    }
+    if ((preparing ? env.ICIM_CLOUD_PREPARE_ENABLED : env.ICIM_CLOUD_INTRADAY_ENABLED) === "true") {
+      requests.push([ICIM_CLOUD_WORKFLOW, { cloud_phase: phase }]);
+    }
+    return requests;
+  }
+  if (["1100", "1140", "2055", "2220"].includes(phase) && env.MICROCAP_CLOUD_CLOSEOUT_ENABLED === "true") {
+    return [[PORTFOLIO_WORKFLOW, { readback_closeout: true, readback_slot: phase }]];
+  }
+  return [];
+}
+
+export function dispatchQuantCloudSlot(env, workflow, inputs, scheduledTime) {
+  if (!quantCloudSlot(scheduledTime)) throw new Error("Invalid original quant cloud slot");
+  return dispatchWorkflow(env, workflow, inputs, scheduledTime);
+}
+
 export default {
   async scheduled(controller, env, ctx) {
     const clock = new Date(controller.scheduledTime);
+    if (controller.cron === QUANT_CLOUD_CRON) {
+      const slot = quantCloudSlot(controller.scheduledTime);
+      if (slot && quantCloudRequests(slot.phase, env).length > 0) {
+        ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, slot.id, controller.scheduledTime));
+      }
+      return;
+    }
     const currentAshare = controller.cron === ASHARE_CRON || controller.cron === PREVIOUS_LATE_ASHARE_CRON;
     const valuationAshare = currentAshare || controller.cron === VALUATION_ASHARE_CRON;
     const groupedAshare = valuationAshare || controller.cron === PREVIOUS_ASHARE_CRON;
