@@ -75,7 +75,9 @@ class Github:
         self.runs = {}
 
     def body(self, path):
-        return subprocess.check_output(["gh", "api", path], timeout=45)
+        token = os.environ.get("A_SHARE_UPSTREAM_TOKEN")
+        env = dict(os.environ, GH_TOKEN=token) if token and path.startswith(f"repos/{MICROCAP}/actions/") else None
+        return subprocess.check_output(["gh", "api", "--method", "GET", path], timeout=45, env=env)
 
     def json(self, path):
         return json.loads(self.body(path))
