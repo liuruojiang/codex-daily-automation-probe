@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '56 11 * * 1-5'
   workflow_dispatch:
+    inputs:
+      expected_date:
+        description: "Optional date of the latest elapsed Beijing publication slot (YYYY-MM-DD)"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -45,6 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FORMAL_SNAPSHOT: ${{ secrets.ICIM_LEGULEGU_DAILY_SNAPSHOT }}
+          EXPECTED_DATE: ${{ inputs.expected_date }}
         run: PYTHONPATH="$GITHUB_WORKSPACE/strategy:$GITHUB_WORKSPACE/automation/scripts" python -B -m icim_legulegu_watchdog
 
   notify:
