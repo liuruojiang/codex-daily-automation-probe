@@ -27,7 +27,7 @@ const MAX_ATTEMPTS = 3;
 const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 const ICIM_WORKFLOW = "ic-im-v1-4-daily-digest.yml";
 const ICIM_CLOUD_WORKFLOW = "ic-im-v1-4-delivery-readiness.yml";
-const QUANT_CLOUD_CRON = "0,5,10,15,20,25,40,45,55 1,2,3,6,12,13,14 * * MON-FRI";
+const QUANT_CLOUD_CRON = "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI";
 const QUANT_CLOUD_SLOTS = Object.freeze({
   "01:00": "source_prepare", "02:00": "prepare", "03:00": "1100", "03:40": "1140", "06:10": "intraday",
   "12:55": "2055", "14:20": "2220",
@@ -459,6 +459,15 @@ export default {
       const slot = quantCloudSlot(original);
       if (slot && quantCloudRequests(slot.phase, env).length > 0) {
         ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, slot.id, original));
+      }
+      // Preserve both legacy times when this trigger replaces their shared cron.
+      if (clock.getUTCMinutes() === 10) {
+        if (clock.getUTCHours() === 7 && env.MEMBER_DAILY_ENABLED === "true") {
+          ctx.waitUntil(dispatchWorkflow(env, "microcap-member-maintenance.yml", { task: "rebalance" }, stamp));
+        }
+        if (clock.getUTCHours() === 14 && env.PORTFOLIO_ENABLED === "true") {
+          ctx.waitUntil(dispatchWorkflow(env, PORTFOLIO_WORKFLOW, {}, stamp));
+        }
       }
       return;
     }

@@ -305,7 +305,7 @@ test("receipt handoff requires exact run identity and exactly one active artifac
 });
 
 test("the new clock reserves one durable slot and leaves disabled production paths idle", async () => {
-  const cron = "0,5,10,15,20,25,40,45,55 1,2,3,6,12,13,14 * * MON-FRI";
+  const cron = "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI";
   const calls = [];
   const active = { ...env, ICIM_CLOUD_PREPARE_ENABLED: "true", QUANT_CLOUD_SLOT: {
     async create({ id }) {
@@ -362,4 +362,19 @@ test("the 09:00 owner flag selects one source route at the existing clock", asyn
     QUANT_CLOUD_SLOT: { async create({ id }) { reserved.push(id); } } });
   assert.deepEqual(reserved, ["quant-cloud-source_prepare-2026-12-09"]);
   assert.equal(requests.filter(([path]) => path.endsWith("microcap-member-maintenance.yml/dispatches")).length, 0);
+});
+
+test("the combined cron retains the two replaced legacy production times", async (t) => {
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    paths.push(new URL(url).pathname);
+    return new Response(null, { status: 204 });
+  });
+  const cron = "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI";
+  await scheduled(cron, "2026-12-09T07:10:00Z");
+  await scheduled(cron, "2026-12-09T14:10:00Z");
+  assert.deepEqual(paths, [
+    "/repos/liuruojiang/codex-daily-automation-probe/actions/workflows/microcap-member-maintenance.yml/dispatches",
+    SUBA_PATH + "workflows/a-share-portfolio-close.yml/dispatches",
+  ]);
 });
