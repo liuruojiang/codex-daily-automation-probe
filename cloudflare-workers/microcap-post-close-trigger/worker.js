@@ -404,6 +404,52 @@ export function closeInstanceId(scheduledTime) {
   return "icim-fix12-close-" + new Date(scheduledTime).toISOString().slice(0, 10);
 }
 
+export function icimPreopenSlot(scheduledTime) {
+  if (!Number.isSafeInteger(scheduledTime)) return null;
+  const clock = new Date(scheduledTime);
+  const weekday = clock.getUTCDay();
+  if (!(weekday >= 1 && weekday <= 5) || clock.getUTCHours() !== 1 ||
+      ![0, 5, 20].includes(clock.getUTCMinutes())) return null;
+  const day = clock.toISOString().slice(0, 10);
+  clock.setUTCMinutes(0, 0, 0);
+  return { day, id: "icim-preopen-" + day, scheduledTime: clock.getTime() };
+}
+
+function requireIcimPreopenWindow(env, slot, now) {
+  if (env.ICIM_PREOPEN_OWNER !== "cloud" || now < slot.scheduledTime ||
+      now >= slot.scheduledTime + 30 * 60_000) throw new Error("IC/IM preopen owner or window differs");
+}
+
+export async function findIcimPreopen(env, slot, now = Date.now()) {
+  requireIcimPreopenWindow(env, slot, now);
+  const { repo, headers } = githubTarget(env, ICIM_WORKFLOW);
+  const url = new URL("https://api.github.com/repos/" + repo + "/actions/workflows/" + ICIM_WORKFLOW + "/runs");
+  url.search = new URLSearchParams({ event: "workflow_dispatch", branch: "main", per_page: "100",
+    created: ">=" + new Date(slot.scheduledTime - 60_000).toISOString() }).toString();
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error("Cannot reconcile the original IC/IM preopen dispatch");
+  const data = await response.json();
+  if (!Array.isArray(data.workflow_runs) || data.total_count !== data.workflow_runs.length) {
+    throw new Error("IC/IM preopen run lookup is incomplete");
+  }
+  const matches = data.workflow_runs.filter(run =>
+    run.display_title === "icim-dispatch:" + slot.id && run.head_branch === "main" &&
+    run.path === ".github/workflows/" + ICIM_WORKFLOW && run.event === "workflow_dispatch" &&
+    run.repository?.full_name === repo && Number.isSafeInteger(run.id) && run.id > 0 &&
+    Date.parse(run.created_at) >= slot.scheduledTime - 60_000 &&
+    Date.parse(run.created_at) < slot.scheduledTime + 30 * 60_000);
+  if (matches.length > 1) throw new Error("Multiple original IC/IM preopen runs require reconciliation");
+  return matches.length ? { dispatch_key: slot.id, run_id: matches[0].id, status: "attached" } : null;
+}
+
+export async function dispatchIcimPreopen(env, slot, now = Date.now()) {
+  requireIcimPreopenWindow(env, slot, now);
+  const existing = await findIcimPreopen(env, slot, now);
+  if (existing) return existing;
+  await dispatchWorkflow(env, ICIM_WORKFLOW, { preopen: true }, slot.scheduledTime);
+  return { dispatch_key: slot.id, status: "accepted" };
+}
+
 function startIcimNav(env, scheduledTime) {
   const slot = new Date(scheduledTime);
   slot.setUTCHours(12, 0, 0, 0);
@@ -455,6 +501,10 @@ export default {
     const clock = new Date(controller.scheduledTime);
     if (controller.cron === QUANT_CLOUD_CRON) {
       const stamp = controller.scheduledTime;
+      if (env.ICIM_PREOPEN_ENABLED === "true" && env.ICIM_PREOPEN_OWNER === "cloud") {
+        const preopen = icimPreopenSlot(stamp);
+        if (preopen) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, preopen.id, preopen.scheduledTime));
+      }
       const original = quantCloudSlot(stamp) ? stamp : stamp - 5 * 60_000;
       const slot = quantCloudSlot(original);
       if (slot && quantCloudRequests(slot.phase, env).length > 0) {
@@ -498,7 +548,12 @@ export default {
     if (controller.cron === "0 1 * * *" && env.ICIM_PREOPEN_ENABLED === "true") {
       const weekday = new Date(controller.scheduledTime).getUTCDay();
       if (weekday >= 1 && weekday <= 5) {
-        ctx.waitUntil(dispatchWorkflow(env, ICIM_WORKFLOW, {preopen: true}, controller.scheduledTime));
+        if (env.ICIM_PREOPEN_OWNER === "cloud") {
+          const preopen = icimPreopenSlot(controller.scheduledTime);
+          if (preopen) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, preopen.id, preopen.scheduledTime));
+        } else if (!env.ICIM_PREOPEN_OWNER) {
+          ctx.waitUntil(dispatchWorkflow(env, ICIM_WORKFLOW, {preopen: true}, controller.scheduledTime));
+        }
       }
     }
     // Activation follows a verified seed and no-send acceptance. The existing

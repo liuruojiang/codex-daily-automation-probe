@@ -33,7 +33,7 @@ def trading_morning(payload, day):
     return exchange.adjacent_session(day, -1) if exchange.is_session(day) else None
 
 
-def plan(event, cron, key, created, now, *, expiry=False):
+def plan(event, cron, key, created, now, *, expiry=False, owner='', submitted_observation=False):
     if created.utcoffset() is None or now.utcoffset() is None or created > now:
         raise ValueError("invalid authenticated pre-open clock")
     accepted, clock = created.astimezone(BJ), now.astimezone(BJ)
@@ -49,6 +49,10 @@ def plan(event, cron, key, created, now, *, expiry=False):
         latest = time(9, 30)
     else:
         raise ValueError("pre-open event or original execution date mismatched")
+    if owner not in ('', 'local', 'cloud'):
+        raise ValueError('Invalid IC/IM pre-open owner')
+    if owner and not expiry and (event != 'workflow_dispatch' or submitted_observation != (owner == 'local')):
+        return {"eligible": "false", "execution_day": day.isoformat(), "owner_mismatch": "true"}
     if day != clock.date() or accepted.time() < earliest or clock.time() >= latest:
         return {"eligible": "false", "execution_day": day.isoformat()}
     target = trading_morning({"market_date": day.isoformat()}, day)
@@ -65,7 +69,9 @@ def main():
         head_sha=env["GITHUB_SHA"])
     result = plan(env["GITHUB_EVENT_NAME"], env.get("SCHEDULE_CRON", ""), env.get("DISPATCH_KEY", ""),
                   created, datetime.now(BJ), expiry=(env.get("EXPIRY") == "true"
-                    or env.get("SCHEDULE_CRON") == EXPIRY_CRON))
+                    or env.get("SCHEDULE_CRON") == EXPIRY_CRON),
+                  owner=env.get("ICIM_PREOPEN_OWNER", ""),
+                  submitted_observation=bool(env.get("PREOPEN_OBSERVATION")))
     result["original_run_created_at"] = created.isoformat()
     write_outputs(result)
     print(result)

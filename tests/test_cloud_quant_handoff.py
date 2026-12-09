@@ -3,6 +3,7 @@ from datetime import datetime
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
 import sys
 from zoneinfo import ZoneInfo
 
@@ -10,6 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import microcap_morning_producer_notice as notice
+import run_microcap_morning_cloud as morning
 from run_icim_intraday_cloud import report_readback
 
 
@@ -45,3 +47,41 @@ def test_icim_partial_readback_uses_native_product_identity(tmp_path):
         report_readback(tmp_path, dict(result, digest='2' * 64), day, ledger, instant)
     with pytest.raises(ValueError, match='intraday session'):
         report_readback(tmp_path, result, day, ledger, instant.replace(hour=15))
+
+@pytest.mark.parametrize("checkpoint_status, reason, retried", [
+    ("interrupted_after_symbol", None, True),
+    ("incomplete", "ReadTimeout", True),
+    ("incomplete", "ValueError", False),
+])
+def test_cloud_source_resumes_only_recoverable_native_checkpoint(monkeypatch, tmp_path,
+                                                                checkpoint_status, reason, retried):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 10, 9, 45, tzinfo=tz)
+
+    monkeypatch.setattr(morning, "datetime", Clock)
+    target, scope = "2026-12-09", "scope"
+    command, receipt, calls = ["one original native command"], {}, []
+    checkpoint = dict(target=target, scope_sha256=scope, status=checkpoint_status,
+                      notice_status="complete", current_names_status="complete",
+                      metadata_status="complete",
+                      failures={"301272": {"share": {"error_type": reason}}} if reason else {})
+
+    def execute(stage, native_command, out, *, timeout):
+        assert (native_command, out) == (command, tmp_path)
+        calls.append(stage)
+        if len(calls) == 1:
+            (tmp_path / "progress.json").write_text(json.dumps(checkpoint))
+            raise subprocess.CalledProcessError(1, command)
+        (tmp_path / "result.json").write_text(json.dumps(dict(checkpoint, reused_stages=902)))
+
+    if retried:
+        morning.native_maintenance(command, tmp_path, tmp_path, target, scope, receipt, native=execute)
+        assert calls == ["maintain", "maintain-resume"]
+        assert receipt["maintenance_attempts"][1]["reused_stages"] == 902
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            morning.native_maintenance(command, tmp_path, tmp_path, target, scope, receipt, native=execute)
+        assert calls == ["maintain"]
+        assert receipt["maintenance_attempts"][0]["gaps"] == {"301272": {"share": "ValueError"}}

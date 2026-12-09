@@ -31,12 +31,65 @@ def original_target(consumer, key):
     return target
 
 
-def run_native(name, command, out):
+def run_native(name, command, out, *, timeout=4_200):
     log = out / (name + '.log')
     with log.open('xb') as stream:
         subprocess.run([sys.executable, '-B', *map(str, command)], stdout=stream,
-                       stderr=subprocess.STDOUT, check=True, timeout=4_200)
+                       stderr=subprocess.STDOUT, check=True, timeout=timeout)
     return log
+
+
+RETRYABLE_SOURCE_ERRORS = {
+    'TimeoutError', 'ConnectTimeout', 'ReadTimeout', 'ConnectionError',
+    'ConnectionResetError', 'RemoteDisconnected',
+}
+
+
+def maintenance_checkpoint(run, target, scope):
+    receipts = [path for path in (run / 'result.json', run / 'progress.json') if path.is_file()]
+    if not receipts:
+        return None
+    checkpoint = json.loads(max(receipts, key=lambda path: path.stat().st_mtime_ns).read_bytes())
+    if checkpoint.get('target') != target or checkpoint.get('scope_sha256') != scope:
+        raise ValueError('Maintenance checkpoint belongs to another date or roster')
+    return checkpoint
+
+
+def native_maintenance(command, out, run, target, scope, receipt, *, native=run_native):
+    failures = receipt.setdefault('maintenance_attempts', [])
+    for attempt in (1, 2):
+        deadline = datetime.combine(datetime.now(BJ).date(), time(12), tzinfo=BJ)
+        remaining = int((deadline - datetime.now(BJ)).total_seconds())
+        if remaining < 60:
+            raise TimeoutError('Original morning slot has insufficient time for another native attempt')
+        try:
+            native('maintain' if attempt == 1 else 'maintain-resume',
+                   command, out, timeout=min(4_200, remaining))
+        except subprocess.CalledProcessError as error:
+            checkpoint = maintenance_checkpoint(run, target, scope)
+            gaps = {}
+            if checkpoint:
+                gaps = {symbol: {stage: detail.get('error_type') or detail.get('status')
+                                 for stage, detail in stages.items()}
+                        for symbol, stages in checkpoint.get('failures', {}).items()}
+            retryable = (checkpoint is not None
+                         and (checkpoint.get('status') == 'interrupted_after_symbol'
+                              or (checkpoint.get('status') == 'incomplete' and bool(gaps)
+                                  and all(checkpoint.get(key) == 'complete'
+                                          for key in ('notice_status', 'current_names_status', 'metadata_status'))
+                                  and all(reason in RETRYABLE_SOURCE_ERRORS or reason == 'waiting_for_price'
+                                          for stages in gaps.values() for reason in stages.values()))))
+            failures.append(dict(attempt=attempt, exit_code=error.returncode,
+                                 status=checkpoint.get('status') if checkpoint else 'no_checkpoint',
+                                 gaps=gaps, checkpointed_stages=bool(checkpoint),
+                                 automatic_resume=attempt == 1 and retryable))
+            if attempt == 2 or not retryable:
+                raise
+        else:
+            checkpoint = maintenance_checkpoint(run, target, scope)
+            failures.append(dict(attempt=attempt, status='native_exit_zero',
+                                 reused_stages=checkpoint.get('reused_stages') if checkpoint else None))
+            return
 
 
 def main():
@@ -72,8 +125,9 @@ def main():
         run_native('bootstrap', [SCRIPTS / 'maintain_microcap_local.py', 'bootstrap', *common], out)
         with writer_lock(state / 'writer.lock'):
             import_notice_evidence(consumer, producer, seed)
-        run_native('maintain', [SCRIPTS / 'maintain_microcap_local.py', 'run', *common], out)
         run = state / 'runs' / target
+        native_maintenance([SCRIPTS / 'maintain_microcap_local.py', 'run', *common],
+                           out, run, target, scope, value)
         if not completed(run, producer, target, expected_scope=scope, expected_symbols=symbols):
             raise ValueError('Candidate did not pass all 903 original native source gates')
         bundle = out / 'sources.zip'

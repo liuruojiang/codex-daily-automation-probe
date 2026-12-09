@@ -1,7 +1,7 @@
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
 import { runNavContinuation } from "./icim-nav-continuation.js";
-import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow, requireLeguleguDailyReceipt, quantCloudSlot, quantCloudRequests, dispatchQuantCloudSlot } from "./worker.js";
+import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow, requireLeguleguDailyReceipt, quantCloudSlot, quantCloudRequests, dispatchQuantCloudSlot, icimPreopenSlot, findIcimPreopen, dispatchIcimPreopen } from "./worker.js";
 
 const DISPATCH_KEY = "icim-legulegu-shadow-20261207";
 const INSTANCE = DISPATCH_KEY + "-r2";
@@ -78,6 +78,16 @@ export class IcimFix12Nav extends WorkflowEntrypoint {
 export class QuantCloudSlot extends WorkflowEntrypoint {
   async run(event, step) {
     const stamp = event.payload?.scheduledTime;
+    const preopen = icimPreopenSlot(stamp);
+    if (preopen && stamp === preopen.scheduledTime && event.instanceId === preopen.id) {
+      const existing = await step.do("Find original IC/IM preopen", {
+        retries: { limit: 5, delay: "1 minute" }, timeout: "20 seconds",
+      }, () => findIcimPreopen(this.env, preopen));
+      if (existing) return existing;
+      return step.do("Reconcile and dispatch original IC/IM preopen", {
+        retries: { limit: 0, delay: "1 second" }, timeout: "2 minutes",
+      }, () => dispatchIcimPreopen(this.env, preopen));
+    }
     const slot = quantCloudSlot(stamp);
     if (!slot || event.instanceId !== slot.id) {
       throw new NonRetryableError("Invalid original quant cloud slot identity");

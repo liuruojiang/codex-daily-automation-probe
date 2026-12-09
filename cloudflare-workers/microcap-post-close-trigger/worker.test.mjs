@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("./worker.js", import.meta.url));
-const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt, dispatchQuantCloudSlot, quantCloudSlot, quantCloudRequests } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt, dispatchQuantCloudSlot, quantCloudSlot, quantCloudRequests, icimPreopenSlot, dispatchIcimPreopen } = await import("data:text/javascript;base64," + source.toString("base64"));
 
 const SUBA_PATH = "/repos/liuruojiang/multi-asset-allocation/actions/";
 const SUBA_CRON = "30 9,10 * * MON-FRI";
@@ -377,4 +377,69 @@ test("the combined cron retains the two replaced legacy production times", async
     "/repos/liuruojiang/codex-daily-automation-probe/actions/workflows/microcap-member-maintenance.yml/dispatches",
     SUBA_PATH + "workflows/a-share-portfolio-close.yml/dispatches",
   ]);
+});
+
+test("the local owner keeps Cloudflare from submitting an extra IC/IM preopen run", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push([url, options.method]);
+    return new Response(null, { status: 204 });
+  });
+  await scheduled("0 1 * * *", "2026-12-09T01:00:07Z", {
+    ...env, MEMBER_DAILY_ENABLED: "false", ICIM_PREOPEN_ENABLED: "true", ICIM_PREOPEN_OWNER: "local",
+  });
+  assert.equal(requests.length, 1);
+  assert.match(requests[0][0], /ai-hot-digest/);
+});
+
+test("cloud preopen triggers share one durable identity across sources and retries", async (t) => {
+  const calls = [], ticks = "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI";
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
+  const bindings = { ...env, MEMBER_DAILY_ENABLED: "false",
+    ICIM_PREOPEN_ENABLED: "true", ICIM_PREOPEN_OWNER: "cloud",
+    QUANT_CLOUD_SLOT: {
+      async create(value) {
+        calls.push(value);
+        if (calls.length > 1) throw new Error("instance exists");
+      },
+      async get(id) {
+        assert.equal(id, "icim-preopen-2026-12-09");
+        return { async status() { return { status: "running" }; } };
+      },
+    },
+  };
+  await scheduled("0 1 * * *", "2026-12-09T01:00:07Z", bindings);
+  for (const minute of ["00", "05", "20"]) {
+    await scheduled(ticks, "2026-12-09T01:" + minute + ":13Z", bindings);
+  }
+  assert.deepEqual(calls, Array(4).fill({
+    id: "icim-preopen-2026-12-09", params: { scheduledTime: Date.parse("2026-12-09T01:00:00Z") },
+  }));
+});
+
+test("preopen attaches to the exact run and fails closed on ambiguous or incomplete reads", async (t) => {
+  const slot = icimPreopenSlot(Date.parse("2026-12-09T01:00:07Z"));
+  const bindings = { ...env, ICIM_PREOPEN_OWNER: "cloud" };
+  const match = { id: 17, display_title: "icim-dispatch:" + slot.id, head_branch: "main",
+    path: ".github/workflows/ic-im-v1-4-daily-digest.yml", event: "workflow_dispatch",
+    repository: { full_name: "liuruojiang/codex-daily-automation-probe" }, created_at: "2026-12-09T01:00:08Z" };
+  let listing = { total_count: 1, workflow_runs: [match] };
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (options.method === "POST") {
+      posts.push(JSON.parse(options.body));
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(listing);
+  });
+  assert.deepEqual(await dispatchIcimPreopen(bindings, slot, slot.scheduledTime + 10000),
+    { dispatch_key: slot.id, run_id: 17, status: "attached" });
+  listing = { total_count: 2, workflow_runs: [match, { ...match, id: 18 }] };
+  await assert.rejects(dispatchIcimPreopen(bindings, slot, slot.scheduledTime + 10000), /Multiple original/);
+  listing = { total_count: 2, workflow_runs: [match] };
+  await assert.rejects(dispatchIcimPreopen(bindings, slot, slot.scheduledTime + 10000), /incomplete/);
+  assert.equal(posts.length, 0);
+  listing = { total_count: 0, workflow_runs: [] };
+  await dispatchIcimPreopen(bindings, slot, slot.scheduledTime + 10000);
+  assert.deepEqual(posts, [{ ref: "main", inputs: { preopen: true, dispatch_key: slot.id } }]);
 });

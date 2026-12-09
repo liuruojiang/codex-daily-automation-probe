@@ -27,6 +27,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           DISPATCH_KEY: ${{ github.event.inputs.dispatch_key }}
           SCHEDULE_CRON: ${{ github.event.schedule }}
+          ICIM_PREOPEN_OWNER: ${{ vars.ICIM_PREOPEN_OWNER }}
+          PREOPEN_OBSERVATION: ${{ github.event.inputs.preopen_observation }}
           EXPIRY: ${{ github.event.inputs.preopen_expiry == 'true' && 'true' || 'false' }}
         run: python scripts/plan_icim_preopen.py
       - id: pin
