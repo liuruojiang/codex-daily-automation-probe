@@ -1,4 +1,5 @@
 name: IC IM v1.4-r1 Delivery Readiness (no send)
+run-name: ${{ inputs.dispatch_key != '' && format('icim-cloud-dispatch:{0}', inputs.dispatch_key) || 'IC IM v1.4-r1 Delivery Readiness (no send)' }}
 
 on:
   schedule:
@@ -10,6 +11,15 @@ on:
         type: choice
         options: [close, realtime]
         default: close
+      cloud_phase:
+        description: 'Exact previous-session preparation or no-send intraday report'
+        type: choice
+        options: [none, prepare, intraday]
+        default: none
+      dispatch_key:
+        description: 'Original cloud slot for independent reconciliation'
+        type: string
+        default: ''
   push:
     branches: [main]
     paths: [docs/icim-readiness-requests/current.json]
@@ -20,6 +30,7 @@ permissions:
 
 jobs:
   scope:
+    if: inputs.cloud_phase == '' || inputs.cloud_phase == 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -310,7 +321,7 @@ jobs:
 
   readiness_status:
     needs: [scope, regression, readiness]
-    if: always() && !cancelled()
+    if: always() && !cancelled() && (inputs.cloud_phase == '' || inputs.cloud_phase == 'none')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -342,6 +353,98 @@ jobs:
         if: github.event_name == 'schedule' && (steps.status.outputs.status == 'pending' || steps.status.outputs.status == 'incomplete' || steps.status.outputs.status == 'outside_window')
         run: exit 1
 
-
-
-
+  cloud-intraday-entry:
+    if: github.event_name == 'workflow_dispatch' && (inputs.cloud_phase == 'prepare' || inputs.cloud_phase == 'intraday')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: icim-cloud-entry-${{ inputs.dispatch_key || github.run_id }}
+      cancel-in-progress: false
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      PHASE: ${{ inputs.cloud_phase }}
+      DISPATCH_KEY: ${{ inputs.dispatch_key }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: automation
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Resolve the exact production IC/IM source
+        id: pin
+        run: |
+          python -B - <<'PY' >> "$GITHUB_OUTPUT"
+          import re
+          from pathlib import Path
+          workflow = Path("automation/.github/workflows/ic-im-v1-4-daily-digest.yml").read_text()
+          pins = set(re.findall(r"repository: liuruojiang/ic-im-rolling-arbitrage\s+ref: ([0-9a-f]{40})\b", workflow))
+          if len(pins) != 1:
+              raise ValueError("Unable to resolve the unique original production strategy")
+          print("sha=" + pins.pop())
+          PY
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/ic-im-rolling-arbitrage
+          ref: ${{ steps.pin.outputs.sha }}
+          path: strategy
+          persist-credentials: false
+      - name: Install the pinned native entry dependencies
+        run: python -m pip install -r strategy/requirements-poe-v1.4-server.txt
+      - name: Bind the strategy session and previous close
+        id: slot
+        run: |
+          cd strategy
+          python -B - <<'PY' >> "$GITHUB_OUTPUT"
+          from datetime import datetime, time, timezone
+          import os
+          import poe_ic_im_mainline_v1_4_bot as native
+          now = datetime.now(native.BEIJING)
+          day = now.date()
+          phase = os.environ["PHASE"]
+          key = os.environ["DISPATCH_KEY"]
+          if key != f"icim-{phase}-{day.isoformat()}":
+              raise ValueError("The original dispatch key must match the strategy session")
+          now_at_open = datetime.combine(day, time(10), native.BEIJING)
+          if not native._is_exchange_trading_day(day):
+              print("run=false")
+          else:
+              print("run=true")
+              print("session=" + day.isoformat())
+              print("anchor=" + native._latest_completed_exchange_day(now_at_open).isoformat())
+              print("cutoff=" + now_at_open.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+          PY
+      - name: Restore the exact official ledger available to morning preparation
+        if: steps.slot.outputs.run == 'true'
+        id: ledger
+        env:
+          CUTOFF: ${{ steps.slot.outputs.cutoff }}
+        run: |
+          python -B automation/scripts/restore_ic_im_v1_4_ledger.py --state-dir "$RUNNER_TEMP/icim-ledger"             --before-created-at "$CUTOFF" --required
+      - name: Use the restored ledger for native initialization and execution
+        if: steps.slot.outputs.run == 'true'
+        env:
+          SESSION: ${{ steps.slot.outputs.session }}
+          ANCHOR: ${{ steps.slot.outputs.anchor }}
+          LEDGER: ${{ steps.ledger.outputs.artifact_id }}
+        run: |
+          python -B automation/scripts/run_icim_intraday_cloud.py "$PHASE" --strategy strategy             --state-dir "$RUNNER_TEMP/icim-ledger" --out icim-cloud-entry             --session "$SESSION" --anchor "$ANCHOR" --ledger-artifact "$LEDGER"
+      - name: Preserve the actual cloud preparation or report
+        if: always() && steps.slot.outputs.run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: icim-cloud-entry-${{ inputs.cloud_phase }}-${{ steps.slot.outputs.session }}
+          path: icim-cloud-entry/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Require both products for a complete intraday report
+        if: steps.slot.outputs.run == 'true' && inputs.cloud_phase == 'intraday'
+        run: |
+          python -B - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("icim-cloud-entry/cloud-entry.json").read_bytes())
+          if report["status"] != "verified":
+              raise SystemExit("Incomplete intraday products remain open in the native report receipt")
+          PY

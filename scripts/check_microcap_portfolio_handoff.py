@@ -5,6 +5,7 @@ import argparse
 import base64
 from contextlib import contextmanager
 import csv
+import gzip
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import io
@@ -24,11 +25,14 @@ PORTFOLIO = "liuruojiang/multi-asset-allocation"
 MAINTENANCE = "microcap-member-maintenance.yml"
 MEMBER_DAILY = "microcap-member-daily.yml"
 PORTFOLIO_WORKFLOW = "a-share-portfolio-close.yml"
+WAITING_PERFORMANCE = "awaiting_portfolio_performance"
+ICIM_WORKFLOW = ".github/workflows/icim-fix12-cloud-nav.yml"
 NAV = "a-share-microcap-certified-nav"
 DAILY_NAV = "a-share-microcap-daily-net-v1-"
 READY = "microcap-portfolio-whole-ready-v1"
 CUTOVER = "2026-12-04"  # Dec 3 has a separate, already active recovery owner.
 VERSIONS = {"v20": "2_0", "v23": "2_3", "v25": "2_5"}
+PORTFOLIO_LEGS = (*VERSIONS, "IC", "IM", "A")
 MICROCAP_CONFLICTS = {"Microcap", "cloud_Microcap_returns", "handoff_Microcap",
                       *(f"published_{leg}" for leg in VERSIONS)}
 CHECKPOINT_STEPS = ("Verify close checkpoint candidate", "Publish verified member checkpoint")
@@ -71,7 +75,9 @@ class Github:
         self.runs = {}
 
     def body(self, path):
-        return subprocess.check_output(["gh", "api", path], timeout=45)
+        token = os.environ.get("A_SHARE_UPSTREAM_TOKEN")
+        env = dict(os.environ, GH_TOKEN=token) if token and path.startswith(f"repos/{MICROCAP}/actions/") else None
+        return subprocess.check_output(["gh", "api", "--method", "GET", path], timeout=45, env=env)
 
     def json(self, path):
         return json.loads(self.body(path))
@@ -185,10 +191,10 @@ def upload_verified(jobs, artifact, names, *, original=False):
     return False
 
 
-def artifact_identity(item, run):
+def artifact_identity(item, run, *, branch='main'):
     source = item["workflow_run"]
     repo_id = run["repository"]["id"]
-    return (item["expired"] is False and source["head_branch"] == "main"
+    return (item["expired"] is False and source["head_branch"] == run["head_branch"] == branch
             and source["id"] == run["id"] and source["head_sha"] == run["head_sha"]
             and source["repository_id"] == source["head_repository_id"] == run["head_repository"]["id"] == repo_id
             and re.fullmatch(r"sha256:[0-9a-f]{64}", item["digest"]) is not None)
@@ -296,7 +302,7 @@ def consumption(day, report_id, run_id, report, artifact_id, target):
 
 
 def daily_consumer(target, candidates, reports):
-    for day, report_id, run_id, report in sorted(reports, key=lambda item: item[0]):
+    for day, report_id, run_id, report in sorted(reports, key=lambda item: (item[0], item[1]), reverse=True):
         if day < target or MICROCAP_CONFLICTS.intersection(report.get("return_conflicts", {})):
             continue
         proofs = report.get("return_source_proofs", {})
@@ -436,15 +442,57 @@ def portfolio_members(files):
 def portfolio_authority(gh, run, item):
     if (run["repository"]["full_name"] != PORTFOLIO
             or run["head_repository"]["full_name"] != PORTFOLIO
-            or run["event"] not in ("schedule", "workflow_dispatch")
             or run["path"].split("@", 1)[0] != ".github/workflows/" + PORTFOLIO_WORKFLOW
-            or run["status"] != "completed" or run["head_branch"] != "main"
-            or not artifact_identity(item, run)):
+            or not artifact_identity(item, run, branch=run["head_branch"])):
         return False
-    jobs = gh.items(f"repos/{PORTFOLIO}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs")
-    return any(step["name"] == "Archive portfolio state" and step["conclusion"] == "success"
-               for job in jobs if job["run_id"] == run["id"] and job["run_attempt"] == run["run_attempt"]
-               and job["head_sha"] == run["head_sha"] for step in job.get("steps", []))
+    event = run["event"]
+    if event == "release":
+        tag = run.get("head_branch", "")
+        if (not re.fullmatch(r"icim-model-nav-[0-9]{4}-[0-9]{2}-[0-9]{2}", tag)
+                or run.get("display_title") != "A-share portfolio NAV release " + tag
+                or run.get("actor", {}).get("login") != PORTFOLIO.split("/")[0]):
+            return False
+        from urllib.parse import quote
+        published = gh.json(f"repos/{PORTFOLIO}/releases/tags/{quote(tag, safe='')}")
+        if (published.get("tag_name") != tag or published.get("target_commitish") != "main"
+                or published.get("draft") is not False or published.get("prerelease") is not False
+                or published.get("author", {}).get("login") != PORTFOLIO.split("/")[0]):
+            return False
+        comparison = gh.json(f"repos/{PORTFOLIO}/compare/{run['head_sha']}...main")
+        if (comparison.get("status") not in {"ahead", "identical"}
+                or comparison.get("merge_base_commit", {}).get("sha") != run["head_sha"]):
+            return False
+    elif run["head_branch"] != "main":
+        return False
+    elif event == "workflow_run":
+        match = re.fullmatch(r"A-share portfolio cloud NAV ([1-9][0-9]*)", run.get("display_title", ""))
+        if match is None:
+            return False
+        producer = gh.run(PORTFOLIO, int(match[1]))
+        if (producer["id"] != int(match[1]) or producer["head_branch"] != "main"
+                or producer["repository"]["full_name"] != PORTFOLIO
+                or producer["head_repository"]["full_name"] != PORTFOLIO
+                or producer["path"].split("@", 1)[0] != ICIM_WORKFLOW
+                or producer["status"] != "completed" or producer["conclusion"] != "success"
+                or (producer["event"] != "schedule" and (producer["event"] != "workflow_dispatch"
+                    or producer.get("actor", {}).get("login") != PORTFOLIO.split("/")[0]))):
+            return False
+    elif event == "workflow_dispatch":
+        if (run.get("actor", {}).get("login") != PORTFOLIO.split("/")[0]
+                or not re.fullmatch(r"A-share portfolio delivery [0-9]{4}-[0-9]{2}-[0-9]{2}",
+                                    run.get("display_title", ""))):
+            return False
+    elif event != "schedule":
+        return False
+    jobs = gh.items(f"repos/{PORTFOLIO}/actions/runs/{run['id']}/jobs", "jobs", filter="all")
+    created = datetime.fromisoformat(item["created_at"])
+    uploads = [step for job in jobs if job["name"] == "hosted-report"
+               and job["run_id"] == run["id"] and 1 <= job["run_attempt"] <= run["run_attempt"]
+               and job["head_sha"] == run["head_sha"] for step in job.get("steps", [])
+               if step["name"] == "Archive portfolio state" and step["status"] == "completed"
+               and step["conclusion"] == "success"
+               and datetime.fromisoformat(step["started_at"]) <= created <= datetime.fromisoformat(step["completed_at"])]
+    return len(uploads) == 1
 
 
 def consumer_reports(gh, ceiling, targets=()):
@@ -452,12 +500,16 @@ def consumer_reports(gh, ceiling, targets=()):
     floor = min(targets, default="")
     seen = set()
     items = sorted(gh.artifacts(PORTFOLIO, "a-share-portfolio-state"),
-                   key=lambda row: row["id"], reverse=True)[:4]
-    for item in items:
+                   key=lambda row: row["id"], reverse=True)
+    accepted = 0
+    for item in items[:16]:
+        if accepted == 4:
+            break
         run = gh.run(PORTFOLIO, item["workflow_run"]["id"])
         if not portfolio_authority(gh, run, item):
             continue
         files = gh.archive(PORTFOLIO, item, PORTFOLIO_STATE_LIMIT)
+        accepted += 1
         with portfolio_members(files) as (names, read):
             receipts = [path for path in names
                         if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}/portfolio/report\.receipt\.json", path)]
@@ -485,9 +537,13 @@ def consumer_reports(gh, ceiling, targets=()):
                     continue
                 seen.add((day, report_sha))
                 if targets:
-                    report["return_streams"] = {leg: {target: values[target] for target in targets if target in values}
-                                                for leg, values in report.get("return_streams", {}).items()
-                                                if leg in VERSIONS}
+                    days = {*targets, day}
+                    streams = report.get("return_streams", {})
+                    if not isinstance(streams, dict):
+                        raise ValueError("Original portfolio return streams are invalid")
+                    report["return_streams"] = {leg: {target: values[target] for target in days if target in values}
+                                                for leg, values in streams.items()
+                                                if leg in PORTFOLIO_LEGS and isinstance(values, dict)}
                 reports.append((day, item["id"], run["id"], report))
     return reports
 
@@ -672,7 +728,187 @@ def follow_daily(gh, state, day):
     return {"status": "readback_dispatched", "dispatch_key": key, "journal": str(journal)}
 
 
-def reconcile(gh, target, state=None, inspect_consumer=False, *, current_artifact=None, current_receipt=None):
+def certified_performance(row):
+    proof = row.get("portfolio_performance", {})
+    fix12 = proof.get("fix12", {})
+    return (proof.get("status") == "verified_formal_performance"
+            and fix12.get("date") == proof.get("asof")
+            and hex_value(str(fix12.get("digest", "")).removeprefix("sha256:"))
+            and all(type(fix12.get(key)) is int and fix12[key] > 0 for key in ("artifact_id", "run_id")))
+
+
+def pending_performance(row):
+    return row.get("status") == WAITING_PERFORMANCE or (
+        row.get("status") == "closed" and isinstance(row.get("consumer"), dict)
+        and not certified_performance(row))
+
+
+def existing_consumer(row, target):
+    proof = row.get("consumer")
+    producer = row.get("producer")
+    if (row.get("target") != target or not isinstance(proof, dict) or not isinstance(producer, dict)
+            or proof.get("producer_artifact_id") != producer.get("artifact_id")
+            or not isinstance(proof.get("report_date"), str) or proof["report_date"] < target
+            or any(type(proof.get(key)) is not int or proof[key] <= 0
+                   for key in ("report_run_id", "report_artifact_id", "producer_artifact_id"))):
+        return None
+    return proof
+
+
+def fix12_report_readback(gh, target, day, report):
+    proofs = report.get("return_source_proofs", {})
+    legs = ("IC", "IM")
+    proof = proofs.get("IC")
+    if not isinstance(proof, dict) or proof != proofs.get("IM") or proof.get("data_date") != day:
+        return None
+    artifact, number = proof.get("icim_cloud_artifact_id"), proof.get("icim_cloud_run_id")
+    if any(type(value) is not int or value <= 0 for value in (artifact, number)):
+        return None
+    item = gh.json(f"repos/{PORTFOLIO}/actions/artifacts/{artifact}")
+    run = gh.run(PORTFOLIO, number)
+    name_prefix = f"icim-fix12-model-nav-{day}"
+    if (item.get("id") != artifact or item.get("digest") != proof.get("artifact_digest")
+            or not re.fullmatch(re.escape(name_prefix) + r"(?:-[1-9][0-9]*)?", item.get("name", ""))
+            or not artifact_identity(item, run)
+            or (run["event"] != "schedule" and
+                (run["event"] != "workflow_dispatch" or run.get("actor", {}).get("login") != PORTFOLIO.split("/")[0]))):
+        return None
+    files = gh.archive(PORTFOLIO, item, 2**20)
+    name = day + ".json.gz"
+    if set(files) != {"nav-receipt.json", name}:
+        return None
+    receipt = json.loads(files["nav-receipt.json"])
+    attempt = receipt.get("producer_run_attempt")
+    if (receipt.get("schema") != "icim_cloud_model_nav_v1" or receipt.get("date") != day
+            or type(attempt) is not int or not 0 < attempt <= run["run_attempt"]
+            or item.get("name") not in {f"icim-fix12-model-nav-{day}", f"icim-fix12-model-nav-{day}-{attempt}"}
+            or receipt.get("package_sha256") != hash_bytes(files[name])
+            or receipt["package_sha256"] != proof.get("source_package_sha256")
+            or any(receipt.get(field) != proof.get("icim_" + field)
+                   for field in ("signal_run_id", "signal_artifact_id", "ledger_digest"))):
+        return None
+    producer = run if attempt == run["run_attempt"] else gh.json(
+        f"repos/{PORTFOLIO}/actions/runs/{number}/attempts/{attempt}")
+    if (producer.get("run_attempt") != attempt
+            or not authority(producer, item, PORTFOLIO, ICIM_WORKFLOW.rsplit("/", 1)[1])):
+        return None
+    jobs = gh.items(f"repos/{PORTFOLIO}/actions/runs/{number}/attempts/{attempt}/jobs", "jobs")
+    uploads = [step for job in jobs
+               if job.get("name") == "publish" and job.get("run_id") == number
+               and job.get("run_attempt") == attempt and job.get("head_sha") == run["head_sha"]
+               for step in job["steps"] if step["name"] == "Upload verified FIX12 model NAV"
+               and step["conclusion"] == "success"]
+    if len(uploads) != 1 or not uploads[0]["started_at"] <= item["created_at"] <= uploads[0]["completed_at"]:
+        return None
+    with gzip.GzipFile(fileobj=io.BytesIO(files[name])) as package:
+        payload = package.read(2**20 + 1)
+    if len(payload) > 2**20:
+        return None
+    value = json.loads(payload)
+    if (value.get("schema") != "a_share_certified_nav_handoff_v1" or value.get("family") != "ICIM"
+            or value.get("data_date") != day
+            or any(value.get("upstream", {}).get(key) != proof.get(key)
+                   for key in ("build_identity", "classification", "sha256", "verification_sha256"))):
+        return None
+    streams = value.get("streams", {})
+    for leg in legs:
+        for session in {target, day}:
+            expected = streams.get(leg, {}).get(session)
+            if type(expected) not in (int, float) or not math.isfinite(expected) or not same_return(
+                    report["return_streams"][leg].get(session), expected):
+                return None
+    return {"artifact_id": artifact, "run_id": number, "digest": item["digest"], "date": day}
+
+
+def performance_readback(target, reports, proof, gh):
+    for day, artifact, run, report in reports:
+        if (day < target or (day, artifact, run) !=
+                (proof["report_date"], proof["report_artifact_id"], proof["report_run_id"])):
+            continue
+        if (report.get("date") != day or report.get("performance_status") != "CURRENT"
+                or report.get("status") != "COMPLETE" or report.get("signal_status") != "CONFIRMED"
+                or report.get("return_conflicts")):
+            continue
+        performance = report.get("performance")
+        streams = report.get("return_streams")
+        if not isinstance(performance, dict) or not isinstance(streams, dict):
+            continue
+        coverage = performance.get("return_sources_through")
+        if (performance.get("asof") != day or not isinstance(coverage, dict)
+                or not all(coverage.get(leg) == day and isinstance(streams.get(leg), dict)
+                           for leg in PORTFOLIO_LEGS)):
+            continue
+        rows = (streams[leg].get(session) for leg in PORTFOLIO_LEGS for session in {target, day})
+        if all(type(value) in (int, float) and -math.inf < value < math.inf for value in rows):
+            fix12 = fix12_report_readback(gh, target, day, report)
+            if fix12 is not None:
+                return {"report_date": day, "report_artifact_id": artifact, "report_run_id": run,
+                        "asof": day, "status": "verified_formal_performance", "fix12": fix12}
+
+
+def track_performance(target, value, previous, reports, gh):
+    proof = value.get("consumer")
+    if proof is None:
+        proof = existing_consumer(previous, target)
+        if proof is None:
+            return value
+        value = {**value, "producer": previous["producer"], "consumer": proof}
+    coverage = performance_readback(target, reports, proof, gh)
+    value["microcap_status"] = "closed"
+    value["portfolio_performance"] = coverage or {
+        "status": "awaiting_formal_performance", "target": target,
+        "last_asof": proof.get("portfolio_performance_asof"),
+        "owner": "original_a_share_portfolio"}
+    value["status"] = "closed" if coverage else WAITING_PERFORMANCE
+    return value
+
+
+def load_state(state, ceiling):
+    rows = {}
+    if state:
+        for path in sorted(state.glob("????-??-??.json")):
+            if CUTOVER <= path.stem <= ceiling:
+                result = json.loads(path.read_bytes())
+                if result.get("target") != path.stem:
+                    raise ValueError("Portfolio closeout date differs from its filename")
+                rows[path.stem] = result
+    return rows
+
+
+def reconcile_performance(gh, ceiling, state):
+    history = load_state(state, ceiling)
+    rows = {day: row for day, row in history.items()
+            if pending_performance(row) and existing_consumer(row, day)}
+    current = history.get(ceiling, {})
+    new_day = (ceiling >= CUTOVER and not existing_consumer(current, ceiling)
+               and current.get("status") != "closed")
+    targets = sorted(set(rows) | ({ceiling} if new_day else set()))
+    reports = consumer_reports(gh, ceiling, targets) if targets else []
+    for day in targets:
+        if not any(report[0] >= day for report in reports):
+            continue
+        candidates = daily_projection(gh, day)
+        previous = rows.get(day)
+        if previous and previous["producer"].get("artifact_id"):
+            candidates = [(data, identity) for data, identity in candidates
+                          if identity == previous["producer"]]
+        consumed = daily_consumer(day, candidates, reports)
+        if consumed:
+            producer = next(identity for _, identity in candidates
+                            if identity["artifact_id"] == consumed["producer_artifact_id"])
+            rows[day] = {"target": day, "owner": "microcap_original_tasks",
+                         "producer": producer, "consumer": consumed}
+    result = []
+    for day, row in sorted(rows.items()):
+        value = track_performance(day, dict(row), row, reports, gh)
+        value["observed"] = datetime.now(timezone.utc).isoformat()
+        atomic(state / (day + ".json"), value)
+        result.append(value)
+    return {"schema": "microcap_portfolio_performance_followup_v1", "checked": result,
+            "open": [row for row in result if row["status"] == WAITING_PERFORMANCE]}
+
+
+def reconcile(gh, target, state=None, inspect_consumer=False, *, current_artifact=None, current_receipt=None, allow_dispatch=True):
     if current_artifact is not None:
         if current_artifact <= 0 or current_receipt is None or state or inspect_consumer:
             raise ValueError("Current daily NAV shortcut requires exactly one read-only original receipt")
@@ -685,15 +921,14 @@ def reconcile(gh, target, state=None, inspect_consumer=False, *, current_artifac
                    "owner": "microcap_original_tasks", "observed": datetime.now(timezone.utc).isoformat()}
         return {"schema": "microcap_portfolio_closeout_v1", "current": current,
                 "open": [current], "invalid_projections": []}
-    queue = []
-    if state:
-        queue = [path.stem for path in sorted(state.glob("????-??-??.json"))
-                 if CUTOVER <= path.stem < target and json.loads(path.read_bytes())["status"] != "closed"]
+    previous = load_state(state, target)
+    queue = [day for day, row in previous.items() if day < target
+             and (row["status"] != "closed" or pending_performance(row))]
     targets = [target, *queue]
     recent = (date.fromisoformat(target) - timedelta(days=35)).isoformat()
     daily_targets = {target} if target >= CUTOVER else set()
     # Always check today. Limit older compact checks so a long outage cannot exhaust the 11:00 slot.
-    recent_queue = [day for day in queue if day >= recent]
+    recent_queue = [day for day in queue if day >= recent and not existing_consumer(previous[day], day)]
     daily_targets.update(recent_queue[:2] + recent_queue[-3:])
     found, issues = projections(gh, target)
     daily = {}
@@ -709,7 +944,8 @@ def reconcile(gh, target, state=None, inspect_consumer=False, *, current_artifac
                 daily[day] = candidates
     reports = None
     if inspect_consumer:
-        reports = consumer_reports(gh, target, targets) if found or daily else []
+        saved_proof = any(existing_consumer(previous.get(day, {}), day) for day in targets)
+        reports = consumer_reports(gh, target, targets) if found or daily or saved_proof else []
     result = {day: readback_target(day, found, reports) for day in targets}
     for day, candidates in daily.items():
         formal = result[day]
@@ -725,8 +961,15 @@ def reconcile(gh, target, state=None, inspect_consumer=False, *, current_artifac
     for day in invalid_days:
         if result[day]["status"] == "waiting_for_formal_nav":
             result[day]["status"] = "readback_projection_requires_verification"
+    if inspect_consumer:
+        for day in targets:
+            old = previous.get(day, {})
+            if old.get("status") == "closed" and certified_performance(old):
+                result[day] = old
+            else:
+                result[day] = track_performance(day, result[day], old, reports, gh)
     waiting = [day for day in targets if CUTOVER <= day and result[day]["status"] == "waiting_for_formal_nav"]
-    if state and waiting:
+    if state and waiting and allow_dispatch:
         ready = ready_records(gh, set(waiting))
         for day in waiting:
             if day in ready:
@@ -768,21 +1011,28 @@ if __name__ == "__main__":
     parser.add_argument("--target", required=True, type=lambda text: date.fromisoformat(text).isoformat())
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--consumer", action="store_true")
+    parser.add_argument("--performance-only", action="store_true")
+    parser.add_argument("--read-only", action="store_true", help="Check and persist proof without dispatching recovery")
     parser.add_argument("--state", type=Path)
     parser.add_argument("--current-daily-artifact", type=int)
     parser.add_argument("--current-daily-receipt", type=Path)
     args = parser.parse_args()
     if (args.current_daily_artifact is None) != (args.current_daily_receipt is None):
         parser.error("The current daily artifact and original receipt are required together")
+    if args.performance_only and (not args.state or args.consumer or args.current_daily_artifact is not None):
+        parser.error("Performance follow-up requires the original state and no producer actions")
     try:
-        summary = reconcile(Github(), args.target, args.state, args.consumer,
-                            current_artifact=args.current_daily_artifact,
-                            current_receipt=args.current_daily_receipt.read_bytes() if args.current_daily_receipt else None)
+        if args.performance_only:
+            summary = reconcile_performance(Github(), args.target, args.state)
+        else:
+            summary = reconcile(Github(), args.target, args.state, args.consumer,
+                                current_artifact=args.current_daily_artifact,
+                                current_receipt=args.current_daily_receipt.read_bytes() if args.current_daily_receipt else None, allow_dispatch=not args.read_only)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
         issue = {"status": "readback_unavailable", "target": args.target,
                  "owner": "microcap_original_tasks", "reason": type(exc).__name__,
                  "observed": datetime.now(timezone.utc).isoformat()}
-        if args.state and args.target >= CUTOVER:
+        if args.state and not args.performance_only and args.target >= CUTOVER:
             path = args.state / (args.target + ".json")
             if not path.exists():
                 atomic(path, issue)

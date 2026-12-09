@@ -2,6 +2,7 @@ const REPOSITORY = "liuruojiang/codex-daily-automation-probe";
 const ASHARE_REPOSITORY = "liuruojiang/multi-asset-allocation";
 const SUBA_WORKFLOW = "a-share-suba-close.yml";
 const PORTFOLIO_WORKFLOW = "a-share-portfolio-close.yml";
+const PRIVATE_SOURCE_WORKFLOW = "microcap-source-checkpoint.yml";
 const LEGACY_SUBA_CRON = "30 9,10 * * MON-FRI";
 const ASHARE_CRON = "30,40,50 9,10,11,12,13 * * MON-FRI";
 const PREVIOUS_LATE_ASHARE_CRON = "30,50 9,10,11,12,13 * * MON-FRI";
@@ -26,6 +27,12 @@ const INPUTS_BY_WORKFLOW = {
 const MAX_ATTEMPTS = 3;
 const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 const ICIM_WORKFLOW = "ic-im-v1-4-daily-digest.yml";
+const ICIM_CLOUD_WORKFLOW = "ic-im-v1-4-delivery-readiness.yml";
+const QUANT_CLOUD_CRON = "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI";
+const QUANT_CLOUD_SLOTS = Object.freeze({
+  "01:00": "source_prepare", "02:00": "prepare", "03:00": "1100", "03:40": "1140", "06:10": "intraday",
+  "12:55": "2055", "14:20": "2220",
+});
 const LEGULEGU_SHADOW_WORKFLOW = "icim-legulegu-shadow.yml";
 const LEGULEGU_DAILY_WORKFLOW = "icim-legulegu-daily.yml";
 
@@ -36,9 +43,18 @@ function dispatchKey(workflow, inputs, scheduledTime) {
     const beijing = new Date(scheduledTime + 8 * 60 * 60 * 1000);
     return `etf-${beijing.toISOString().slice(0, 10)}`;
   }
-  if (workflow === SUBA_WORKFLOW || workflow === PORTFOLIO_WORKFLOW) {
+  if ([SUBA_WORKFLOW, PORTFOLIO_WORKFLOW, PRIVATE_SOURCE_WORKFLOW].includes(workflow)) {
     // All A-share close slots share the same UTC and Beijing calendar date.
     return new Date(scheduledTime).toISOString().slice(0, 10);
+  }
+  const day = new Date(scheduledTime).toISOString().slice(0, 10);
+  if (workflow === "microcap-member-maintenance.yml" && inputs.task === "source_prepare") {
+    return `microcap-source-prepare-${day}`;
+  }
+  if (workflow === ICIM_CLOUD_WORKFLOW) return `icim-${inputs.cloud_phase}-${day}`;
+  if (workflow === "microcap-member-daily.yml") {
+    if (inputs.cloud_prepare) return `microcap-prepare-${day}`;
+    if (inputs.publication_mode === "realtime") return `microcap-intraday-${day}`;
   }
   if (workflow === ICIM_WORKFLOW) {
     if (inputs.preopen === true) {
@@ -53,7 +69,7 @@ function dispatchKey(workflow, inputs, scheduledTime) {
 }
 
 function githubTarget(env, workflow) {
-  const ashare = workflow === SUBA_WORKFLOW || workflow === PORTFOLIO_WORKFLOW;
+  const ashare = [SUBA_WORKFLOW, PORTFOLIO_WORKFLOW, PRIVATE_SOURCE_WORKFLOW].includes(workflow);
   const token = ashare ? env.ASHARE_GITHUB_TOKEN : env.GITHUB_TOKEN;
   if (!token) throw new Error(`Missing ${ashare ? "ASHARE_GITHUB_TOKEN" : "GITHUB_TOKEN"} secret`);
   return {
@@ -76,6 +92,9 @@ async function reconcileDispatch(env, workflow, key, scheduledTime, inputs) {
   const displayTitle = workflow === ETF_WORKFLOW ? `etf-dispatch:${key}`
     : workflow === SUBA_WORKFLOW ? `Sub-A same-session recovery ${key}`
     : workflow === PORTFOLIO_WORKFLOW && inputs.deliver_suba ? `Sub-A mail delivery ${key}`
+    : workflow === PORTFOLIO_WORKFLOW && inputs.readback_closeout ? `Microcap and ICIM closeout ${key} ${inputs.readback_slot}`
+    : workflow === PRIVATE_SOURCE_WORKFLOW ? `Microcap private source source_prepare ${key}`
+    : workflow === ICIM_CLOUD_WORKFLOW ? `icim-cloud-dispatch:${key}`
     : workflow === PORTFOLIO_WORKFLOW ? `A-share portfolio delivery ${key}`
     : `${workflow === ICIM_WORKFLOW ? "icim" : "microcap"}-dispatch:${key}`;
   const url = `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/runs?event=workflow_dispatch&branch=main&per_page=100&created=${encodeURIComponent(">=" + since)}`;
@@ -113,7 +132,11 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
   if (workflow === SUBA_WORKFLOW) {
     inputs = { validation_only: false, recover_current_session: key };
   } else if (workflow === PORTFOLIO_WORKFLOW) {
-    inputs = { date: key, [inputs.deliver_suba ? "deliver_suba" : "deliver_portfolio"]: true };
+    inputs = inputs.readback_closeout
+      ? { date: key, readback_closeout: true, readback_slot: inputs.readback_slot }
+      : { date: key, [inputs.deliver_suba ? "deliver_suba" : "deliver_portfolio"]: true };
+  } else if (workflow === PRIVATE_SOURCE_WORKFLOW) {
+    inputs = { session: key, mode: "source_prepare" };
   } else if (key) {
     inputs = { ...inputs, dispatch_key: key };
   }
@@ -385,6 +408,52 @@ export function closeInstanceId(scheduledTime) {
   return "icim-fix12-close-" + new Date(scheduledTime).toISOString().slice(0, 10);
 }
 
+export function icimPreopenSlot(scheduledTime) {
+  if (!Number.isSafeInteger(scheduledTime)) return null;
+  const clock = new Date(scheduledTime);
+  const weekday = clock.getUTCDay();
+  if (!(weekday >= 1 && weekday <= 5) || clock.getUTCHours() !== 1 ||
+      ![0, 5, 20].includes(clock.getUTCMinutes())) return null;
+  const day = clock.toISOString().slice(0, 10);
+  clock.setUTCMinutes(0, 0, 0);
+  return { day, id: "icim-preopen-" + day, scheduledTime: clock.getTime() };
+}
+
+function requireIcimPreopenWindow(env, slot, now) {
+  if (env.ICIM_PREOPEN_OWNER !== "cloud" || now < slot.scheduledTime ||
+      now >= slot.scheduledTime + 30 * 60_000) throw new Error("IC/IM preopen owner or window differs");
+}
+
+export async function findIcimPreopen(env, slot, now = Date.now()) {
+  requireIcimPreopenWindow(env, slot, now);
+  const { repo, headers } = githubTarget(env, ICIM_WORKFLOW);
+  const url = new URL("https://api.github.com/repos/" + repo + "/actions/workflows/" + ICIM_WORKFLOW + "/runs");
+  url.search = new URLSearchParams({ event: "workflow_dispatch", branch: "main", per_page: "100",
+    created: ">=" + new Date(slot.scheduledTime - 60_000).toISOString() }).toString();
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error("Cannot reconcile the original IC/IM preopen dispatch");
+  const data = await response.json();
+  if (!Array.isArray(data.workflow_runs) || data.total_count !== data.workflow_runs.length) {
+    throw new Error("IC/IM preopen run lookup is incomplete");
+  }
+  const matches = data.workflow_runs.filter(run =>
+    run.display_title === "icim-dispatch:" + slot.id && run.head_branch === "main" &&
+    run.path === ".github/workflows/" + ICIM_WORKFLOW && run.event === "workflow_dispatch" &&
+    run.repository?.full_name === repo && Number.isSafeInteger(run.id) && run.id > 0 &&
+    Date.parse(run.created_at) >= slot.scheduledTime - 60_000 &&
+    Date.parse(run.created_at) < slot.scheduledTime + 30 * 60_000);
+  if (matches.length > 1) throw new Error("Multiple original IC/IM preopen runs require reconciliation");
+  return matches.length ? { dispatch_key: slot.id, run_id: matches[0].id, status: "attached" } : null;
+}
+
+export async function dispatchIcimPreopen(env, slot, now = Date.now()) {
+  requireIcimPreopenWindow(env, slot, now);
+  const existing = await findIcimPreopen(env, slot, now);
+  if (existing) return existing;
+  await dispatchWorkflow(env, ICIM_WORKFLOW, { preopen: true }, slot.scheduledTime);
+  return { dispatch_key: slot.id, status: "accepted" };
+}
+
 function startIcimNav(env, scheduledTime) {
   const slot = new Date(scheduledTime);
   slot.setUTCHours(12, 0, 0, 0);
@@ -392,9 +461,70 @@ function startIcimNav(env, scheduledTime) {
   return startDatedWorkflow(env.ICIM_FIX12_NAV, closeInstanceId(original), original);
 }
 
+export function quantCloudSlot(scheduledTime) {
+  if (!Number.isSafeInteger(scheduledTime)) return null;
+  const clock = new Date(scheduledTime);
+  if (!Number.isFinite(clock.getTime())) return null;
+  const clockText = clock.toISOString();
+  const phase = QUANT_CLOUD_SLOTS[clockText.slice(11, 16)];
+  if (!phase || clock.getUTCDay() === 0 || clock.getUTCDay() === 6) return null;
+  const day = clockText.slice(0, 10);
+  return { day, phase, id: `quant-cloud-${phase}-${day}` };
+}
+
+export function quantCloudRequests(phase, env) {
+  if (phase === "source_prepare" && env.MICROCAP_CLOUD_SOURCE_ENABLED === "true") {
+    return [[PRIVATE_SOURCE_WORKFLOW, {}]];
+  }
+  if (phase === "prepare" || phase === "intraday") {
+    const preparing = phase === "prepare";
+    const requests = [];
+    if ((preparing ? env.MICROCAP_CLOUD_PREPARE_ENABLED : env.MICROCAP_CLOUD_INTRADAY_ENABLED) === "true") {
+      requests.push(["microcap-member-daily.yml", preparing
+        ? { validation_only: true, cloud_prepare: true }
+        : { validation_only: true, publication_mode: "realtime" }]);
+    }
+    if ((preparing ? env.ICIM_CLOUD_PREPARE_ENABLED : env.ICIM_CLOUD_INTRADAY_ENABLED) === "true") {
+      requests.push([ICIM_CLOUD_WORKFLOW, { cloud_phase: phase }]);
+    }
+    return requests;
+  }
+  if (["1100", "1140", "2055", "2220"].includes(phase) && env.MICROCAP_CLOUD_CLOSEOUT_ENABLED === "true") {
+    return [[PORTFOLIO_WORKFLOW, { readback_closeout: true, readback_slot: phase }]];
+  }
+  return [];
+}
+
+export function dispatchQuantCloudSlot(env, workflow, inputs, scheduledTime) {
+  if (!quantCloudSlot(scheduledTime)) throw new Error("Invalid original quant cloud slot");
+  return dispatchWorkflow(env, workflow, inputs, scheduledTime);
+}
+
 export default {
   async scheduled(controller, env, ctx) {
     const clock = new Date(controller.scheduledTime);
+    if (controller.cron === QUANT_CLOUD_CRON) {
+      const stamp = controller.scheduledTime;
+      if (env.ICIM_PREOPEN_ENABLED === "true" && env.ICIM_PREOPEN_OWNER === "cloud") {
+        const preopen = icimPreopenSlot(stamp);
+        if (preopen) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, preopen.id, preopen.scheduledTime));
+      }
+      const original = quantCloudSlot(stamp) ? stamp : stamp - 5 * 60_000;
+      const slot = quantCloudSlot(original);
+      if (slot && quantCloudRequests(slot.phase, env).length > 0) {
+        ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, slot.id, original));
+      }
+      // Preserve both legacy times when this trigger replaces their shared cron.
+      if (clock.getUTCMinutes() === 10) {
+        if (clock.getUTCHours() === 7 && env.MEMBER_DAILY_ENABLED === "true") {
+          ctx.waitUntil(dispatchWorkflow(env, "microcap-member-maintenance.yml", { task: "rebalance" }, stamp));
+        }
+        if (clock.getUTCHours() === 14 && env.PORTFOLIO_ENABLED === "true") {
+          ctx.waitUntil(dispatchWorkflow(env, PORTFOLIO_WORKFLOW, {}, stamp));
+        }
+      }
+      return;
+    }
     const currentAshare = controller.cron === ASHARE_CRON || controller.cron === PREVIOUS_LATE_ASHARE_CRON;
     const valuationAshare = currentAshare || controller.cron === VALUATION_ASHARE_CRON;
     const groupedAshare = valuationAshare || controller.cron === PREVIOUS_ASHARE_CRON;
@@ -422,7 +552,12 @@ export default {
     if (controller.cron === "0 1 * * *" && env.ICIM_PREOPEN_ENABLED === "true") {
       const weekday = new Date(controller.scheduledTime).getUTCDay();
       if (weekday >= 1 && weekday <= 5) {
-        ctx.waitUntil(dispatchWorkflow(env, ICIM_WORKFLOW, {preopen: true}, controller.scheduledTime));
+        if (env.ICIM_PREOPEN_OWNER === "cloud") {
+          const preopen = icimPreopenSlot(controller.scheduledTime);
+          if (preopen) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, preopen.id, preopen.scheduledTime));
+        } else if (!env.ICIM_PREOPEN_OWNER) {
+          ctx.waitUntil(dispatchWorkflow(env, ICIM_WORKFLOW, {preopen: true}, controller.scheduledTime));
+        }
       }
     }
     // Activation follows a verified seed and no-send acceptance. The existing
@@ -443,7 +578,14 @@ export default {
     if (controller.cron === "0 1 * * *" && env.MEMBER_DAILY_ENABLED === "true") {
       const weekday = new Date(controller.scheduledTime).getUTCDay();
       if (weekday >= 1 && weekday <= 5) {
-        ctx.waitUntil(dispatchWorkflow(env, "microcap-member-maintenance.yml", { task: "maintenance" }, controller.scheduledTime));
+        if (env.MICROCAP_CLOUD_SOURCE_ENABLED === "true") {
+          const slot = quantCloudSlot(controller.scheduledTime);
+          if (slot?.phase === "source_prepare") {
+            ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, slot.id, controller.scheduledTime));
+          }
+        } else {
+          ctx.waitUntil(dispatchWorkflow(env, "microcap-member-maintenance.yml", { task: "maintenance" }, controller.scheduledTime));
+        }
       }
     }
     // Keep both former cron expressions valid during Cloudflare propagation.

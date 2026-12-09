@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("./worker.js", import.meta.url));
-const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt, dispatchQuantCloudSlot, quantCloudSlot, quantCloudRequests, icimPreopenSlot, dispatchIcimPreopen } = await import("data:text/javascript;base64," + source.toString("base64"));
 
 const SUBA_PATH = "/repos/liuruojiang/multi-asset-allocation/actions/";
 const SUBA_CRON = "30 9,10 * * MON-FRI";
@@ -302,4 +302,161 @@ test("receipt handoff requires exact run identity and exactly one active artifac
   run.display_title = "wrong";
   await assert.rejects(requireLeguleguDailyReceipt(env, 456, date, released), /did not complete/);
   assert.ok(reads.every((method) => method === "GET"));
+});
+
+test("the new clock reserves one durable slot and leaves disabled production paths idle", async () => {
+  const cron = "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI";
+  const calls = [];
+  const active = { ...env, ICIM_CLOUD_PREPARE_ENABLED: "true", QUANT_CLOUD_SLOT: {
+    async create({ id }) {
+      calls.push(id);
+      if (calls.length > 1) throw new Error("existing instance");
+    },
+    async get(id) {
+      assert.equal(id, "quant-cloud-prepare-2026-12-09");
+      return { status: async () => ({ status: "running" }) };
+    },
+  } };
+  const morning = "2026-12-09T02:00:00Z";
+  await scheduled(cron, morning, env);
+  assert.deepEqual(calls, []);
+  await scheduled(cron, "2026-12-09T02:10:00Z", active);
+  assert.deepEqual(calls, []);
+  await scheduled(cron, morning, active);
+  await scheduled(cron, "2026-12-09T02:05:00Z", active);
+  assert.deepEqual(new Set(calls), new Set(["quant-cloud-prepare-2026-12-09"]));
+  assert.equal(quantCloudSlot(Date.parse("2026-12-12T02:00:00Z")), null);
+  assert.equal(quantCloudRequests("prepare", active).length, 1);
+});
+
+test("cloud readback uses the original private workflow without sending or recomputing", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push({ path: new URL(url).pathname, token: options.headers.Authorization,
+      body: JSON.parse(options.body) });
+    return new Response(null, { status: 204 });
+  });
+  const bindings = { ...env, MICROCAP_CLOUD_CLOSEOUT_ENABLED: "true" };
+  const stamp = Date.parse("2026-12-09T03:00:00Z");
+  const [[workflow, inputs]] = quantCloudRequests("1100", bindings);
+  await dispatchQuantCloudSlot(bindings, workflow, inputs, stamp);
+  assert.deepEqual(requests, [{
+    path: SUBA_PATH + "workflows/a-share-portfolio-close.yml/dispatches",
+    token: "Bearer fixture-suba",
+    body: { ref: "main", inputs: { date: "2026-12-09", readback_closeout: true, readback_slot: "1100" } },
+  }]);
+});
+
+test("the 09:00 owner flag selects one source route at the existing clock", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push([new URL(url).pathname, JSON.parse(options.body)]);
+    return new Response(null, { status: 204 });
+  });
+  const clock = "2026-12-09T01:00:00Z";
+  await scheduled("0 1 * * *", clock);
+  assert.equal(requests.filter(([path]) => path.endsWith("microcap-member-maintenance.yml/dispatches")).length, 1);
+  const reserved = [];
+  requests.length = 0;
+  await scheduled("0 1 * * *", clock, { ...env, MICROCAP_CLOUD_SOURCE_ENABLED: "true",
+    QUANT_CLOUD_SLOT: { async create({ id }) { reserved.push(id); } } });
+  assert.deepEqual(reserved, ["quant-cloud-source_prepare-2026-12-09"]);
+  assert.equal(requests.filter(([path]) => path.endsWith("microcap-member-maintenance.yml/dispatches")).length, 0);
+});
+
+test("the combined cron retains the two replaced legacy production times", async (t) => {
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    paths.push(new URL(url).pathname);
+    return new Response(null, { status: 204 });
+  });
+  const cron = "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI";
+  await scheduled(cron, "2026-12-09T07:10:00Z");
+  await scheduled(cron, "2026-12-09T14:10:00Z");
+  assert.deepEqual(paths, [
+    "/repos/liuruojiang/codex-daily-automation-probe/actions/workflows/microcap-member-maintenance.yml/dispatches",
+    SUBA_PATH + "workflows/a-share-portfolio-close.yml/dispatches",
+  ]);
+});
+
+test("the local owner keeps Cloudflare from submitting an extra IC/IM preopen run", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push([url, options.method]);
+    return new Response(null, { status: 204 });
+  });
+  await scheduled("0 1 * * *", "2026-12-09T01:00:07Z", {
+    ...env, MEMBER_DAILY_ENABLED: "false", ICIM_PREOPEN_ENABLED: "true", ICIM_PREOPEN_OWNER: "local",
+  });
+  assert.equal(requests.length, 1);
+  assert.match(requests[0][0], /ai-hot-digest/);
+});
+
+test("cloud preopen triggers share one durable identity across sources and retries", async (t) => {
+  const calls = [], ticks = "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI";
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
+  const bindings = { ...env, MEMBER_DAILY_ENABLED: "false",
+    ICIM_PREOPEN_ENABLED: "true", ICIM_PREOPEN_OWNER: "cloud",
+    QUANT_CLOUD_SLOT: {
+      async create(value) {
+        calls.push(value);
+        if (calls.length > 1) throw new Error("instance exists");
+      },
+      async get(id) {
+        assert.equal(id, "icim-preopen-2026-12-09");
+        return { async status() { return { status: "running" }; } };
+      },
+    },
+  };
+  await scheduled("0 1 * * *", "2026-12-09T01:00:07Z", bindings);
+  for (const minute of ["00", "05", "20"]) {
+    await scheduled(ticks, "2026-12-09T01:" + minute + ":13Z", bindings);
+  }
+  assert.deepEqual(calls, Array(4).fill({
+    id: "icim-preopen-2026-12-09", params: { scheduledTime: Date.parse("2026-12-09T01:00:00Z") },
+  }));
+});
+
+test("preopen attaches to the exact run and fails closed on ambiguous or incomplete reads", async (t) => {
+  const slot = icimPreopenSlot(Date.parse("2026-12-09T01:00:07Z"));
+  const bindings = { ...env, ICIM_PREOPEN_OWNER: "cloud" };
+  const match = { id: 17, display_title: "icim-dispatch:" + slot.id, head_branch: "main",
+    path: ".github/workflows/ic-im-v1-4-daily-digest.yml", event: "workflow_dispatch",
+    repository: { full_name: "liuruojiang/codex-daily-automation-probe" }, created_at: "2026-12-09T01:00:08Z" };
+  let listing = { total_count: 1, workflow_runs: [match] };
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (options.method === "POST") {
+      posts.push(JSON.parse(options.body));
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(listing);
+  });
+  assert.deepEqual(await dispatchIcimPreopen(bindings, slot, slot.scheduledTime + 10000),
+    { dispatch_key: slot.id, run_id: 17, status: "attached" });
+  listing = { total_count: 2, workflow_runs: [match, { ...match, id: 18 }] };
+  await assert.rejects(dispatchIcimPreopen(bindings, slot, slot.scheduledTime + 10000), /Multiple original/);
+  listing = { total_count: 2, workflow_runs: [match] };
+  await assert.rejects(dispatchIcimPreopen(bindings, slot, slot.scheduledTime + 10000), /incomplete/);
+  assert.equal(posts.length, 0);
+  listing = { total_count: 0, workflow_runs: [] };
+  await dispatchIcimPreopen(bindings, slot, slot.scheduledTime + 10000);
+  assert.deepEqual(posts, [{ ref: "main", inputs: { preopen: true, dispatch_key: slot.id } }]);
+});
+
+test("the activated morning producer uses its existing private owner and exact dated input", async (t) => {
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    posts.push({ url, authorization: request.headers.Authorization, body: JSON.parse(request.body) });
+    return new Response(null, { status: 204 });
+  });
+  const stamp = Date.parse("2026-12-09T01:00:00Z");
+  const bindings = { ...env, MICROCAP_CLOUD_SOURCE_ENABLED: "true" };
+  const [[workflow, inputs]] = quantCloudRequests(quantCloudSlot(stamp).phase, bindings);
+  await dispatchQuantCloudSlot(bindings, workflow, inputs, stamp);
+  assert.deepEqual(posts, [{
+    url: "https://api.github.com/repos/liuruojiang/multi-asset-allocation/actions/workflows/microcap-source-checkpoint.yml/dispatches",
+    authorization: "Bearer fixture-suba",
+    body: { ref: "main", inputs: { session: "2026-12-09", mode: "source_prepare" } },
+  }]);
 });

@@ -304,3 +304,20 @@ def test_normal_evening_restorer_uses_only_on_time_preopen_run(
     assert json.loads((directory / "latest.json").read_bytes())["verified_day"] == expected_day
     assert (directory / "journal" / (expected_day + ".json")).read_text() == expected_day
     assert sum(url.endswith("/zip") for url in seen) == 1
+
+@pytest.mark.parametrize("owner, submitted, eligible", [
+    ("local", True, "true"), ("local", False, "false"),
+    ("cloud", False, "true"), ("cloud", True, "false"),
+])
+def test_formal_preopen_admits_observation_only_from_selected_owner(monkeypatch, owner, submitted, eligible):
+    import plan_icim_preopen as gate
+    accepted = datetime.fromisoformat("2026-12-09T09:00:07+08:00")
+    now = datetime.fromisoformat("2026-12-09T09:05:00+08:00")
+    monkeypatch.setattr(gate, "trading_morning", lambda _payload, day: day.replace(day=8))
+    assert gate.plan("workflow_dispatch", "", "icim-preopen-2026-12-09", accepted, now,
+                     owner=owner, submitted_observation=submitted)["eligible"] == eligible
+    assert gate.plan("schedule", "45 0 * * 1-5", "", accepted, now,
+                     owner=owner)["eligible"] == "false"
+    expiry = datetime.fromisoformat("2026-12-09T09:36:00+08:00")
+    assert gate.plan("schedule", gate.EXPIRY_CRON, "", expiry, expiry,
+                     owner=owner, expiry=True)["eligible"] == "true"

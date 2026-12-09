@@ -164,24 +164,28 @@ def test_formal_upload_is_distinct_from_later_delivery_failure():
     run = {"repository": {"full_name": handoff.PORTFOLIO, "id": 6},
            "head_repository": {"full_name": handoff.PORTFOLIO, "id": 6},
            "event": "workflow_dispatch", "path": ".github/workflows/" + handoff.PORTFOLIO_WORKFLOW,
+           "display_title": "A-share portfolio delivery " + DAY, "actor": {"login": "liuruojiang"},
            "status": "completed", "conclusion": "failure", "head_branch": "main",
            "id": 8, "run_attempt": 2, "head_sha": "2" * 40}
     item = {"expired": False, "digest": "sha256:" + "4" * 64,
+            "created_at": DAY + "T12:00:30Z",
             "workflow_run": {"head_branch": "main", "id": 8, "head_sha": run["head_sha"],
                              "repository_id": 6, "head_repository_id": 6}}
-    upload = {"name": "Archive portfolio state", "conclusion": "success"}
-    jobs = [{"run_id": 8, "run_attempt": 2, "head_sha": run["head_sha"], "steps": [upload]}]
+    upload = {"name": "Archive portfolio state", "conclusion": "success", "status": "completed",
+              "started_at": DAY + "T12:00:00Z", "completed_at": DAY + "T12:01:00Z"}
+    jobs = [{"name": "hosted-report", "run_id": 8, "run_attempt": 2,
+             "head_sha": run["head_sha"], "steps": [upload]}]
 
     class GitHub:
-        def items(self, path, field):
-            assert path.endswith("/8/attempts/2/jobs") and field == "jobs"
+        def items(self, path, field, **kwargs):
+            assert path.endswith("/8/jobs") and field == "jobs" and kwargs == {"filter": "all"}
             return jobs
 
     assert handoff.portfolio_authority(GitHub(), run, item)
     upload["conclusion"] = "skipped"
     assert not handoff.portfolio_authority(GitHub(), run, item)
     upload["conclusion"] = "success"
-    jobs[0]["run_attempt"] = 1
+    upload["completed_at"] = DAY + "T12:00:25Z"
     assert not handoff.portfolio_authority(GitHub(), run, item)
 
 
@@ -200,7 +204,8 @@ def test_pending_date_is_rechecked_and_closed_by_original_task(monkeypatch, tmp_
     found.append((item, projected_returns()))
     reports.append((NEXT, 7, 8, report_proof(item)))
     last = handoff.reconcile(gateway, NEXT, tmp_path, True)
-    assert last["current"]["status"] == "closed"
+    assert last["current"]["status"] == "awaiting_portfolio_performance"
+    assert last["current"]["microcap_status"] == "closed"
     original = json.loads((tmp_path / (DAY + ".json")).read_bytes())
     assert original["consumer"]["report_date"] == NEXT and not gateway.calls
 
@@ -353,7 +358,9 @@ def test_daily_close_requires_exact_receipt_and_actual_portfolio_coverage(monkey
     monkeypatch.setattr(handoff, "projections", lambda *_: ([], []))
     monkeypatch.setattr(handoff, "consumer_reports", lambda *_: [(DAY, 9, 10, report)])
     current = handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]
-    assert current["status"] == "closed" and not current["consumer"]["portfolio_performance_covers_target"]
+    assert current["status"] == "awaiting_portfolio_performance"
+    assert current["microcap_status"] == "closed"
+    assert not current["consumer"]["portfolio_performance_covers_target"]
     report["return_conflicts"] = {"cloud_Microcap_returns": "conflicting"}
     assert handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]["status"] == "awaiting_portfolio_readback"
     report["return_conflicts"] = {"handoff_A": "conflicting"}
@@ -369,7 +376,8 @@ def test_daily_close_requires_exact_receipt_and_actual_portfolio_coverage(monkey
     assert handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]["status"] == "awaiting_portfolio_readback"
     report["return_streams"]["v25"][DAY] = data["returns"]["v25"]
     result = handoff.reconcile(gateway, DAY, inspect_consumer=True)["current"]
-    assert result["status"] == "closed" and result["consumer"]["producer_artifact_id"] == 16
+    assert result["status"] == "awaiting_portfolio_performance"
+    assert result["consumer"]["producer_artifact_id"] == 16
 
 
 def test_missing_increment_replays_original_checkpoint_only_once(tmp_path):

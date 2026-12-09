@@ -39,6 +39,10 @@ on:
         description: 'Original accepted SMTP artifact ID for marker-only recovery'
         type: string
         default: ''
+      cloud_prepare:
+        description: 'Verify only the prior-session checkpoint in the original member workflow'
+        type: boolean
+        default: false
       publication_mode:
         type: choice
         options: [close_confirmed, realtime]
@@ -193,6 +197,7 @@ jobs:
       - name: Install daily runtime
         run: python -m pip install numpy 'pandas<3' requests matplotlib 'akshare==1.18.46'
       - name: Validate publication clock and recovery inputs
+        if: inputs.cloud_prepare != true
         env:
           MODE: ${{ inputs.publication_mode }}
           REPORT_URL: ${{ inputs.reviewed_result_url }}
@@ -221,6 +226,8 @@ jobs:
           PERSIST_CHECKPOINT: ${{ inputs.persist_checkpoint }}
           EXTERNAL_SCHEDULE: ${{ inputs.external_schedule }}
           DISPATCH_KEY: ${{ inputs.dispatch_key }}
+          CLOUD_PREPARE: ${{ inputs.cloud_prepare }}
+          ROUTE_DATE: ${{ inputs.portfolio_nav_replay_date || inputs.reconcile_delivery_date || inputs.reconcile_delivery_phase || inputs.reconcile_receipt_id || inputs.reviewed_result_url || inputs.reviewed_result_sha256 }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           from datetime import datetime
@@ -233,6 +240,21 @@ jobs:
           sessions={x.date() if hasattr(x,'date') else x for x in sessions_for_day(today)}
           print('trading='+str(today in sessions).lower())
           mode=os.environ['MODE']
+          prepare=os.environ['CLOUD_PREPARE']=='true'
+          key=os.environ['DISPATCH_KEY']
+          scoped_realtime=key.startswith('microcap-intraday-')
+          if prepare or scoped_realtime:
+              expected=f'microcap-{"prepare" if prepare else "intraday"}-{today.isoformat()}'
+              if (key!=expected or os.environ['VALIDATE']!='true'
+                      or os.environ['PERSIST_CHECKPOINT']=='true' or os.environ['EXTERNAL_SCHEDULE']=='true'
+                      or os.environ['ROUTE_DATE'] or (not prepare and mode!='realtime')):
+                  raise ValueError('Invalid dated no-send member entry')
+              previous=[day for day in sessions if day<today]
+              if today in sessions and not previous:
+                  raise ValueError('Member entry has no independently verified previous session')
+              print('anchor='+max(previous).isoformat() if previous else 'anchor=')
+              print('date='+today.isoformat())
+              raise SystemExit(0)
           target=daily_target(os.environ['DISPATCH_KEY'],today,
               latest_completed_session() if mode=='close_confirmed' else today,
               external=os.environ['EXTERNAL_SCHEDULE']=='true',mode=mode,is_trading=today in sessions)
@@ -244,7 +266,7 @@ jobs:
           PY
       - name: Check delivery marker
         id: gate
-        if: steps.session.outputs.trading == 'true'
+        if: steps.session.outputs.trading == 'true' && inputs.cloud_prepare != true
         env:
           MODE: ${{ inputs.publication_mode }}
           VALIDATE: ${{ inputs.validation_only }}
@@ -265,17 +287,54 @@ jobs:
           name: ${{ steps.gate.outputs.marker_name }}
           path: delivery-marker/run-url.txt
       - name: Restore small member checkpoint
-        if: steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == ''
-        run: python -B automation/scripts/restore_microcap_member_checkpoint.py --strategy-sha '${{ steps.runtime.outputs.sha }}' --seed-config automation/config/microcap_member_checkpoint.json --not-after-date '${{ steps.session.outputs.date }}' --out checkpoint
+        id: restore
+        if: steps.session.outputs.trading == 'true' && (inputs.cloud_prepare == true || (steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == ''))
+        env:
+          DATE: ${{ steps.session.outputs.date }}
+          ANCHOR: ${{ steps.session.outputs.anchor }}
+          STRATEGY_SHA: ${{ steps.runtime.outputs.sha }}
+        run: |
+          bound=()
+          if [[ -n "$ANCHOR" ]]; then bound+=(--expected-date "$ANCHOR"); fi
+          mkdir -p cloud-member-entry
+          python -B automation/scripts/restore_microcap_member_checkpoint.py \
+            --strategy-sha "$STRATEGY_SHA" --seed-config automation/config/microcap_member_checkpoint.json \
+            --not-after-date "${ANCHOR:-$DATE}" --out checkpoint "${bound[@]}" > cloud-member-entry/restore.json
       - name: Verify member checkpoint
         id: previous
-        if: steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == ''
+        if: steps.restore.outcome == 'success'
         run: |
           python -B microcap/scripts/member_period_handoff.py verify --checkpoint checkpoint/checkpoint.json
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           cp=json.load(open('checkpoint/checkpoint.json'))
           print('same_day='+str(cp['as_of_date']=='${{ steps.session.outputs.date }}').lower())
+          PY
+      - name: Preserve exact Microcap morning checkpoint readback
+        if: inputs.cloud_prepare == true && steps.previous.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-cloud-prepare-${{ steps.session.outputs.date }}
+          path: cloud-member-entry/restore.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Wait for 14:15 before sourcing the scheduled intraday report
+        if: steps.gate.outputs.should_send == 'true' && startsWith(inputs.dispatch_key, 'microcap-intraday-')
+        run: |
+          python -B - <<'PY'
+          from datetime import datetime, time
+          from time import sleep
+          from zoneinfo import ZoneInfo
+          zone = ZoneInfo('Asia/Shanghai')
+          now = datetime.now(zone)
+          start = datetime.combine(now.date(), time(14,15), zone)
+          seconds = (start - now).total_seconds()
+          if seconds > 10 * 60 or now.time() >= time(15):
+              raise ValueError('Outside the original intraday slot')
+          if seconds > 0:
+              sleep(seconds)
+          if not time(14,15) <= datetime.now(zone).time() < time(15):
+              raise ValueError('Missed the original intraday window')
           PY
       - name: Collect only member daily inputs
         if: steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == '' && steps.previous.outputs.same_day != 'true'

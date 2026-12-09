@@ -21,6 +21,7 @@ def resolve(*, validation, persist='false', external='false', completed='2026-11
     # Only wall-clock and calendar transport are software adapters. Execute
     # the actual resolver and its original guard, without faking a run result.
     body=body.replace('from datetime import datetime','')
+    body=body.replace("'../automation/scripts'", repr(str(ROOT/'scripts')))
     class Clock(datetime):
         @classmethod
         def now(cls,tz=None):
@@ -30,8 +31,9 @@ def resolve(*, validation, persist='false', external='false', completed='2026-11
     calendar.sessions_for_day=lambda _: (date(2026,11,12),date(2026,11,13))
     calendar.latest_completed_session=lambda: date.fromisoformat(completed)
     output=io.StringIO()
-    with patch.dict('os.environ',dict(MODE='close_confirmed',VALIDATE=validation,
+    with patch.dict('os.environ',dict(MODE='close_confirmed',VALIDATE=validation,CLOUD_PREPARE='false',
             PERSIST_CHECKPOINT=persist,EXTERNAL_SCHEDULE=external,DISPATCH_KEY=key)), \
+         patch.object(sys,'path',list(sys.path)), \
          patch.dict(sys.modules,{'scripts.exchange_calendar':calendar}),redirect_stdout(output):
         exec(compile(body,'actual-daily-session-resolver','exec'),{'datetime':Clock})
     return output.getvalue()
