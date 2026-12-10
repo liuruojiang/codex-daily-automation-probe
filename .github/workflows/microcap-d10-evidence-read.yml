@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   inspect:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Decode fixed issuer documents with the runner PDF reader'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Check the two dated share observations and notice field identities'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -67,7 +67,17 @@ jobs:
                       values={key:str(row.get(key)) for key in keys}
                       assert all(re.fullmatch(r"[\d .:E+T-]+|None",v) for v in values.values())
                       rows.append({"ann":ann,"row_sha256":h(canon(row)),"values":values})
-                  candidates.append({"capture_sha256":h(b),"rows":rows})
+                  row_summary={"capture_sha256":h(b),"rows":rows}
+                  if symbol=="300995":
+                      obs=str(P(p).parent/"dated_window.raw")
+                      bounded=str(P(p).parent/"bounded_1.raw")
+                      outdata=json.loads(read(obs))
+                      rawrows=(outdata.get("result") or {}).get("data") or []
+                      row_summary["independent_12_10"]=[{k:str(r[k]) for k in r if k in ("TRADE_DATE","TOTAL_SHARES","FREE_SHARES","FREE_SHARE","FREE_SHARES_A","TOTAL_SHARE","TOTAL_CAPITAL","FREE_CAPITAL")} for r in rawrows if str(r.get("TRADE_DATE","")).startswith("2026-12-10")]
+                      row_summary["independent_field_names"]=sorted((rawrows[0] if rawrows else {}).keys())
+                      known=json.loads(read(bounded),parse_float=decimal.Decimal)["result"]["data"]
+                      row_summary["bounded_max_date"]=max((r["END_DATE"][:10] for r in known),default=None)
+                  candidates.append(row_summary)
               result["shares"][symbol]=candidates
           def notices(folder):
               p=str(P(folder)/"manifest.json")
@@ -95,9 +105,10 @@ jobs:
               changed={}
               for k in old.keys() & new.keys():
                   keys=sorted(f for f in old[k].keys() | new[k].keys() if old[k].get(f)!=new[k].get(f))
-                  if keys: changed[k]={"changed_field_count":len(keys),"old_sha256":h(canon(old[k])),"new_sha256":h(canon(new[k]))}
+                  if keys: changed[k]={"changed_fields":[f for f in keys if re.fullmatch(r"[a-z_]{1,48}",f)],"changed_field_count":len(keys),"old_sha256":h(canon(old[k])),"new_sha256":h(canon(new[k]))}
               allow={"AN202612101832576364","AN202612071832443417","AN202612071832452470","AN202612071832452471"}
               result["public_rows"]={k:[{"title":str(r.get("title",""))[:180],"notice_date":str(r.get("notice_date",""))[:40],"columns":[str(x.get("column_code",""))[:12] for x in r.get("columns",[])],"codes":[str(x.get("stock_code",""))[:12] for x in r.get("codes",[])]} for r in (prev.get(k),curr.get(k)) if r] for k in sorted(allow)}
+              result["replacement_stable_delta"]={f:[str(old["AN202612071832443417"].get(f,""))[:110],str(new["AN202612101832576364"].get(f,""))[:110]] for f in ("notice_date","display_time","title","art_code") if f in old["AN202612071832443417"] or f in new["AN202612101832576364"]}
               result["notice"]={"before_count":len(old),"after_count":len(new),"before_sha256":h(canon(old)),"after_sha256":h(canon(new)),"added":sorted(new.keys()-old.keys()),"missing":sorted(old.keys()-new.keys()),"changed":changed}
           except (KeyError,AssertionError,ValueError) as e:
               result["notice_error"]=type(e).__name__
@@ -132,15 +143,15 @@ jobs:
                   continue
               document=subprocess.run(["pdftotext","-layout","-l","8",str(pdf),"-"],capture_output=True,timeout=20,check=False)
               lines=[s.strip() for s in document.stdout.decode("utf-8",errors="replace").splitlines() if s.strip()]
-              choose=[s[:120] for s in lines if any(k in s.replace(",","").replace(" ","") for k in ("7964089","12231","92211057","92110949","2026年12月16日","风险警示","风险提示","股票简称"))]
-              result[identity]={"document_available":True,"url":url,"sha256":hashlib.sha256(b).hexdigest(),"size":len(b),"header":[s[:100] for s in lines[:5]],"relevant_lines":choose[:8],"text_exit":document.returncode}
+              choose=[s[:120] for s in lines if any(k in s.replace(",","").replace(" ","") for k in ("7964089","12231","92211057","92110949","31256063","31268294","23291974","60954994","60942763","68919083","2026年12月16日","2026年12月11日","有限售条件股份","无限售条件股份","风险警示","风险提示","股票简称"))]
+              result[identity]={"document_available":True,"url":url,"sha256":hashlib.sha256(b).hexdigest(),"size":len(b),"header":[s[:100] for s in lines[:5]],"relevant_lines":choose[:24],"text_exit":document.returncode}
           (root/"public-issuer-document-check.json").write_text(json.dumps(result,ensure_ascii=False,indent=2)+"\n")
           PY
       - name: Preserve the minimal delta without raw archive or strategy data
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: market-source-issuer-check
+          name: market-source-dated-crosscheck
           path: |
             ${{ runner.temp }}/public-market-delta.json
             ${{ runner.temp }}/public-issuer-document-check.json
