@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from maintain_microcap_local import (
-    CLOUD_NOTICE_OWNER_SCHEMA, cloud_source_caller, import_notice_evidence, validate_runtime,
+    CLOUD_NOTICE_OWNER_SCHEMA, SOURCE_RUNTIMES, cloud_source_caller, import_notice_evidence, validate_runtime,
 )
 from microcap_local_due import BJ, completed, morning_target, pool_binding
 from microcap_morning_producer_notice import digest, verify
@@ -119,6 +119,16 @@ def native_maintenance(command, out, run, target, scope, receipt, *, native=run_
             failures.append(dict(attempt=attempt, status='native_exit_zero',
                                  reused_stages=checkpoint.get('reused_stages') if checkpoint else None))
             return
+
+
+def select_approved_seed(host, scoped, *, private_preparation):
+    stock, whole = host['scoped_inputs'], scoped['whole_seed']
+    if not scoped['enabled'] or not stock or not whole or stock['target'] != whole['date']:
+        raise ValueError('The actual main branch has not approved matching source and whole assets')
+    if stock['runtime_sha'] != scoped['producer_sha'] and not (
+            private_preparation and cloud_source_caller() and stock['runtime_sha'] in SOURCE_RUNTIMES):
+        raise ValueError('The approved seed producer differs from the configured runtime')
+    return stock, whole
 
 
 def cloud_notice_owner(archived, notice, target):
