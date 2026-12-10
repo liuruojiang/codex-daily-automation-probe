@@ -9,14 +9,14 @@ permissions:
   actions: read
 jobs:
   verify:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Replay the original complete 301429 collection without overwriting quote evidence'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Verify the connected Dec 10 source review through original native entry points'
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:
       - uses: actions/checkout@v6
         with:
           repository: liuruojiang/microcap
-          ref: 0697b846f8718ee1023af25c4842a4516692cedd
+          ref: 1a17aa5ebce608a87682a1256878f366f2eecbe9
           path: native
           persist-credentials: false
       - uses: actions/setup-python@v6
@@ -42,6 +42,7 @@ jobs:
           done
       - name: Exercise only the affected source verifiers
         run: |
+          python -m py_compile native/scripts/st_notice_boundary_review.py native/scripts/share_change_source.py
           python - <<'PY'
           import hashlib,io,json,os,pathlib,re,sys,zipfile
           from pathlib import Path,PurePosixPath
@@ -68,9 +69,9 @@ jobs:
               return out
           def obj(p):
               return json.loads(read(p))
-          result={"source_run":48593456319,"source_artifact":16434449621,"native_candidate":"0697b846f8718ee1023af25c4842a4516692cedd","formal_publication":False,"share":{}}
+          result={"source_run":48593456319,"source_artifact":16434449621,"native_candidate":"1a17aa5ebce608a87682a1256878f366f2eecbe9","formal_publication":False,"share":{}}
           from scripts import st_notice_boundary_20261210_dec08 as boundary
-          from scripts.st_notice_refresh import _native,_precision_drift_only
+          from scripts.st_notice_refresh import _native,_precision_drift_only,_boundary_precision_drift
           try:
               archive=prefix+".microcap_index_cache/"
               pointer=obj(archive+"st_notice_archive_pointer.json")
@@ -89,7 +90,7 @@ jobs:
                           save(q)
                   return _native(saved.parent,"2026-12-08")
               before,after=extract_notice(prior),extract_notice(incoming)
-              report=boundary.reviewed_boundary(before,after,_precision_drift_only)
+              report=_boundary_precision_drift(before,after)
               assert report and not report["historical_state_rewrite_authorized"]
               edited={**after,boundary.NEW:{**after[boundary.NEW],"title":"*ST test must fail closed"}}
               assert boundary.reviewed_boundary(before,edited,_precision_drift_only) is None
@@ -157,33 +158,9 @@ jobs:
                       cached=save(p)
                       before_state=obj(source_prefix+symbol+".json")
                       share.verify_share_cache(root=root,symbol=symbol,as_of=before_state["query_end"])
-                      if symbol=="301429":
-                          from decimal import Decimal
-                          candidate=cached.read_bytes()
-                          exact=[]
-                          for q in m["files"]:
-                              if not q.startswith(source_prefix+"providers/dual_source_dated_window_v1/301429/") or not q.endswith("/collection.json"): continue
-                              case=obj(q)
-                              if case.get("query_end")!="2026-12-10" or case.get("previous_candidate_sha256")!=sha(candidate): continue
-                              entry=case["files"]["unfiltered"][0]
-                              raw=read(source_prefix+entry["raw_path"])
-                              if sha(raw)=="b326f7669fdc54c4e7be4c4e3a36274770bf72380f2f27fe0b257bdb1ca41711":
-                                  exact.append(case)
-                          assert len(exact)==1
-                          def original_proof(relative,digest):
-                              raw=read(source_prefix+relative)
-                              assert sha(raw)==digest
-                              return raw
-                          proposed,facts=share.verify_dated_window(
-                              exact[0],symbol=symbol,previous_day=before_state["query_end"],
-                              end="2026-12-10",previous_candidate=candidate,bound=original_proof,root=root)
-                          result["share"][symbol]={"status":"validated","mode":"frozen original collection",
-                                                   "prior":before_state["query_end"],"curve_sha256":sha(proposed),
-                                                   "unchanged_prior_curve":candidate==proposed,"facts_keys":sorted(facts)}
-                      else:
-                          frame=share.refresh_share_change(root=root,symbol=symbol,cache_path=cached,as_of=date(2026,12,10),allow_network=True)
-                          share.verify_share_cache(root=root,symbol=symbol,as_of="2026-12-10")
-                          result["share"][symbol]={"status":"validated","prior":before_state["query_end"],"rows":len(frame),"curve_sha256":sha(cached.read_bytes())}
+                      frame=share.refresh_share_change(root=root,symbol=symbol,cache_path=cached,as_of=date(2026,12,10),allow_network=True)
+                      share.verify_share_cache(root=root,symbol=symbol,as_of="2026-12-10")
+                      result["share"][symbol]={"status":"validated","prior":before_state["query_end"],"rows":len(frame),"curve_sha256":sha(cached.read_bytes())}
                   except Exception as e:
                       result["share"][symbol]={"status":"blocked","error_type":type(e).__name__,"error":str(e).splitlines()[0][:210]}
           except Exception as e:
