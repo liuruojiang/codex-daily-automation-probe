@@ -439,6 +439,7 @@ jobs:
           TARGET: ${{ steps.schedule.outputs.date }}
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
           MICROCAP_WARM_ROSTER_MANIFEST: scoped-weekly-roster/latest.json
+          MICROCAP_DATED_CLOSE_RECOVERY: ${{ inputs.task == 'rebalance_recovery' && steps.schedule.outputs.date || '' }}
         run: |
           args=()
           if [[ "${{ steps.resume.outputs.restored }}" == 'true' ]]; then args+=(--resume-state '${{ steps.resume.outputs.manifest }}'); fi
