@@ -1,0 +1,16 @@
+name: December 10 microcap one-shot recovery
+run-name: microcap-dispatch:microcap-recovery-v1-2026-12-10
+on:
+  push:
+    branches: [dot/microcap-d10-one-shot]
+    paths: [.github/workflows/microcap-d10-one-shot-recovery.yml]
+permissions:
+  contents: read
+  actions: write
+jobs:
+  recover:
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.ref == 'refs/heads/dot/microcap-d10-one-shot' && github.event.head_commit.message == 'Run authorized December 10 microcap recovery once'
+    uses: ./.github/workflows/microcap-member-maintenance.yml
+    with:
+      task: rebalance_recovery
+      dispatch_key: microcap-recovery-v1-2026-12-10
