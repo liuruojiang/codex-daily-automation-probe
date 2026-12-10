@@ -724,6 +724,7 @@ def select_local_notice_forward(*,root,protected_root,state,symbols,target,out,n
         'f67b8a7c473039730600469e4b69823b6f7263e3254cecdb05c911b2549a0271',
         'a17db87a2a1b3b0e457d908d622a38c2d5d05ae1b241a998131f433fcb123b05',
         'fe40a55115afd5abe93875e011215553ddad680f02fd73e54064ed46f6eb99fa',
+        '80f3f0624046ad15add0a39ab05679ba31f8d1b42e4f844410cc73018083cfe2',
     }:
         raise ValueError('Local notice selector dependency is not the reviewed exact source')
     import microcap_notice_prefix as prefix

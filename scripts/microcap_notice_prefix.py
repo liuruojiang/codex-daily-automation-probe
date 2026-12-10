@@ -88,6 +88,18 @@ def prefix_archive(old, new):
                 {k:v for k,v in new.items() if k!='daily_increments'})
 
 
+# The approved Dec 8 seed preserves the Nov 11 prefix and adds the reviewed 688511 catalog entry.
+REVIEWED_DEC08_EXTENSION = {
+    'legacy_authority_sha256': 'db23caa0f8ecc65e0720bb5f797023ec57313773dbc513284cc404608edbdc94',
+    'authority': [
+        '.microcap_index_cache/st_notice_sources/refresh_20261209T010032801027Z_4ec35e199dcf/archive.json',
+        '4697014766c5a856b49c428a0ea21aefa62276dede90e1b546576fb9a615cb68',
+    ],
+    'formal_manifest_sha256': '7217f7045af90ff66d3cccea548ef2cdf9e10096139e17f46e7480643de7ea6b',
+    'added_symbols': {'688511': {'status': 'source_bounded_market_notice_chain', 'first_sample_date': '2021-07-30'}},
+}
+
+
 # Execute P2 code in its own interpreter; importing another checkout's scripts
 # in the controller process would mix module identities.  The child only reads.
 NATIVE = r'''
@@ -109,6 +121,12 @@ def is_prefix(a,b):
  x=a.get('daily_increments');y=b.get('daily_increments')
  return (isinstance(x,list) and x and isinstance(y,list) and len(y)>=len(x) and y[:len(x)]==x
   and {k:v for k,v in a.items() if k!='daily_increments'}=={k:v for k,v in b.items() if k!='daily_increments'})
+def reviewed_catalog_extension(old,new,ref,old_ref,review):
+ if ref!=review['authority'] or old_ref[1]!=review['legacy_authority_sha256']:
+  return False
+ before=old['symbols'];added=review['added_symbols']
+ return (not before.keys()&added.keys() and new['symbols']=={**before,**added}
+  and is_prefix({k:v for k,v in old.items() if k!='symbols'},{k:v for k,v in new.items() if k!='symbols'}))
 if str(mode)=='prefix':
  old=read(data,spec['start']);new=read(data,spec['end'])
  if not is_prefix(old,new) or len(new['daily_increments'])!=len(old['daily_increments'])+1:
@@ -177,17 +195,19 @@ else:
  ref=list(resolve_archive_reference(data));current=read(data,ref)
  source_closure(data,*ref)
  fresh=freshness_source_files(data)
+ reviewed_extension=False
  if ref==spec['start']:
   if current!=read(profile,spec['start']):raise ValueError('Private old authority differs from approved prefix')
   state='advance'
  else:
   endpoint=read(profile,spec['end'])
-  if (not is_prefix(endpoint,current)
+  reviewed_extension=reviewed_catalog_extension(endpoint,current,ref,spec['end'],spec['reviewed_dec08_extension'])
+  if ((not is_prefix(endpoint,current) and not reviewed_extension)
    or (ref!=spec['end'] and len(current['daily_increments'])<=len(endpoint['daily_increments']))):
    raise ValueError('Private authority is unrelated, unknown, or not a strict successor')
   state='covered' if fresh else 'covered_baseline_without_active_freshness'
  result=dict(mode='current',state=state,authority=ref,native_runtime=spec['producer'],
-  old_prefix_unchanged=True,original_clocks_retained=True)
+  old_prefix_unchanged=True,original_clocks_retained=True,reviewed_catalog_extension=reviewed_extension)
 print(json.dumps(result))
 '''
 
@@ -209,7 +229,7 @@ def real_native(runtime_root,data_root,mode,profile_root=None,requested_target=N
     reader=subprocess.check_output(['git','-C',str(runtime_root),'rev-parse','HEAD'],encoding='utf-8').strip()
     spec=dict(start=START,end=END,target=TARGET,receipts=RECEIPTS,end_pointer=END_POINTER,
               producer=reader,pointer=POINTER,freshness=FRESHNESS,prefix=PREFIX,
-              forward_target=requested_target)
+              forward_target=requested_target,reviewed_dec08_extension=REVIEWED_DEC08_EXTENSION)
     process=subprocess.run([sys.executable,'-B','-X','utf8','-c',NATIVE,str(runtime_root),str(data_root),
         mode,str(profile_root or data_root),json.dumps(spec)],capture_output=True,encoding='utf-8',
         env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
@@ -477,23 +497,32 @@ def import_prefix(*,root,protected_root,state,pool,bundle,expected_sha,not_after
                 _rollback_pair(root,original,wanted)
         current=validate_native_current(native(root,root,'current',profile_root=view))
         if not _same(refs):raise NoticePrefixError('notice_prefix_protected_reference_changed')
-        if current['state']=='covered_baseline_without_active_freshness':
+        reviewed_extension = current.get('reviewed_catalog_extension') is True
+        if reviewed_extension or current['state']=='covered_baseline_without_active_freshness':
             # Bootstrap intentionally copies immutable authority objects only.
             # A complete consumer already at this authority is the baseline,
             # so it needs no older producer freshness to accept its own state.
             pointer_raw=bound(protected,POINTER).read_bytes()
             protected_ref=json.loads(pointer_raw)
-            formal=json.loads(refs[protected/'outputs/top100_delivery_manifest.json'])
-            if (protected_ref!={'manifest_path':current['authority'][0],'manifest_sha256':current['authority'][1]}
-                    or formal.get('inputs',{}).get(POINTER) not in (
-                        hashlib.sha256(pointer_raw).hexdigest(),
-                        hashlib.sha256(pointer_raw.replace(b'\r\n',b'\n')).hexdigest())):
+            formal_raw=refs[protected/'outputs/top100_delivery_manifest.json']
+            formal=json.loads(formal_raw)
+            if protected_ref!={'manifest_path':current['authority'][0],'manifest_sha256':current['authority'][1]}:
+                raise NoticePrefixError('notice_prefix_missing_active_requires_actual_formal_consumer_authority')
+            if reviewed_extension:
+                if (current['authority']!=REVIEWED_DEC08_EXTENSION['authority']
+                        or hashlib.sha256(formal_raw).hexdigest()!=REVIEWED_DEC08_EXTENSION['formal_manifest_sha256']):
+                    raise NoticePrefixError('notice_prefix_reviewed_catalog_extension_requires_exact_approved_seed')
+            elif formal.get('inputs',{}).get(POINTER) not in (
+                    hashlib.sha256(pointer_raw).hexdigest(),
+                    hashlib.sha256(pointer_raw.replace(b'\r\n',b'\n')).hexdigest()):
                 raise NoticePrefixError('notice_prefix_missing_active_requires_actual_formal_consumer_authority')
         if current['state'] in ('covered','covered_baseline_without_active_freshness'):
             if transaction.exists() and _pair(root)==wanted and journal['status'] in ('intent','rolled_back'):
                 atomic(transaction,encode(dict(journal,status='reconciled')))
             result=dict(status='skipped_notice_prefix_already_covered',authority=current['authority'],
                         private_pointer_changed=False,private_freshness_changed=False)
+            if reviewed_extension:
+                result['reviewed_catalog_extension'] = True
         else:
             if current.get('authority')!=START:raise NoticePrefixError('notice_prefix_expected_prior_authority_differs')
             old=_pair(root)

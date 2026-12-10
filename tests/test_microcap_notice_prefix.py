@@ -1,4 +1,5 @@
 """Private software fixtures; only separate real tests claim Native evidence."""
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -23,6 +24,26 @@ def test_configured_scoped_reader_can_verify_the_protected_notice_role(tmp_path,
         m.runtime_role(tmp_path, m.PRODUCER)
     with pytest.raises(m.NoticePrefixError, match='native_git_role_differs'):
         m.runtime_role(tmp_path, m.CONSUMER)
+
+
+def test_reviewed_catalog_extension_preserves_all_original_records():
+    # Exercise the same comparator defined in the isolated native read script.
+    definitions = [node for node in ast.parse(m.NATIVE).body if isinstance(node, ast.FunctionDef)
+                   and node.name in {'is_prefix', 'reviewed_catalog_extension'}]
+    native = {}
+    exec(compile(ast.Module(body=definitions, type_ignores=[]), '<native notice check>', 'exec'), native)
+    extension = native['reviewed_catalog_extension']
+    review = m.REVIEWED_DEC08_EXTENSION
+    old = {'symbols': {'000001': {'status': 'existing'}}, 'daily_increments': [{'date': '2026-11-11'}], 'schema_version': 3}
+    new = dict(old, symbols={**old['symbols'], **review['added_symbols']},
+               daily_increments=[*old['daily_increments'], {'date': '2026-12-08'}])
+
+    assert extension(old, new, review['authority'], m.END, review)
+    assert not extension(old, new, [review['authority'][0], '0'*64], m.END, review)
+    assert not extension(old, new, review['authority'], [m.END[0], '0'*64], review)
+    assert not extension(old, dict(new, symbols={**new['symbols'], '000002': {}}), review['authority'], m.END, review)
+    assert not extension(old, dict(new, symbols={**new['symbols'], '000001': {}}), review['authority'], m.END, review)
+    assert not extension(old, dict(new, daily_increments=new['daily_increments'][1:]), review['authority'], m.END, review)
 
 
 def put(root,name,raw):
