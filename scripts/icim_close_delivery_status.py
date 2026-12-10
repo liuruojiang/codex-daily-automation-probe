@@ -228,7 +228,7 @@ def write_status(report, repository, output):
     if "readiness_resolution" in report:
         lines.append(f"- Readiness resolution: **{report['readiness_resolution']['status']}**.")
     if kind == "close" and day and status != "not_due" and not report.get("readiness"):
-        lines.append("- No verified readiness receipt found for this trading day. Check the readiness workflow.")
+        lines.append("- No verified on-demand readiness receipt was recorded for this trading day.")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
         summary.write("\n".join(lines) + "\n")
     output.parent.mkdir(parents=True, exist_ok=True)
