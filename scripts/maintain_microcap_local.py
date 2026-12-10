@@ -15,6 +15,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 from zoneinfo import ZoneInfo
 import subprocess
 import sys
@@ -41,6 +42,12 @@ BOOTSTRAP_RUNTIMES = {*SOURCE_RUNTIMES, '140b9c192e65a2b36a6b02106496e89f1143a4a
                       'c8d15e418c7003021866cd2aa4984e3e9a7103b6',
                       'a4adeacca194d5add4cfea0456c27e9da5444e45'}
 CACHE = '.microcap_index_cache/'
+CLOUD_NOTICE_OWNER_SCHEMA = 'microcap_cloud_notice_owner_v1'
+
+
+def cloud_source_caller():
+    return (os.environ.get('GITHUB_ACTIONS') == 'true'
+            and os.environ.get('GITHUB_REPOSITORY') == 'liuruojiang/multi-asset-allocation')
 
 
 def bound(root, relative):
@@ -668,6 +675,40 @@ def refresh_notice_with_existing_pages(*,root,target,required_asof,out,refresh,r
     return refresh(root=root,target=target,**options)
 
 
+def verify_cloud_notice_owner(consumer, bootstrap_receipt, target, receipt_path, receipt_sha):
+    from scripts.st_history_scope import POINTER_PATH, resolve_archive_reference
+    from scripts.st_notice_refresh import FRESHNESS
+
+    if not cloud_source_caller():
+        raise ValueError('A cloud notice owner requires the private source workflow')
+    raw = receipt_path.read_bytes()
+    if sha(raw) != receipt_sha:
+        raise ValueError('Cloud notice owner receipt SHA-256 differs')
+    owner = json.loads(raw)
+    seed = owner['seed_date']
+    if (owner.get('schema') != CLOUD_NOTICE_OWNER_SCHEMA or owner.get('target') != target
+            or date.fromisoformat(seed).isoformat() != seed or not seed < target
+            or not re.fullmatch(r'[0-9a-f]{40}', owner['reader_sha'])
+            or any(not re.fullmatch(r'[0-9a-f]{64}', owner[key])
+                   for key in ('binding_sha256', 'source_bundle_sha256', 'whole_bundle_sha256'))):
+        raise ValueError('Cloud notice owner refers to another session or original asset')
+    consumer = consumer.resolve()
+    git = ['git', '-C', str(consumer)]
+    reader = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+    dirty = subprocess.check_output([*git, 'diff', '--name-only', 'HEAD'], text=True).splitlines()
+    if reader != owner['reader_sha'] or any(not name.startswith((CACHE, 'outputs/')) for name in dirty):
+        raise ValueError('Cloud notice reader differs from the restored executable identity')
+
+    pointer_sha = sha(bound(consumer, POINTER_PATH).read_bytes())
+    original = json.loads(bound(consumer, FRESHNESS).read_bytes())
+    if (Path(bootstrap_receipt.get('source_root', '')).resolve() != consumer
+            or bootstrap_receipt.get('reference_consumed_through') != seed
+            or bootstrap_receipt.get('files', {}).get(POINTER_PATH) != pointer_sha
+            or original['target'] != seed
+            or list(resolve_archive_reference(consumer)) != owner['notice_authority']):
+        raise ValueError('Cloud notice bootstrap differs from the independently verified prior authority')
+
+
 def select_local_notice_forward(*,root,protected_root,state,symbols,target,out,native=None,writer_locked=False):
     """Select an original same-authority receipt for the actual AB214 owner.
 
@@ -1180,11 +1221,17 @@ def main(argv=None):
     p.add_argument('--pool', type=Path, required=True)
     p.add_argument('--as-of', required=True)
     p.add_argument('--notice-source-root', type=Path)
+    p.add_argument('--cloud-notice-owner', type=Path)
+    p.add_argument('--cloud-notice-owner-sha256')
     p.add_argument('--resume-notice-generation', type=Path)
     p.add_argument('--current-name-capture')
     p.add_argument('--reuse-verified-stock-from', type=Path)
     p.add_argument('--share-backup-deadline', type=datetime.fromisoformat)
     args = p.parse_args(argv)
+    if bool(args.cloud_notice_owner) != bool(args.cloud_notice_owner_sha256):
+        p.error('A cloud notice owner requires a receipt and its SHA-256')
+    if args.cloud_notice_owner and (args.action != 'run' or args.notice_source_root):
+        p.error('A cloud notice owner is only valid for native notice collection')
     if args.share_backup_deadline and args.share_backup_deadline.utcoffset() is None:
         p.error('Share backup deadline requires an explicit time zone')
     root, state = args.root.resolve(), args.state_root.resolve()
@@ -1219,7 +1266,12 @@ def main(argv=None):
                    orchestrator_sha256=sha(Path(__file__).read_bytes()), target=args.as_of,
                    scope_sha256=scope_sha, master_sha256=sha(bound(root, CACHE + 'security_master.csv').read_bytes()))
     with writer_lock(state / 'writer.lock'):
-        initialization = bootstrap_coverage(json.loads((state / 'bootstrap.json').read_bytes()), symbols)
+        bootstrap_receipt = json.loads((state / 'bootstrap.json').read_bytes())
+        initialization = bootstrap_coverage(bootstrap_receipt, symbols)
+        if args.cloud_notice_owner:
+            verify_cloud_notice_owner(args.protected_root, bootstrap_receipt, args.as_of,
+                                      args.cloud_notice_owner, args.cloud_notice_owner_sha256)
+            context['cloud_notice_owner_sha256'] = args.cloud_notice_owner_sha256
         journal = Journal(state / 'runs' / args.as_of, root, context)
         def notice_verify():
             proof = json.loads(bound(root, FRESHNESS).read_bytes())
@@ -1231,8 +1283,9 @@ def main(argv=None):
             if bound(root, FRESHNESS).exists():
                 try: notice_verify(); return
                 except ValueError: pass
-            select_local_notice_forward(root=root,protected_root=args.protected_root,state=state,symbols=symbols,
-                target=args.as_of,out=state/'runs'/args.as_of/'local-notice-forward',writer_locked=True)
+            if not args.cloud_notice_owner:
+                select_local_notice_forward(root=root,protected_root=args.protected_root,state=state,symbols=symbols,
+                    target=args.as_of,out=state/'runs'/args.as_of/'local-notice-forward',writer_locked=True)
             if args.notice_source_root:
                 import_notice_evidence(args.notice_source_root, root, args.as_of)
             else:
