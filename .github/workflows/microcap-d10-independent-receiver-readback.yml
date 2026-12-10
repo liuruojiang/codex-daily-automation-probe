@@ -8,7 +8,7 @@ permissions:
   actions: read
 jobs:
   readback:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Check the Dec 10 receiver against unchanged original Dec 8 state'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Bind the independent Dec 10 receiver check to the exact artifact repository'
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     steps:
@@ -39,7 +39,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api /repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16458391669 --jq '.workflow_run.id' | grep -Fx 48651778982
-          gh run download 48651778982 -n dec10-isolated-native-replay-summary -D "$RUNNER_TEMP/source-proof"
+          gh run download -R liuruojiang/codex-daily-automation-probe 48651778982 -n dec10-isolated-native-replay-summary -D "$RUNNER_TEMP/source-proof"
           python - <<'PY'
           import json,os
           from pathlib import Path
