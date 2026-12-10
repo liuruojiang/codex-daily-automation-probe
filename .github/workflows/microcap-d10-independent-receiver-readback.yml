@@ -8,7 +8,7 @@ permissions:
   actions: read
 jobs:
   readback:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Bind the independent Dec 10 receiver check to the exact artifact repository'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Keep the checked out cache separate from the exact restored Dec 8 evidence'
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     steps:
@@ -66,6 +66,9 @@ jobs:
         run: |
           mkdir -p reviewed/outputs
           cp original/outputs/microcap_top100_mom16_biweekly_live_v2_0_base_proxy_meta.json reviewed/outputs/
+          if test -e reviewed/.microcap_index_cache; then
+            mv reviewed/.microcap_index_cache "$RUNNER_TEMP/reviewed-checkout-cache"
+          fi
           test ! -e reviewed/.microcap_index_cache
           cp -a --reflink=auto original/.microcap_index_cache reviewed/
           PYTHONPATH="$PWD/reviewed" python -B - <<'PY'
