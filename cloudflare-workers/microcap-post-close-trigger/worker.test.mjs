@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("./worker.js", import.meta.url));
-const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt, dispatchQuantCloudSlot, quantCloudSlot, quantCloudRequests, icimPreopenSlot, dispatchIcimPreopen, quantReadOnlyRepairSlot, repairQuantReadOnly } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt, dispatchQuantCloudSlot, quantCloudSlot, quantCloudRequests, icimPreopenSlot, dispatchIcimPreopen, quantReadOnlyRepairSlot, repairQuantReadOnly, quantCutoverAuditSlot, runQuantCutoverAudit } = await import("data:text/javascript;base64," + source.toString("base64"));
 
 const SUBA_PATH = "/repos/liuruojiang/multi-asset-allocation/actions/";
 const SUBA_CRON = "30 9,10 * * MON-FRI";
@@ -513,4 +513,42 @@ test("Cloud recovery preserves an incomplete receipt and only retries one origin
     "attached_existing_run");
   assert.equal(posts.length, 1);
   assert.match(posts[0], /\/runs\/81\/rerun-failed-jobs$/);
+});
+
+test("The cutover audit fallback stays on the two original dates and can wait for a receipt", () => {
+  const stamp = Date.parse("2026-12-11T03:55:00Z");
+  assert.deepEqual(quantCutoverAuditSlot(stamp), {
+    id: "quant-cutover-audit-2026-12-11-0415", due: Date.parse("2026-12-11T04:15:00Z"),
+  });
+  assert.equal(quantCutoverAuditSlot(Date.parse("2026-12-11T06:25:00Z")), null);
+  assert.equal(quantCutoverAuditSlot(Date.parse("2027-12-10T02:25:00Z")), null);
+});
+
+test("The audit clock attaches to a live audit and only dispatches the private watcher", async (t) => {
+  const stamp = Date.parse("2026-12-10T02:25:00Z");
+  const slot = quantCutoverAuditSlot(stamp);
+  const run = { id: 55, status: "completed", conclusion: "success",
+    display_title: "Quant cloud cutover watch scheduled", event: "schedule", head_branch: "main",
+    path: ".github/workflows/quant-cutover-watch.yml", created_at: "2026-12-10T02:23:00Z",
+    repository: { full_name: "liuruojiang/multi-asset-allocation" } };
+  let runs = [run];
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    if (request.method === "POST") {
+      posts.push([url, JSON.parse(request.body)]);
+      throw new Error("acknowledgement lost");
+    }
+    return Response.json({ total_count: runs.length, workflow_runs: runs });
+  });
+  assert.deepEqual(await runQuantCutoverAudit(env, slot, stamp - 1).catch(error => error.message),
+    "Cutover audit fallback is outside its original slot");
+  assert.deepEqual(await runQuantCutoverAudit(env, slot, stamp), {
+    status: "attached_original_audit", run_id: 55,
+  });
+  runs = [{ ...run, display_title: "Quant cloud cutover watch proof", event: "workflow_dispatch" }];
+  await assert.rejects(runQuantCutoverAudit(env, slot, stamp), /no repeat POST/);
+  assert.deepEqual(posts, [[
+    "https://api.github.com/repos/liuruojiang/multi-asset-allocation/actions/workflows/quant-cutover-watch.yml/dispatches",
+    { ref: "main", inputs: { mode: "live" } },
+  ]]);
 });
