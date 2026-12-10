@@ -37,7 +37,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
@@ -74,7 +74,7 @@ jobs:
       actions: read
       pull-requests: read
       issues: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
       reader: ${{ steps.publish.outputs.reader }}
@@ -111,7 +111,7 @@ jobs:
     if: needs.apply.outputs.handoff != ''
     outputs:
       rejection: ${{ steps.verify.outputs.rejection }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
       GH_TOKEN: ${{ github.token }}
@@ -157,7 +157,7 @@ jobs:
       actions: read
       pull-requests: read
       issues: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
