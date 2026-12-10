@@ -795,7 +795,14 @@ jobs:
           WHOLE_SHA: ${{ steps.original.outputs.whole_sha }}
         run: |
           mkdir -p evidence
-          python -B automation/scripts/microcap_scoped_whole_recovery.py             --root independent-reader --bundle "$RUNNER_TEMP/notice-seed.zip" --receipt evidence/restore.json             --runtime-sha "$READER" --not-after-date "$TARGET"             --fallback-url "$SEED_URL" --fallback-sha256 "$WHOLE_SHA"             --exact-release-date "$TARGET" --verify-installed-files
+          flags=()
+          if [[ "$GITHUB_REPOSITORY" == "liuruojiang/multi-asset-allocation" ]]; then
+            flags+=(--private-source-seed)
+          fi
+          python -B automation/scripts/microcap_scoped_whole_recovery.py \
+            --root independent-reader --bundle "$RUNNER_TEMP/notice-seed.zip" --receipt evidence/restore.json \
+            --runtime-sha "$READER" --not-after-date "$TARGET" --fallback-url "$SEED_URL" --fallback-sha256 "$WHOLE_SHA" \
+            --exact-release-date "$TARGET" --verify-installed-files "${flags[@]}"
       - name: Bind the installed notice authority to the current approved pair
         id: binding
         env:

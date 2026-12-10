@@ -30,6 +30,7 @@ from restore_approved_microcap_state import MAX_BUNDLE_BYTES, DOWNLOAD_CHUNK_BYT
 from restore_microcap_member_checkpoint import retry_checkpoint_read
 
 REPOSITORY = 'liuruojiang/codex-daily-automation-probe'
+PRIVATE_SOURCE_REPOSITORY = 'liuruojiang/multi-asset-allocation'
 WORKFLOW = '.github/workflows/microcap-member-maintenance.yml'
 UPLOAD_STEP = 'Publish verified scoped whole state'
 PREFIX = 'microcap-scoped-whole-v1-'
@@ -448,10 +449,17 @@ def main():
     parser.add_argument('--expected-bundle-sha256');parser.add_argument('--expected-archive-date')
     parser.add_argument('--exact-release-date')
     parser.add_argument('--minimum-release-date')
+    parser.add_argument('--private-source-seed', action='store_true',
+                        help='Allow the private source job to read only the fixed public release seed')
     parser.add_argument('--verify-installed-files',action='store_true',
                         help='Use installed file hashes only when the workflow runs the full archive check afterwards')
     args=parser.parse_args()
-    if os.environ.get('GITHUB_REPOSITORY',REPOSITORY)!=REPOSITORY:
+    caller = os.environ.get('GITHUB_REPOSITORY', REPOSITORY)
+    if args.private_source_seed and not (
+            caller == PRIVATE_SOURCE_REPOSITORY and args.exact_release_date
+            and args.fallback_url and args.fallback_sha256 and args.verify_installed_files):
+        parser.error('The private source caller requires an exact dated release and installed-file verification')
+    if caller != REPOSITORY and not args.private_source_seed:
         parser.error('Scoped recovery is limited to its exact repository')
     try:
         report=recover(root=args.root,runtime_sha=args.runtime_sha,not_after=args.not_after_date,bundle=args.bundle,
