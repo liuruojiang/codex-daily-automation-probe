@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   inspect:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Read exact issuer documents for Dec 10 source review'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Decode fixed issuer documents with the runner PDF reader'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -105,6 +105,13 @@ jobs:
           assert len(raw)<240000
           pathlib.Path(os.environ["RUNNER_TEMP"],"public-market-delta.json").write_text(raw+"\n")
           PY
+      - name: Install the PDF text reader
+        run: |
+          if ! command -v pdftotext >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq poppler-utils
+          fi
+          command -v pdftotext
       - name: Read only the fixed public issuer announcements
         run: |
           python - <<'PY'
@@ -130,6 +137,7 @@ jobs:
           (root/"public-issuer-document-check.json").write_text(json.dumps(result,ensure_ascii=False,indent=2)+"\n")
           PY
       - name: Preserve the minimal delta without raw archive or strategy data
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: market-source-issuer-check
