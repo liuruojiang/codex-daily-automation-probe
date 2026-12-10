@@ -1,0 +1,148 @@
+name: Isolated Dec 10 native evidence replay
+run-name: Verify Dec 10 source candidates without selection or publication
+on:
+  push:
+    branches: [dot/microcap-d10-evidence-read]
+    paths: [.github/workflows/microcap-d10-isolated-native-replay.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Replay Dec 10 candidate evidence under the original native validators'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: 0697b846f8718ee1023af25c4842a4516692cedd
+          path: native
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Install the original solver dependencies
+        run: python -m pip install 'numpy==2.4.3' 'pandas==2.3.3' requests matplotlib 'akshare==1.18.46' 'baostock==0.9.1'
+      - name: Read the fixed recovery artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api /repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16434449621 --jq '.workflow_run.id' | grep -Fx 48593456319
+          curl --fail --silent --show-error --location --retry 2 --max-time 420 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16434449621/zip" -o "$RUNNER_TEMP/resume.zip"
+          echo "56ee52e97b3d4ed4ebf0814f2fc09175705c2c537278a1c8a189dac77a2ef27b  $RUNNER_TEMP/resume.zip" | sha256sum -c
+      - name: Bring in only the three fixed public issuer PDFs for this validation
+        run: |
+          set -eu
+          d=native/data/st_notice_boundary_reviews/reviewed_20261210_dec08
+          mkdir -p "$d"
+          for id in AN202612101832576364 AN202612071832452470 AN202612071832452471; do
+            curl --fail --silent --show-error --location --proto '=https' --max-time 30 --max-filesize 6000000 "https://pdf.dfcfw.com/pdf/H2_${id}_1.pdf" -o "$d/$id.pdf"
+          done
+      - name: Exercise only the affected source verifiers
+        run: |
+          python - <<'PY'
+          import hashlib,io,json,os,pathlib,re,sys,zipfile
+          from pathlib import Path,PurePosixPath
+          from datetime import date
+          root=Path("native").resolve()
+          sys.path.insert(0,str(root))
+          runner=Path(os.environ["RUNNER_TEMP"])
+          z=zipfile.ZipFile(runner/"resume.zip")
+          m=json.loads(z.read("scoped-recovery-manifest.json"))
+          assert str(m["source_run_id"])=="48593456319" and m["target"]=="2026-12-10" and m["phase"]=="state"
+          prefix="scoped-source-state/runtime/"
+          sha=lambda b: hashlib.sha256(b).hexdigest()
+          def read(p):
+              assert p.startswith(prefix) and ".." not in PurePosixPath(p).parts
+              info=z.getinfo(p)
+              assert info.file_size==m["sizes"][p] and info.file_size<=20*1024*1024
+              b=z.read(info)
+              assert sha(b)==m["files"][p]
+              return b
+          def save(p):
+              out=root/p.removeprefix(prefix)
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_bytes(read(p))
+              return out
+          def obj(p):
+              return json.loads(read(p))
+          result={"source_run":48593456319,"source_artifact":16434449621,"native_candidate":"0697b846f8718ee1023af25c4842a4516692cedd","formal_publication":False,"share":{}}
+          from scripts import st_notice_boundary_20261210_dec08 as boundary
+          from scripts.st_notice_refresh import _native,_precision_drift_only
+          try:
+              archive=prefix+".microcap_index_cache/"
+              pointer=obj(archive+"st_notice_archive_pointer.json")
+              archive_file=prefix+pointer["manifest_path"]
+              assert sha(read(archive_file))==pointer["manifest_sha256"]
+              preceding=obj(archive_file)["daily_increments"][-1]
+              assert preceding["date"]=="2026-12-08"
+              prior=prefix+preceding["manifest"]["path"]
+              assert sha(read(prior))==preceding["manifest"]["sha256"]
+              incoming=archive+"st_notice_sources/refresh_20261210T172722179776Z_17917a6f2ee3/2026-12-08/manifest.json"
+              def extract_notice(p):
+                  folder=str(PurePosixPath(p).parent)+"/"
+                  saved=save(p)
+                  for q in m["files"]:
+                      if q.startswith(folder) and "/" not in q[len(folder):]:
+                          save(q)
+                  return _native(saved.parent,"2026-12-08")
+              before,after=extract_notice(prior),extract_notice(incoming)
+              report=boundary.reviewed_boundary(before,after,_precision_drift_only)
+              assert report and not report["historical_state_rewrite_authorized"]
+              edited={**after,boundary.NEW:{**after[boundary.NEW],"title":"*ST test must fail closed"}}
+              assert boundary.reviewed_boundary(before,edited,_precision_drift_only) is None
+              result["notice"]={"status":"validated",**report,"negative_record_mutation_rejected":True}
+          except Exception as e:
+              result["notice"]={"status":"blocked","error_type":type(e).__name__,"error":str(e).splitlines()[0][:210]}
+          try:
+              from scripts import share_change_source as share
+              cache_prefix=prefix+".microcap_index_cache/"
+              source_prefix=cache_prefix+"share_sources/"
+              queue=[]
+              for p in m["files"]:
+                  if p.startswith(source_prefix) and ("300995" in p or "301429" in p):
+                      queue.append(p)
+              for p in (source_prefix+"RATE_LIMIT_STOP.json",):
+                  if p in m["files"]: queue.append(p)
+              seen=set()
+              def follow(value):
+                  if isinstance(value,dict):
+                      for v in value.values(): follow(v)
+                  elif isinstance(value,list):
+                      for v in value: follow(v)
+                  elif isinstance(value,str) and "\n" not in value and len(value)<300:
+                      p=source_prefix+value
+                      if p in m["files"] and p not in seen: queue.append(p)
+              while queue:
+                  p=queue.pop()
+                  if p in seen: continue
+                  seen.add(p)
+                  f=save(p)
+                  if f.suffix==".json":
+                      try: follow(json.loads(f.read_bytes()))
+                      except (ValueError,UnicodeError): pass
+              os.environ["MICROCAP_SHARE_DATED_WINDOW"]="1"
+              for symbol in ("300995","301429"):
+                  try:
+                      p=cache_prefix+"share_change/"+symbol+".csv"
+                      cached=save(p)
+                      before_state=obj(source_prefix+symbol+".json")
+                      share.verify_share_cache(root=root,symbol=symbol,as_of=before_state["query_end"])
+                      frame=share.refresh_share_change(root=root,symbol=symbol,cache_path=cached,as_of=date(2026,12,10),allow_network=True)
+                      share.verify_share_cache(root=root,symbol=symbol,as_of="2026-12-10")
+                      result["share"][symbol]={"status":"validated","prior":before_state["query_end"],"rows":len(frame),"curve_sha256":sha(cached.read_bytes())}
+                  except Exception as e:
+                      result["share"][symbol]={"status":"blocked","error_type":type(e).__name__,"error":str(e).splitlines()[0][:210]}
+          except Exception as e:
+              result["share_setup"]={"status":"blocked","error_type":type(e).__name__,"error":str(e).splitlines()[0][:210]}
+          (runner/"native-replay-summary.json").write_text(json.dumps(result,indent=2)+"\n")
+          PY
+      - name: Save diagnostic summary only
+        uses: actions/upload-artifact@v7
+        with:
+          name: dec10-isolated-native-replay-summary
+          path: ${{ runner.temp }}/native-replay-summary.json
+          retention-days: 2
+          if-no-files-found: error
