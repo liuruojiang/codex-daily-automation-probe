@@ -6,11 +6,13 @@ from pathlib import Path
 from zipfile import ZipFile
 import subprocess
 import sys
+from types import ModuleType
 from zoneinfo import ZoneInfo
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import maintain_microcap_local as maintenance
 import microcap_morning_producer_notice as notice
 from microcap_local_workers import retry_cooled_share_backups
 import run_microcap_morning_cloud as morning
@@ -29,6 +31,59 @@ def test_notice_binding_cannot_close_another_source_or_day(monkeypatch, tmp_path
                       original['source_bundle_sha256'], original['whole_bundle_sha256'])
     with pytest.raises(ValueError, match='different date or original asset'):
         notice.verify(tmp_path, original['target'], *common, '0' * 64, original['whole_bundle_sha256'])
+
+
+def test_cloud_notice_owner_preserves_the_original_reader_and_prior_authority(monkeypatch, tmp_path):
+    seed, target = '2026-12-08', '2026-12-09'
+    runtime, whole, stock, binding = 'a' * 40, 'b' * 64, 'c' * 64, 'd' * 64
+    authority = ['manifest.json', 'e' * 64]
+    restored = dict(seed_date=seed, restored=True, historical_release_files_equivalent=True,
+                    runtime_sha=runtime, bundle_sha256=whole,
+                    native_restore=dict(ok=True, expected_date=seed,
+                                        installed_file_readback=dict(method='sha256', verified_count=25)))
+    verified = dict(status='verified_producer_notice', target=seed, whole_bundle_sha256=whole,
+                    source_bundle_sha256=stock, binding_sha256=binding, notice_authority=authority)
+    wrong_readback = dict(restored['native_restore'], installed_file_readback={})
+    with pytest.raises(ValueError, match='independently read-back'):
+        morning.cloud_notice_owner(dict(restored, native_restore=wrong_readback), verified, target)
+    with pytest.raises(ValueError, match='independently read-back'):
+        morning.cloud_notice_owner(restored, dict(verified, whole_bundle_sha256=stock), target)
+
+    consumer = tmp_path / 'reader'
+    consumer.mkdir()
+    pointer = consumer / 'pointer.json'
+    pointer.write_bytes(b'original pointer')
+    (consumer / 'freshness.json').write_text(json.dumps({'target': seed}))
+    history = ModuleType('scripts.st_history_scope')
+    history.POINTER_PATH = pointer.name
+    history.resolve_archive_reference = lambda root: tuple(authority)
+    freshness = ModuleType('scripts.st_notice_refresh')
+    freshness.FRESHNESS = 'freshness.json'
+    monkeypatch.setitem(sys.modules, history.__name__, history)
+    monkeypatch.setitem(sys.modules, freshness.__name__, freshness)
+    monkeypatch.setattr(maintenance.subprocess, 'check_output',
+                        lambda command, **kwargs: runtime + '\n' if 'rev-parse' in command else '')
+    bootstrap = dict(source_root=str(consumer), reference_consumed_through=seed,
+                     files={pointer.name: sha256(pointer.read_bytes()).hexdigest()})
+    owner = morning.cloud_notice_owner(restored, verified, target)
+    proof = tmp_path / 'owner.json'
+    proof.write_bytes(morning.encode(owner))
+    digest = sha256(proof.read_bytes()).hexdigest()
+    check = maintenance.verify_cloud_notice_owner
+
+    monkeypatch.setenv('GITHUB_ACTIONS', 'true')
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'liuruojiang/codex-daily-automation-probe')
+    with pytest.raises(ValueError, match='private source workflow'):
+        check(consumer, bootstrap, target, proof, digest)
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'liuruojiang/multi-asset-allocation')
+    check(consumer, bootstrap, target, proof, digest)
+    with pytest.raises(ValueError, match='another session'):
+        check(consumer, bootstrap, '2026-12-10', proof, digest)
+    with pytest.raises(ValueError, match='receipt SHA-256'):
+        check(consumer, bootstrap, target, proof, stock)
+    pointer.write_bytes(b'other pointer')
+    with pytest.raises(ValueError, match='independently verified prior authority'):
+        check(consumer, bootstrap, target, proof, digest)
 
 
 def test_icim_partial_readback_uses_native_product_identity(tmp_path):

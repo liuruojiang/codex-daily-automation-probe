@@ -9,7 +9,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-from maintain_microcap_local import import_notice_evidence, validate_runtime
+from maintain_microcap_local import (
+    CLOUD_NOTICE_OWNER_SCHEMA, cloud_source_caller, import_notice_evidence, validate_runtime,
+)
 from microcap_local_due import BJ, completed, morning_target, pool_binding
 from microcap_morning_producer_notice import digest, verify
 from prepare_microcap_local import atomic, encode, writer_lock
@@ -119,6 +121,22 @@ def native_maintenance(command, out, run, target, scope, receipt, *, native=run_
             return
 
 
+def cloud_notice_owner(archived, notice, target):
+    seed = archived['seed_date']
+    native = archived.get('native_restore', {})
+    installed = native.get('installed_file_readback', {})
+    if (archived.get('restored') is not True or archived.get('historical_release_files_equivalent') is not True
+            or native.get('ok') is not True or native.get('expected_date') != seed
+            or installed.get('method') != 'sha256' or not installed.get('verified_count', 0) > 0
+            or notice.get('status') != 'verified_producer_notice' or notice.get('target') != seed
+            or notice.get('whole_bundle_sha256') != archived['bundle_sha256']):
+        raise ValueError('Cloud notice owner requires an exact independently read-back prior seed')
+    return dict(schema=CLOUD_NOTICE_OWNER_SCHEMA, target=target, seed_date=seed,
+                reader_sha=archived['runtime_sha'], whole_bundle_sha256=archived['bundle_sha256'],
+                source_bundle_sha256=notice['source_bundle_sha256'], binding_sha256=notice['binding_sha256'],
+                notice_authority=notice['notice_authority'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('consumer', 'producer', 'state', 'pool', 'binding', 'restore', 'out'):
@@ -153,6 +171,15 @@ def main():
         runtime = validate_runtime(producer, consumer)
         common = ['--root', producer, '--protected-root', consumer, '--state-root', state,
                   '--pool', args.pool.resolve(), '--as-of', target]
+        owner_args = []
+        if cloud_source_caller():
+            owner = cloud_notice_owner(archived, notice, target)
+            owner_path = out / 'cloud-notice-owner.json'
+            raw = encode(owner)
+            atomic(owner_path, raw)
+            owner_sha = sha256(raw).hexdigest()
+            value['cloud_notice_owner'] = dict(owner, sha256=owner_sha)
+            owner_args = ['--cloud-notice-owner', owner_path, '--cloud-notice-owner-sha256', owner_sha]
         run = state / 'runs' / target
         if args.resume_checkpoint:
             checkpoint = maintenance_checkpoint(run, target, scope)
@@ -168,7 +195,7 @@ def main():
             now = datetime.now(BJ)
             deadline = min(datetime.combine(now.date(), time(12), tzinfo=BJ),
                            now + timedelta(seconds=NATIVE_TIMEOUT_SECONDS)) - timedelta(minutes=2)
-            native_maintenance([SCRIPTS / 'maintain_microcap_local.py', 'run', *common,
+            native_maintenance([SCRIPTS / 'maintain_microcap_local.py', 'run', *common, *owner_args,
                                 '--share-backup-deadline', deadline.isoformat()],
                                out, run, target, scope, value)
         if not completed(run, producer, target, **gates):
