@@ -755,9 +755,7 @@ jobs:
           [[ "$KEY" == "microcap-source-prepare-$day" ]]
           hhmm=$(TZ=Asia/Shanghai date +%H%M)
           (( 10#$hhmm >= 900 && 10#$hhmm < 1200 ))
-          free=$(df -B1 --output=avail "$RUNNER_TEMP" | tail -1)
-          # 18.24 GB was measured for the isolated original source run, plus the 4 GiB recovery reserve.
-          (( free >= 18240000000 + 4 * 1024 * 1024 * 1024 ))
+          bash automation/scripts/prepare_microcap_source_runner.sh
       - name: Read the exact selected source and accepted whole archive
         id: original
         run: |
