@@ -42,6 +42,7 @@ def configure(monkeypatch, tmp_path, *, main, plan=None):
         "assert_same_configs": Mock(),
         "require_checks": Mock(),
         "require_original_close": Mock(return_value={"delivery": "full_delivered"}),
+        "require_activation_window": Mock(),
         "require_no_writers": Mock(),
         "git": Mock(),
     }

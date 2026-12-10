@@ -82,9 +82,13 @@ def require_checks(plan):
         raise ValueError("The exact candidate required checks have not all passed")
 
 
-def require_original_close(now):
+def require_activation_window(now):
     if now.weekday() >= 5 or not time(16, 15) <= now.time() <= time(18, 55, 59):
         raise ValueError("A new production update waits for the original closing window")
+
+
+def require_original_close(now):
+    require_activation_window(now)
     report = check(now.date(), original_handoff=True)
     trx, slot = report["normal_transaction"], report["slot"]
     rows = slot["runs"]
@@ -219,6 +223,7 @@ def apply(event, out):
         verify_provenance(plan, api, REPO)
         if selected_main() != previous:
             raise ValueError("Production main changed before submission")
+        require_activation_window(datetime.now(BJ))
         try:
             git("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
                 "push", "--porcelain", f"--force-with-lease={REF}:{previous}", REPO_URL,
