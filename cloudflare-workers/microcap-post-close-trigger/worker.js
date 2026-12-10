@@ -3,6 +3,7 @@ const ASHARE_REPOSITORY = "liuruojiang/multi-asset-allocation";
 const SUBA_WORKFLOW = "a-share-suba-close.yml";
 const PORTFOLIO_WORKFLOW = "a-share-portfolio-close.yml";
 const PRIVATE_SOURCE_WORKFLOW = "microcap-source-checkpoint.yml";
+const QUANT_WATCH_WORKFLOW = "quant-cutover-watch.yml";
 const LEGACY_SUBA_CRON = "30 9,10 * * MON-FRI";
 const ASHARE_CRON = "30,40,50 9,10,11,12,13 * * MON-FRI";
 const PREVIOUS_LATE_ASHARE_CRON = "30,50 9,10,11,12,13 * * MON-FRI";
@@ -32,6 +33,15 @@ const QUANT_CLOUD_CRON = "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FR
 const QUANT_CLOUD_SLOTS = Object.freeze({
   "01:00": "source_prepare", "02:00": "prepare", "03:00": "1100", "03:40": "1140", "06:10": "intraday",
   "12:55": "2055", "14:20": "2220",
+});
+const QUANT_WATCH_MORNING = Object.freeze({
+  "01:25": "01:25", "01:55": "01:55", "02:25": "02:25", "02:55": "02:55",
+  "03:25": "03:25", "03:55": "03:55",
+});
+const QUANT_WATCH_CLOSE = Object.freeze({
+  "06:25": "06:25", "06:55": "06:55", "07:25": "07:25", "08:00": "08:20",
+  "11:50": "12:12", "12:25": "12:25", "12:45": "12:45", "13:25": "13:25",
+  "14:25": "14:25", "14:45": "14:45", "14:55": "14:55",
 });
 const LEGULEGU_SHADOW_WORKFLOW = "icim-legulegu-shadow.yml";
 const LEGULEGU_DAILY_WORKFLOW = "icim-legulegu-daily.yml";
@@ -69,7 +79,7 @@ function dispatchKey(workflow, inputs, scheduledTime) {
 }
 
 function githubTarget(env, workflow) {
-  const ashare = [SUBA_WORKFLOW, PORTFOLIO_WORKFLOW, PRIVATE_SOURCE_WORKFLOW].includes(workflow);
+  const ashare = [SUBA_WORKFLOW, PORTFOLIO_WORKFLOW, PRIVATE_SOURCE_WORKFLOW, QUANT_WATCH_WORKFLOW].includes(workflow);
   const token = ashare ? env.ASHARE_GITHUB_TOKEN : env.GITHUB_TOKEN;
   if (!token) throw new Error(`Missing ${ashare ? "ASHARE_GITHUB_TOKEN" : "GITHUB_TOKEN"} secret`);
   return {
@@ -566,9 +576,64 @@ export function dispatchQuantCloudSlot(env, workflow, inputs, scheduledTime) {
   return dispatchWorkflow(env, workflow, inputs, scheduledTime);
 }
 
+export function quantCutoverAuditSlot(stamp) {
+  if (!Number.isSafeInteger(stamp)) return null;
+  const when = new Date(stamp);
+  if (!Number.isFinite(when.valueOf())) return null;
+  const [day, clock] = when.toISOString().split("T");
+  if (day !== "2026-12-10" && day !== "2026-12-11") return null;
+  const tick = clock.slice(0, 5);
+  const actual = day === "2026-12-11" && tick === "03:55" ? "04:15"
+    : QUANT_WATCH_MORNING[tick] ?? (day === "2026-12-10" ? QUANT_WATCH_CLOSE[tick] : undefined);
+  if (!actual) return null;
+  return { id: `quant-cutover-audit-${day}-${actual.replace(":", "")}`, due: Date.parse(`${day}T${actual}:00Z`) };
+}
+
+export async function runQuantCutoverAudit(env, slot, now = Date.now()) {
+  if (now < slot.due || now >= slot.due + 10 * 60_000) {
+    throw new Error("Cutover audit fallback is outside its original slot");
+  }
+  const { repo, headers } = githubTarget(env, QUANT_WATCH_WORKFLOW);
+  const api = `https://api.github.com/repos/${repo}/actions/workflows/${QUANT_WATCH_WORKFLOW}`;
+  const start = slot.due - 8 * 60_000;
+  const query = new URLSearchParams({ branch: "main", per_page: "100", created: ">=" + new Date(start).toISOString() });
+  const find = async () => {
+    const response = await fetch(`${api}/runs?${query}`, { headers, signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error("Original cloud audit could not be checked");
+    const data = await response.json();
+    if (!Array.isArray(data.workflow_runs) || data.total_count !== data.workflow_runs.length) {
+      throw new Error("Original cloud audit lookup is incomplete");
+    }
+    return data.workflow_runs.find(run =>
+      ((run.display_title === "Quant cloud cutover watch live" && run.event === "workflow_dispatch") ||
+       (run.display_title === "Quant cloud cutover watch scheduled" && run.event === "schedule")) &&
+      run.path === ".github/workflows/" + QUANT_WATCH_WORKFLOW && run.head_branch === "main" &&
+      run.repository?.full_name === repo && Number.isSafeInteger(run.id) &&
+      Date.parse(run.created_at) >= start &&
+      (run.status !== "completed" || run.conclusion === "success"));
+  };
+  const existing = await find();
+  if (existing) return { status: "attached_original_audit", run_id: existing.id };
+
+  const response = await fetch(`${api}/dispatches`, {
+    method: "POST", signal: AbortSignal.timeout(20000),
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: "main", inputs: { mode: "live" } }),
+  }).catch(() => null);
+  if (response?.ok) return { status: "requested_original_live_audit" };
+  const attached = await find();
+  if (attached) return { status: "attached_original_after_uncertain_dispatch", run_id: attached.id };
+  throw new Error(`Original cloud audit dispatch not confirmed (${response?.status ?? "connection"}); no repeat POST`);
+}
+
 export default {
   async scheduled(controller, env, ctx) {
     const clock = new Date(controller.scheduledTime);
+    if (env.QUANT_CUTOVER_AUDIT_FALLBACK_ENABLED === "true" &&
+        [QUANT_CLOUD_CRON, EXISTING_CHINA_CLOSES_CRON, ASHARE_CRON].includes(controller.cron)) {
+      const audit = quantCutoverAuditSlot(controller.scheduledTime);
+      if (audit) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, audit.id, controller.scheduledTime));
+    }
     if (controller.cron === QUANT_CLOUD_CRON) {
       const stamp = controller.scheduledTime;
       const repair = env.QUANT_COLLECTION_RECOVERY_ENABLED === "true" && quantReadOnlyRepairSlot(stamp);
