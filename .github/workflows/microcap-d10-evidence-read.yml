@@ -1,0 +1,112 @@
+name: Inspect exact Dec 10 source evidence
+run-name: Inspect exact Dec 10 source evidence (read-only)
+on:
+  push:
+    branches: [dot/microcap-d10-evidence-read]
+    paths: [.github/workflows/microcap-d10-evidence-read.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  inspect:
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Inspect fixed Dec 10 public-source evidence without publishing strategy data'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Read a fixed completed-run evidence artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: 56ee52e97b3d4ed4ebf0814f2fc09175705c2c537278a1c8a189dac77a2ef27b
+        run: |
+          set -eu
+          gh api /repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16434449621 --jq '.workflow_run.id' | grep -Fx 48593456319
+          curl --fail --silent --show-error --location --retry 2 --max-time 420 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16434449621/zip" -o "$RUNNER_TEMP/resume.zip"
+          echo "$EXPECTED  $RUNNER_TEMP/resume.zip" | sha256sum -c
+      - name: Compare only the allowlisted public market records
+        run: |
+          python - <<'PY'
+          import json,re,hashlib,zipfile,pathlib,decimal,os
+          from pathlib import PurePosixPath as P
+          h=lambda b: hashlib.sha256(b).hexdigest()
+          def canon(x):
+              return json.dumps(x,sort_keys=True,ensure_ascii=False,separators=(',',':'),default=str).encode()
+          z=zipfile.ZipFile(os.environ["RUNNER_TEMP"]+"/resume.zip")
+          man=json.loads(z.read("scoped-recovery-manifest.json"))
+          assert man["target"]=="2026-12-10" and str(man["source_run_id"])=="48593456319" and man["phase"]=="state"
+          files=man["files"]
+          root="scoped-source-state/runtime/"
+          def read(p):
+              assert p in files and p.startswith(root) and ".." not in P(p).parts
+              i=z.getinfo(p)
+              assert i.file_size == man["sizes"][p] <= 20*1024*1024
+              b=z.read(i)
+              assert h(b)==files[p]
+              return b
+          def data(p):
+              return json.loads(read(p))
+          result={"source_run":48593456319,"artifact_id":16434449621,"shares":{}}
+          for symbol in ("300995","301429"):
+              candidates=[]
+              for p in files:
+                  if ("/dual_source_dated_window_v1/"+symbol+"/" not in p or not p.endswith("/unfiltered_1.receipt.json") or not p.startswith(root)):
+                      continue
+                  receipt=data(p)
+                  clocks=[str(v) for v in receipt.values() if isinstance(v,str) and re.match(r"^2026-12-10T17:(39|40|41):",v)]
+                  if not clocks: continue
+                  b=read(str(P(p).parent/"unfiltered_1.raw"))
+                  payload=json.loads(b,parse_float=decimal.Decimal)["result"]
+                  assert int(payload["pages"]) == 1
+                  rows=[]
+                  for row in payload["data"]:
+                      day=row["END_DATE"][:10]
+                      if day <= "2026-12-10" and not(symbol=="301429" and day in ("2026-11-10","2026-11-12")):continue
+                      assert row["SECURITY_CODE"]==symbol and re.fullmatch(r"20\d\d-\d\d-\d\d",day)
+                      ann=row.get("INFO_CODE")
+                      assert ann is None or ann=="" or re.fullmatch(r"AN\d+",ann)
+                      keys=("END_DATE","NOTICE_DATE","TOTAL_SHARES","TOTAL_SHARES_CHANGE","FREELIQCI_SHARES","LIMITED_SHARES","UNLIMITED_SHARES","LIMITED_SHARES_CHANGE","UNLIMITED_SHARES_CHANGE","LISTING_DATE")
+                      values={key:str(row.get(key)) for key in keys}
+                      assert all(re.fullmatch(r"[\d .:E+T-]+|None",v) for v in values.values())
+                      rows.append({"ann":ann,"row_sha256":h(canon(row)),"values":values})
+                  candidates.append({"capture_sha256":h(b),"rows":rows})
+              result["shares"][symbol]=candidates
+          def notices(folder):
+              p=str(P(folder)/"manifest.json")
+              m=data(p)
+              rows={}
+              for item in m["pages"]:
+                  page=data(str(P(folder)/item["response"]))
+                  for row in page["data"]["list"]:
+                      code=row["art_code"]
+                      assert re.fullmatch(r"AN\d+",code)
+                      rows[code]=row
+              return rows
+          try:
+              pointer=data(root+".microcap_index_cache/st_notice_archive_pointer.json")
+              prior_path=root+pointer["manifest_path"]
+              assert files[prior_path]==pointer["manifest_sha256"]
+              prior=data(prior_path)["daily_increments"][-1]
+              assert prior["date"]=="2026-12-08"
+              prior_day=root+prior["manifest"]["path"]
+              assert files[prior_day]==prior["manifest"]["sha256"]
+              prev=notices(str(P(prior_day).parent))
+              curr=notices(root+".microcap_index_cache/st_notice_sources/refresh_20261210T172722179776Z_17917a6f2ee3/2026-12-08")
+              old={k:{f:v for f,v in row.items() if f!="display_time"} for k,row in prev.items()}
+              new={k:{f:v for f,v in row.items() if f!="display_time"} for k,row in curr.items()}
+              changed={}
+              for k in old.keys() & new.keys():
+                  keys=sorted(f for f in old[k].keys() | new[k].keys() if old[k].get(f)!=new[k].get(f))
+                  if keys: changed[k]={"changed_field_count":len(keys),"old_sha256":h(canon(old[k])),"new_sha256":h(canon(new[k]))}
+              result["notice"]={"before_count":len(old),"after_count":len(new),"before_sha256":h(canon(old)),"after_sha256":h(canon(new)),"added":sorted(new.keys()-old.keys()),"missing":sorted(old.keys()-new.keys()),"changed":changed}
+          except (KeyError,AssertionError,ValueError) as e:
+              result["notice_error"]=type(e).__name__
+          raw=json.dumps(result,indent=2)
+          assert len(raw)<240000
+          pathlib.Path(os.environ["RUNNER_TEMP"],"public-market-delta.json").write_text(raw+"\n")
+          PY
+      - name: Preserve the minimal delta without raw archive or strategy data
+        uses: actions/upload-artifact@v7
+        with:
+          name: market-source-delta-only
+          path: ${{ runner.temp }}/public-market-delta.json
+          retention-days: 1
+          if-no-files-found: error
