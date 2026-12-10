@@ -2,9 +2,6 @@ name: IC IM v1.4-r1 Delivery Readiness (no send)
 run-name: ${{ inputs.dispatch_key != '' && format('icim-cloud-dispatch:{0}', inputs.dispatch_key) || 'IC IM v1.4-r1 Delivery Readiness (no send)' }}
 
 on:
-  schedule:
-    # 09:17 UTC = 17:17 Beijing time, ahead of the unchanged 20:00 close.
-    - cron: "17 9 * * 1-5"
   workflow_dispatch:
     inputs:
       publication_mode:
