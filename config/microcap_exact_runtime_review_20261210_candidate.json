@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "baseline_sha": "ac8d7f4ec2748b09037d05889086deffda36f064",
+  "runtime_sha": "e15b62ebdb2071025d7769fc580a184759ca1bbf",
+  "changes": {
+    "data/st_notice_boundary_reviews/reviewed_20261210_dec08/AN202612071832452470.pdf": [
+      null,
+      "33482f43e3e2890e28440d8581c89ae2ba002dd2ed0f2b9ae3190049b173e1fe"
+    ],
+    "data/st_notice_boundary_reviews/reviewed_20261210_dec08/AN202612071832452471.pdf": [
+      null,
+      "290be11c0b840f2b3d15df7a5ed27a91fba3daa777a916537ad619761e89f75f"
+    ],
+    "data/st_notice_boundary_reviews/reviewed_20261210_dec08/AN202612101832576364.pdf": [
+      null,
+      "aee7b7718d8169c4fa1a3fd45af992b79a9c59ac2b8225b8b541ed7e949e5e8d"
+    ],
+    "scripts/realtime_state_bundle.py": [
+      "ed640e369b25a2a7dc502d31913485c1dc01513f38e373cd8ffbd282070e7119",
+      "967c6a3f746aeaa1246b6dee9a906043a8ea0c6f254ca18ce5f3626cc01879d2"
+    ],
+    "scripts/scoped_source_consumer.py": [
+      "1495f585d7bcba1ba8261209e5db8abbd962720249a070bbbb1953d159dbb848",
+      "0f73e22f4552ad2e7a139828e02bca373c6fc135819fdc4d5aca83ec34444be7"
+    ],
+    "scripts/share_change_source.py": [
+      "55e9617c6042977c1a47836efec508fb4bcaed0f0df4116afa6b9231ad5fb8c3",
+      "7aef97ddc175ba6b08ded0f40469071c9ebc15550b235398abefb2f8e6956012"
+    ],
+    "scripts/st_notice_boundary_20261210_dec08.py": [
+      null,
+      "6f2fdfd67bcc5415d558918cb6ded8941315f9fb22b60897ffeb22c230ffb9ce"
+    ],
+    "scripts/st_notice_boundary_review.py": [
+      "766d2a25e027a3a49c1ac5090c0b36b03fc06e5c1fca098257c22a75935c918e",
+      "cc29434f0cae1eabd2f5c03ef09b142a00e9c7decc3b671b126465a8731103f1"
+    ]
+  }
+}
