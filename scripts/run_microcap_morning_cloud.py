@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -16,6 +16,7 @@ from prepare_microcap_local import atomic, encode, writer_lock
 
 
 SCRIPTS = Path(__file__).resolve().parent
+NATIVE_TIMEOUT_SECONDS = 4_200
 
 
 def original_target(consumer, key):
@@ -55,6 +56,29 @@ def maintenance_checkpoint(run, target, scope):
     return checkpoint
 
 
+def share_followups(checkpoint):
+    observed = checkpoint.get('share_recovery', {})
+    followups = {symbol: {'status': 'recovered', 'retry_after': item['retry_after']}
+                 for symbol, item in observed.items() if item['status'] == 'recovered'}
+    for symbol, stages in checkpoint.get('failures', {}).items():
+        if 'share' not in stages:
+            continue
+        gap = stages['share']
+        reason = gap.get('error_type') or gap.get('status')
+        if reason == 'QuoteRecoveryPending':
+            status = 'provider_cooldown'
+        elif reason == 'QuoteRecoveryExhausted' or reason in RETRYABLE_SOURCE_ERRORS:
+            status = 'provider_unavailable'
+        else:
+            status = 'review_required'
+        item = followups[symbol] = {'status': status, 'reason': reason}
+        if gap.get('retry_after'):
+            item['retry_after'] = gap['retry_after']
+        if symbol in observed:
+            item['backup_outcome'] = observed[symbol]['status']
+    return followups
+
+
 def native_maintenance(command, out, run, target, scope, receipt, *, native=run_native):
     failures = receipt.setdefault('maintenance_attempts', [])
     for attempt in (1, 2):
@@ -64,11 +88,12 @@ def native_maintenance(command, out, run, target, scope, receipt, *, native=run_
             raise TimeoutError('Original morning slot has insufficient time for another native attempt')
         try:
             native('maintain' if attempt == 1 else 'maintain-resume',
-                   command, out, timeout=min(4_200, remaining))
+                   command, out, timeout=min(NATIVE_TIMEOUT_SECONDS, remaining))
         except subprocess.CalledProcessError as error:
             checkpoint = maintenance_checkpoint(run, target, scope)
             gaps = {}
             if checkpoint:
+                receipt['share_followups'] = share_followups(checkpoint)
                 gaps = {symbol: {stage: detail.get('error_type') or detail.get('status')
                                  for stage, detail in stages.items()}
                         for symbol, stages in checkpoint.get('failures', {}).items()}
@@ -87,6 +112,8 @@ def native_maintenance(command, out, run, target, scope, receipt, *, native=run_
                 raise
         else:
             checkpoint = maintenance_checkpoint(run, target, scope)
+            if checkpoint:
+                receipt['share_followups'] = share_followups(checkpoint)
             failures.append(dict(attempt=attempt, status='native_exit_zero',
                                  reused_stages=checkpoint.get('reused_stages') if checkpoint else None))
             return
@@ -138,7 +165,11 @@ def main():
                 import_notice_evidence(consumer, producer, seed)
         gates = dict(expected_scope=scope, expected_symbols=symbols)
         if not args.resume_checkpoint or not completed(run, producer, target, **gates):
-            native_maintenance([SCRIPTS / 'maintain_microcap_local.py', 'run', *common],
+            now = datetime.now(BJ)
+            deadline = min(datetime.combine(now.date(), time(12), tzinfo=BJ),
+                           now + timedelta(seconds=NATIVE_TIMEOUT_SECONDS)) - timedelta(minutes=2)
+            native_maintenance([SCRIPTS / 'maintain_microcap_local.py', 'run', *common,
+                                '--share-backup-deadline', deadline.isoformat()],
                                out, run, target, scope, value)
         if not completed(run, producer, target, **gates):
             raise ValueError('Candidate did not pass all 903 original native source gates')
