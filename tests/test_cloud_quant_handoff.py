@@ -1,5 +1,5 @@
 """Check that incomplete or stale cloud handoffs cannot close the current slot."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -12,6 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import microcap_morning_producer_notice as notice
+from microcap_local_workers import retry_cooled_share_backups
 import run_microcap_morning_cloud as morning
 from run_icim_intraday_cloud import report_readback
 
@@ -86,6 +87,54 @@ def test_cloud_source_resumes_only_recoverable_native_checkpoint(monkeypatch, tm
             morning.native_maintenance(command, tmp_path, tmp_path, target, scope, receipt, native=execute)
         assert calls == ["maintain"]
         assert receipt["maintenance_attempts"][0]["gaps"] == {"301272": {"share": "ValueError"}}
+
+def test_independent_share_backup_recovers_while_another_stock_needs_review():
+    instant = datetime(2026, 12, 10, 10, 20, tzinfo=ZoneInfo('Asia/Shanghai'))
+    due = instant + timedelta(minutes=30)
+    deadline = due + timedelta(minutes=5)
+    now = instant
+    calls = []
+    review_gap = {'error_type': 'ValueError'}
+    failures = {
+        '301429': {'share': review_gap},
+        '605266': {'share': {'error_type': 'QuoteRecoveryPending', 'retry_after': due.isoformat()}},
+        '603616': {'share': {'error_type': 'QuoteRecoveryPending', 'retry_after': deadline.isoformat()}},
+    }
+
+    def advance(seconds):
+        nonlocal now
+        now += timedelta(seconds=seconds)
+
+    def recover(symbol):
+        calls.append((symbol, now))
+        return {'status': 'complete'}
+
+    recoveries = retry_cooled_share_backups(failures, deadline, recover, now=lambda: now, wait=advance)
+    assert calls == [('605266', due)]
+    assert failures['301429']['share'] is review_gap
+    assert '605266' not in failures
+    assert morning.share_followups({'failures': failures, 'share_recovery': recoveries}) == {
+        '605266': {'status': 'recovered', 'retry_after': due.isoformat()},
+        '301429': {'status': 'review_required', 'reason': 'ValueError'},
+        '603616': {'status': 'provider_cooldown', 'reason': 'QuoteRecoveryPending',
+                   'retry_after': deadline.isoformat(), 'backup_outcome': 'outside_backup_window'},
+    }
+
+
+def test_share_backup_does_not_run_after_worker_stop_or_repeat_an_exhausted_backup():
+    now = datetime(2026, 12, 10, 10, 55, tzinfo=ZoneInfo('Asia/Shanghai'))
+    deadline = now + timedelta(minutes=5)
+    failures = {'605266': {'share': {'error_type': 'QuoteRecoveryPending', 'retry_after': now.isoformat()}}}
+    never = lambda _: pytest.fail('Stopped worker tried to reacquire a share source')
+    retry_cooled_share_backups(failures, deadline, never, now=lambda: now, cancelled=lambda: True)
+    recovered = retry_cooled_share_backups(failures, deadline, lambda _: {
+        'status': 'failed', 'error_type': 'QuoteRecoveryExhausted'}, now=lambda: now)
+    retry_cooled_share_backups(failures, deadline, never, now=lambda: now)
+    assert morning.share_followups({'failures': failures, 'share_recovery': recovered}) == {
+        '605266': {'status': 'provider_unavailable', 'reason': 'QuoteRecoveryExhausted',
+                   'backup_outcome': 'backup_unresolved'},
+    }
+
 
 def test_new_approved_notice_pair_does_not_depend_on_previous_binding(monkeypatch, tmp_path):
     import microcap_scoped_inputs

@@ -114,6 +114,10 @@ class Journal:
             except Exception as exc:
                 traceback.print_exc(file=stderr)
                 state.update(status='failed', error_type=type(exc).__name__, error=str(exc))
+                retry_after = getattr(exc, 'retry_after', None)
+                if (state['error_type'] == 'QuoteRecoveryPending' and isinstance(retry_after, datetime)
+                        and retry_after.utcoffset() is not None):
+                    state['retry_after'] = retry_after.isoformat()
         state['finished_at'] = datetime.now(timezone.utc).isoformat()
         atomic(attempt / 'result.json', encode(state))
         atomic(path, encode(state))
@@ -1179,7 +1183,10 @@ def main(argv=None):
     p.add_argument('--resume-notice-generation', type=Path)
     p.add_argument('--current-name-capture')
     p.add_argument('--reuse-verified-stock-from', type=Path)
+    p.add_argument('--share-backup-deadline', type=datetime.fromisoformat)
     args = p.parse_args(argv)
+    if args.share_backup_deadline and args.share_backup_deadline.utcoffset() is None:
+        p.error('Share backup deadline requires an explicit time zone')
     root, state = args.root.resolve(), args.state_root.resolve()
     actual_runtime=validate_runtime(root, args.protected_root)
     if not root.is_relative_to(state) or state == root:
@@ -1245,6 +1252,8 @@ def main(argv=None):
         os.environ.setdefault('MICROCAP_SHARE_LATER_QUOTE_CORROBORATION', '1')
         if args.reuse_verified_stock_from is not None:
             progress = reuse_dec02_stock_receipts(args.reuse_verified_stock_from, journal, symbols)
+        elif args.share_backup_deadline is not None:
+            progress = run_workers(root, state, symbols, context, share_backup_deadline=args.share_backup_deadline)
         else:
             progress = run_workers(root, state, symbols, context)
         progress['notice_status'] = notice['status']
