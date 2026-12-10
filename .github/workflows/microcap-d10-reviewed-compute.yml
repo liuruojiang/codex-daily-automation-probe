@@ -1,0 +1,184 @@
+name: Dec 10 reviewed microcap compute candidate
+on:
+  push:
+    branches: [dot/microcap-d10-exact-runtime-review]
+    paths: [.github/workflows/microcap-d10-reviewed-compute.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compute:
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Compute only the reviewed Dec 10 candidate with no publication'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      TZ: Asia/Shanghai
+      PYTHONDONTWRITEBYTECODE: '1'
+      TARGET: '2026-12-10'
+      PRODUCER: 1a17aa5ebce608a87682a1256878f366f2eecbe9
+      CONSUMER: e15b62ebdb2071025d7769fc580a184759ca1bbf
+      BASELINE: ac8d7f4ec2748b09037d05889086deffda36f064
+      MICROCAP_DATED_CLOSE_RECOVERY: '2026-12-10'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: automation
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: ac8d7f4ec2748b09037d05889086deffda36f064
+          path: scoped-consumer
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: 1a17aa5ebce608a87682a1256878f366f2eecbe9
+          path: scoped-source-state/runtime
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*.py
+            /scripts/
+            /data/
+            /.gitattributes
+            /AGENTS.md
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Install dependencies from the existing scoped workflow
+        run: python -m pip install 'numpy==2.4.3' 'pandas==2.3.3' requests matplotlib 'akshare==1.18.46' 'baostock==0.9.1'
+      - name: Independently restore original archive and activate only the eight reviewed source paths
+        run: |
+          python -B automation/scripts/microcap_scoped_whole_recovery.py --root scoped-consumer \
+            --bundle "$RUNNER_TEMP/dec08.zip" --receipt "$RUNNER_TEMP/dec08-restore.json" \
+            --runtime-sha "$BASELINE" --not-after-date "$TARGET" --exact-release-date 2026-12-08 --verify-installed-files \
+            --fallback-url https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261208-ac8d7f4e/microcap-whole-delivery-state-20261208-ac8d7f4e.zip \
+            --fallback-sha256 0271306e6107d65f44b9e68121f78ef9495884119f37b304ec3d3d3e0a91ea38 > "$RUNNER_TEMP/dec08-restore-result.json" || { cat "$RUNNER_TEMP/dec08-restore-result.json"; exit 1; }
+          python -B automation/scripts/check_microcap_scoped_archive.py --root scoped-consumer --receipt "$RUNNER_TEMP/dec08-restore.json" --out "$RUNNER_TEMP/dec08-acceptance.json" > "$RUNNER_TEMP/archive-check.json" || { cat "$RUNNER_TEMP/archive-check.json"; exit 1; }
+          python -B automation/scripts/activate_microcap_scoped_runtime.py --help
+          PYTHONPATH="$PWD/automation/scripts" python -B - <<'PY'
+          import os
+          from pathlib import Path
+          from activate_microcap_scoped_runtime import activate
+          t=Path(os.environ['RUNNER_TEMP'])
+          d=activate(Path('scoped-consumer'), Path('automation/config/microcap_exact_runtime_review_20261210_candidate.json'),t/'dec08-restore.json',t/'activation.json',bundle=t/'dec08.zip')
+          assert d['activated'] and not d['current_data_verified'] and not d['formal_release_verified']
+          print('exact reviewed reader activated without changing the historical archive')
+          PY
+      - name: Scope the candidate-only runner to the exact producer and consumer reviews
+        run: |
+          python -B - <<'PY'
+          import json,os,shutil
+          from pathlib import Path
+          a=Path('automation');p=a/'scripts';c=a/'config'
+          new,old,sink=(os.environ[k] for k in ('PRODUCER','BASELINE','CONSUMER'))
+          assert os.environ['TARGET']=='2026-12-10'
+          def edit(name,old,new):
+              f=p/name; s=f.read_text()
+              assert s.count(old)==1, name
+              f.write_text(s.replace(old,new))
+          primary='b842c091458f2f6faa16243046366f07028bc9a3'
+          edit('maintain_microcap_local.py',"RUNTIME = '"+primary+"'","HISTORICAL_PRODUCER = '"+primary+"'\nRUNTIME = '"+new+"'")
+          edit('maintain_microcap_local.py','frozenset({RUNTIME,DEC07_SOURCE_RUNTIME','frozenset({RUNTIME,HISTORICAL_PRODUCER,DEC07_SOURCE_RUNTIME')
+          edit('microcap_scoped_inputs.py','REVIEWED_CONSUMERS = frozenset({DEC08_CONSUMER','DEC10_REVIEW = "'+sink+'"\nREVIEWED_CONSUMERS = frozenset({DEC10_REVIEW,DEC08_CONSUMER')
+          edit('microcap_scoped_inputs.py','DEC07_CONSUMER, DEC08_CONSUMER):','DEC07_CONSUMER, DEC08_CONSUMER, DEC10_REVIEW):')
+          edit('run_microcap_scoped_rebalance.py','from scripts.top100_delivery import verify_release','from scripts.top100_delivery import verify_candidate_release')
+          edit('run_microcap_scoped_rebalance.py','release=verify_release(root)','release=verify_candidate_release(root,actual)')
+          profile=json.loads((c/'microcap_local_producer_runtime_20261210_candidate.json').read_bytes())
+          assert profile['runtime_sha']==new and profile['role']=='source_preparation_only' and profile['max_candidates']==300
+          shutil.copyfile(c/'microcap_local_producer_runtime_20261210_candidate.json',c/'microcap_local_producer_runtime.json')
+          f=c/'microcap_scoped_rebalance.json'; settings=json.loads(f.read_bytes())
+          assert settings['runtime_sha']==old and settings['producer_sha']==primary
+          settings.update(runtime_sha=sink,producer_sha=new)
+          f.write_text(json.dumps(settings)+'\n')
+          PY
+          PYTHONPATH="$PWD/scoped-consumer" python -B - <<'PY'
+          import os
+          from scripts.exchange_calendar import latest_completed_session
+          assert latest_completed_session().isoformat()==os.environ['TARGET']
+          PY
+          python -B automation/scripts/microcap_scoped_settings.py --config automation/config/microcap_scoped_rebalance.json --roster-bundle scoped-weekly-roster.zip
+          python -B automation/scripts/microcap_scoped_roster.py restore --bundle scoped-weekly-roster.zip \
+            --sha256 beb36503d4273676b3b8dbd662611abaf09ffed7196e3c697ff224a58dfa07d0 --date "$TARGET" --out scoped-weekly-roster
+      - name: Preserve only the sealed original raw quote inputs for the two reviewed symbols
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api /repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16434449621 --jq '.workflow_run.id' | grep -Fx 48593456319
+          curl --fail --silent --show-error --location --retry 2 --max-time 420 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16434449621/zip" -o "$RUNNER_TEMP/dec10-source.zip"
+          printf '%s  %s\n' 56ee52e97b3d4ed4ebf0814f2fc09175705c2c537278a1c8a189dac77a2ef27b "$RUNNER_TEMP/dec10-source.zip" | sha256sum -c
+          python -B - <<'PY'
+          import hashlib,json,os,re,zipfile
+          from pathlib import Path,PurePosixPath
+          with zipfile.ZipFile(Path(os.environ['RUNNER_TEMP'])/'dec10-source.zip') as z:
+              prefix='scoped-source-state/runtime/.microcap_index_cache/share_sources/'
+              m=json.loads(z.read('scoped-recovery-manifest.json'))
+              assert str(m['source_run_id'])=='48593456319' and m['target']=='2026-12-10' and m['phase']=='state'
+              selected=[]
+              for k in m['files']:
+                  if not k.startswith(prefix): continue
+                  s=k.removeprefix(prefix)
+                  if re.match(r'providers/dual_source_dated_window_v1/(301429|300995)/',s) or (s.startswith('quote_failover/') and re.search(r'(?<![0-9])(301429|300995)(?![0-9])',s)):
+                      selected.append(k)
+              assert 3<=len(selected)<=350
+              assert sum(m['sizes'][k] for k in selected)<=60*1024*1024
+              exact='dea8082fc59dba7b4678d4dc03a955825495d0cceb4ef6ba70e5ae2623f4fd59'
+              assert any(k.endswith('/collection.json') and m['files'][k]==exact for k in selected)
+              for k in selected:
+                  f=PurePosixPath(k)
+                  assert not f.is_absolute() and '..' not in f.parts
+                  info=z.getinfo(k)
+                  assert info.file_size==m['sizes'][k]
+                  raw=z.read(info)
+                  assert hashlib.sha256(raw).hexdigest()==m['files'][k]
+                  out=Path(*f.parts)
+                  out.parent.mkdir(parents=True,exist_ok=True)
+                  if out.exists():
+                      assert out.is_file() and not out.is_symlink() and out.read_bytes()==raw
+                  else:
+                      with out.open('xb') as fp: fp.write(raw)
+              print('restored exact raw quote evidence files:',len(selected))
+          PY
+          rm "$RUNNER_TEMP/dec10-source.zip"
+      - name: Prepare and stage the original-date 300-stock universe through native validators
+        env:
+          MICROCAP_WARM_ROSTER_MANIFEST: scoped-weekly-roster/latest.json
+        run: |
+          command=(python -B automation/scripts/run_microcap_scoped_rebalance.py prepare --consumer scoped-consumer --consumer-sha "$CONSUMER" \
+            --producer scoped-source-state/runtime --state scoped-source-state --pool "$MICROCAP_WARM_ROSTER_MANIFEST" --date "$TARGET" --out scoped-prepare \
+            --warm-source-config automation/config/microcap_local_maintenance.json --warm-notice-prefix-config automation/config/microcap_notice_prefix.json)
+          "${command[@]}" || {
+            python -B - <<'PY'
+          from pathlib import Path
+          import json
+          p=Path('scoped-source-state/runs/2026-12-10/result.json')
+          if p.is_file():
+              d=json.loads(p.read_bytes())
+              print({k: len(v) if isinstance(v,(list,dict)) else v for k,v in d.items() if k in ('complete','status','target','symbols','failures','failed','completed_symbols')})
+          PY
+            exit 1
+          }
+      - name: Calculate fixed-date candidate with original native archive solver
+        run: |
+          python -B scoped-consumer/scripts/top100_delivery.py evaluate-archive --expected-date "$TARGET" \
+            --candidate-sha "$CONSUMER" --scoped-config "$PWD/scoped-prepare/consumer-config.json" > "$RUNNER_TEMP/dec10-candidate-run.json"
+          python -B - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          p=Path('scoped-consumer/outputs/top100_archive_evaluation.json')
+          raw=p.read_bytes();d=json.loads(raw)
+          assert d['expected_date']=='2026-12-10' and d['ok'] is True and d['status']=='complete'
+          assert d['current_signal_ready'] is False and d['formal_release_verified'] is False
+          m={'scope':'archival_candidate_only','input_session':d['expected_date'],'candidate_manifest_sha256':hashlib.sha256(raw).hexdigest(),'formal_publication':False,'email_sent':False,'orders_placed':False}
+          (Path(os.environ['RUNNER_TEMP'])/'dec10-candidate-summary.json').write_text(json.dumps(m))
+          print(json.dumps(m))
+          PY
+      - name: Keep only non-sensitive candidate proof
+        uses: actions/upload-artifact@v7
+        with:
+          name: dec10-candidate-proof-only
+          path: ${{ runner.temp }}/dec10-candidate-summary.json
+          if-no-files-found: error
+          retention-days: 3
