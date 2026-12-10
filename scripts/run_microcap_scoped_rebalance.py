@@ -465,7 +465,13 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
         warm_files.update(warm_notice_prefix())
         warm_files.update(select_notice_forward_checkpoint())
         resume = ['--resume-notice-generation',Path(resume_notice_generation).resolve()] if resume_notice_generation else []
-        run('maintain',[sys.executable,'-B',SCRIPTS/'maintain_microcap_local.py','run',*common,*resume])
+        # preflight authenticated this plan against the native completed session,
+        # required rebalance dates, and exact prior checkpoint.
+        dated_recovery = recovery_plan is not None and (
+            json.loads(Path(recovery_plan).read_bytes()).get('scheduled_task') == 'rebalance_recovery'
+        )
+        timing = ['--recover-completed-session'] if dated_recovery else []
+        run('maintain',[sys.executable,'-B',SCRIPTS/'maintain_microcap_local.py','run',*common,*resume,*timing])
         directory = state/'runs'/target
         if not completed(directory,producer,target):
             raise ValueError('Native source maintenance has no complete verified receipt')
