@@ -9,7 +9,7 @@ permissions:
   actions: read
 jobs:
   verify:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Replay Dec 10 candidate evidence under the original native validators'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Restore exact approved source closures before isolated native replay'
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:
@@ -121,7 +121,17 @@ jobs:
                   seen.add(p)
                   f=save(p)
                   if f.suffix==".json":
-                      try: follow(json.loads(f.read_bytes()))
+                      try:
+                          entry=json.loads(f.read_bytes())
+                          follow(entry)
+                          if p.endswith("/approval.json") and "/baselines/" in p:
+                              assert entry["schema"]=="share_baseline_approval_v1" and entry["approved"] is True
+                              for record in entry["records"]:
+                                  if record["symbol"] not in ("300995","301429"): continue
+                                  for item in record["source_files"]:
+                                      q=str(PurePosixPath(p).parent/item["path"])
+                                      assert m["files"][q]==item["sha256"]
+                                      if q not in seen: queue.append(q)
                       except (ValueError,UnicodeError): pass
               os.environ["MICROCAP_SHARE_DATED_WINDOW"]="1"
               for symbol in ("300995","301429"):
