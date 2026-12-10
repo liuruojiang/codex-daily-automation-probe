@@ -582,6 +582,15 @@ def observation_floor(now=None):
     return now.astimezone(ZoneInfo('Asia/Shanghai')).replace(hour=9, minute=0, second=0, microsecond=0)
 
 
+def maintenance_observation_floor(now, target, *, recover_completed_session=False):
+    """A dated close recovery may bridge midnight without changing any source clocks."""
+    floor = observation_floor(now)
+    if (recover_completed_session and now < floor
+            and (floor.date() - target).days == 1):
+        return floor - timedelta(days=1)
+    return floor
+
+
 def select_notice_generation(root,target,required_asof,out):
     """Admit complete original pages only; Native still owns boundary promotion."""
     root=Path(root).resolve();parent=root/CACHE/'st_notice_sources'
@@ -1259,8 +1268,15 @@ def main(argv=None):
     if not (state / 'bootstrap.json').exists(): raise ValueError('Bootstrap receipt missing')
     if Path(v2.base_mod.freq_mod.ROOT).resolve() != root: raise ValueError('Native frequency root differs')
     from microcap_local_workers import run_workers
-    floor=observation_floor()
-    if datetime.now(timezone.utc)<floor: raise ValueError('Local morning maintenance is not due before 09:00')
+    now = datetime.now(timezone.utc)
+    floor = observation_floor()
+    recovery_date = os.environ.get('MICROCAP_DATED_CLOSE_RECOVERY', '')
+    if recovery_date:
+        if (os.environ.get('GITHUB_ACTIONS') != 'true' or args.cloud_notice_owner
+                or recovery_date != args.as_of or target != latest_completed_session(now)):
+            raise ValueError('Close recovery requires the exact latest completed exchange session')
+        floor = maintenance_observation_floor(now, target, recover_completed_session=True)
+    if now < floor: raise ValueError('Local morning maintenance is not due before 09:00')
     context = dict(runtime_sha=actual_runtime, native_sources=source_fingerprint(root),
                    observation_owner_date=floor.date().isoformat(), observation_floor=floor.isoformat(),
                    orchestrator_sources={name: sha((Path(__file__).parent / name).read_bytes())
