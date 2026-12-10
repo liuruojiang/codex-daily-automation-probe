@@ -12,6 +12,19 @@ import microcap_notice_prefix as m
 from prepare_microcap_local import encode
 
 
+def test_configured_scoped_reader_can_verify_the_protected_notice_role(tmp_path, monkeypatch):
+    config = Path(__file__).resolve().parents[1] / 'config' / 'microcap_scoped_rebalance.json'
+    reader = json.loads(config.read_bytes())['runtime_sha']
+    responses = iter([reader + '\n', '', reader + '\n', '0' * 40 + '\n'])
+    monkeypatch.setattr(m.subprocess, 'check_output', lambda *args, **kwargs: next(responses))
+
+    assert m.runtime_role(tmp_path, m.CONSUMER) == tmp_path.resolve()
+    with pytest.raises(m.NoticePrefixError, match='native_git_role_differs'):
+        m.runtime_role(tmp_path, m.PRODUCER)
+    with pytest.raises(m.NoticePrefixError, match='native_git_role_differs'):
+        m.runtime_role(tmp_path, m.CONSUMER)
+
+
 def put(root,name,raw):
     path=root/name;path.parent.mkdir(parents=True,exist_ok=True)
     path.write_bytes(raw if isinstance(raw,bytes) else encode(raw));return path
