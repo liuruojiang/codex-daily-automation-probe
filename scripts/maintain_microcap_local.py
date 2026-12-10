@@ -1231,8 +1231,6 @@ def main(argv=None):
     p.add_argument('--state-root', type=Path, required=True)
     p.add_argument('--pool', type=Path, required=True)
     p.add_argument('--as-of', required=True)
-    p.add_argument('--recover-completed-session', action='store_true',
-                   help='After midnight, use the original observation window for a dated close recovery.')
     p.add_argument('--notice-source-root', type=Path)
     p.add_argument('--cloud-notice-owner', type=Path)
     p.add_argument('--cloud-notice-owner-sha256')
@@ -1271,9 +1269,13 @@ def main(argv=None):
     if Path(v2.base_mod.freq_mod.ROOT).resolve() != root: raise ValueError('Native frequency root differs')
     from microcap_local_workers import run_workers
     now = datetime.now(timezone.utc)
-    if args.recover_completed_session and (args.cloud_notice_owner or target != latest_completed_session(now)):
-        raise ValueError('Close recovery requires the exact latest completed exchange session')
-    floor = maintenance_observation_floor(now, target, recover_completed_session=args.recover_completed_session)
+    floor = observation_floor()
+    recovery_date = os.environ.get('MICROCAP_DATED_CLOSE_RECOVERY', '')
+    if recovery_date:
+        if (os.environ.get('GITHUB_ACTIONS') != 'true' or args.cloud_notice_owner
+                or recovery_date != args.as_of or target != latest_completed_session(now)):
+            raise ValueError('Close recovery requires the exact latest completed exchange session')
+        floor = maintenance_observation_floor(now, target, recover_completed_session=True)
     if now < floor: raise ValueError('Local morning maintenance is not due before 09:00')
     context = dict(runtime_sha=actual_runtime, native_sources=source_fingerprint(root),
                    observation_owner_date=floor.date().isoformat(), observation_floor=floor.isoformat(),
