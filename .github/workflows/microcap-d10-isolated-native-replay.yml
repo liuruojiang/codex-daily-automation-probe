@@ -9,7 +9,7 @@ permissions:
   actions: read
 jobs:
   verify:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Restore exact approved source closures before isolated native replay'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Materialize only the exact files requested by native share verification'
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:
@@ -100,6 +100,23 @@ jobs:
               from scripts import share_change_source as share
               cache_prefix=prefix+".microcap_index_cache/"
               source_prefix=cache_prefix+"share_sources/"
+              # Copy only an original hash-matched file that the stock verifier
+              # actually asks to open; this is a read-only replay fixture.
+              original_open=Path.open
+              hydrated=set()
+              def native_open(self,mode="r",*args,**kwargs):
+                  try:
+                      return original_open(self,mode,*args,**kwargs)
+                  except FileNotFoundError:
+                      if mode not in ("r","rb","rt"): raise
+                      absolute=self.resolve()
+                      if not absolute.is_relative_to(root/".microcap_index_cache"/"share_sources"): raise
+                      p=prefix+absolute.relative_to(root).as_posix()
+                      if p not in m["files"]: raise
+                      save(p)
+                      hydrated.add(p)
+                      return original_open(self,mode,*args,**kwargs)
+              Path.open=native_open
               queue=[]
               for p in m["files"]:
                   if p.startswith(source_prefix) and ("300995" in p or "301429" in p):
@@ -147,6 +164,9 @@ jobs:
                       result["share"][symbol]={"status":"blocked","error_type":type(e).__name__,"error":str(e).splitlines()[0][:210]}
           except Exception as e:
               result["share_setup"]={"status":"blocked","error_type":type(e).__name__,"error":str(e).splitlines()[0][:210]}
+          if "original_open" in globals():
+              Path.open=original_open
+              result["native_open_verified_file_count"]=len(hydrated)
           (runner/"native-replay-summary.json").write_text(json.dumps(result,indent=2)+"\n")
           PY
       - name: Save diagnostic summary only
