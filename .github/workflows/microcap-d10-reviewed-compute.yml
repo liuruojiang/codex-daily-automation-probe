@@ -8,7 +8,7 @@ permissions:
   actions: read
 jobs:
   compute:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Compute only the reviewed Dec 10 candidate with no publication'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Exercise the exact reviewed Dec 10 candidate through the unchanged notice checks'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -83,6 +83,7 @@ jobs:
           edit('maintain_microcap_local.py','frozenset({RUNTIME,DEC07_SOURCE_RUNTIME','frozenset({RUNTIME,HISTORICAL_PRODUCER,DEC07_SOURCE_RUNTIME')
           edit('microcap_scoped_inputs.py','REVIEWED_CONSUMERS = frozenset({DEC08_CONSUMER','DEC10_REVIEW = "'+sink+'"\nREVIEWED_CONSUMERS = frozenset({DEC10_REVIEW,DEC08_CONSUMER')
           edit('microcap_scoped_inputs.py','DEC07_CONSUMER, DEC08_CONSUMER):','DEC07_CONSUMER, DEC08_CONSUMER, DEC10_REVIEW):')
+          edit('microcap_notice_prefix.py','CONSUMER_READERS = frozenset({CONSUMER','DEC10_REVIEWED_READER = "'+sink+'"\nCONSUMER_READERS = frozenset({DEC10_REVIEWED_READER,CONSUMER')
           edit('run_microcap_scoped_rebalance.py','from scripts.top100_delivery import verify_release','from scripts.top100_delivery import verify_candidate_release')
           edit('run_microcap_scoped_rebalance.py','release=verify_release(root)','release=verify_candidate_release(root,actual)')
           profile=json.loads((c/'microcap_local_producer_runtime_20261210_candidate.json').read_bytes())
@@ -153,6 +154,11 @@ jobs:
             python -B - <<'PY'
           from pathlib import Path
           import json
+          import re
+          for f in sorted(Path('scoped-prepare/commands').glob('*/stderr.log'), key=lambda f:f.stat().st_mtime)[-2:]:
+              for line in f.read_text(errors='replace').splitlines()[-8:]:
+                  for code in re.findall(r'notice_(?:prefix|forward)_[a-z_]{4,100}',line):
+                      print('native notice gate:',code)
           p=Path('scoped-source-state/runs/2026-12-10/result.json')
           if p.is_file():
               d=json.loads(p.read_bytes())
