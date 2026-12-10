@@ -20,6 +20,31 @@ import microcap_scoped_whole_recovery as recovery
 RUNTIME='a'*40
 
 
+def test_private_source_cli_is_limited_to_the_exact_verified_public_seed(monkeypatch):
+    argv = [
+        'recover', '--root', 'strategy', '--bundle', 'seed.zip', '--receipt', 'receipt.json',
+        '--runtime-sha', RUNTIME, '--not-after-date', '2026-12-08', '--private-source-seed',
+        '--fallback-url', 'https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/tag/seed.zip',
+        '--fallback-sha256', 'b' * 64, '--exact-release-date', '2026-12-08', '--verify-installed-files',
+    ]
+    received = []
+    monkeypatch.setattr(recovery, 'recover', lambda **kwargs: received.append(kwargs) or {'restored': True})
+    monkeypatch.setattr(sys, 'argv', argv)
+    monkeypatch.setenv('GITHUB_REPOSITORY', recovery.PRIVATE_SOURCE_REPOSITORY)
+    assert recovery.main() == 0
+    assert received[0]['exact_release_date'] == '2026-12-08'
+    assert received[0]['verify_installed_files']
+    assert not received[0]['require_artifact']
+    monkeypatch.setattr(sys, 'argv', argv[:-1])
+    with pytest.raises(SystemExit, match='2'):
+        recovery.main()
+    monkeypatch.setattr(sys, 'argv', argv)
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'someone-else/another-repository')
+    with pytest.raises(SystemExit, match='2'):
+        recovery.main()
+    assert len(received) == 1
+
+
 def artifact(runtime=RUNTIME):
     return dict(id=31,name=recovery.artifact_name(runtime),expired=False,size_in_bytes=123,
         digest='sha256:'+'b'*64,created_at='2026-11-10T03:00:00Z',workflow_run=dict(id=21,head_sha='c'*40),
