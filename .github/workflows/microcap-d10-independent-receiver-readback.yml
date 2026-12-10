@@ -1,0 +1,99 @@
+name: Dec 10 independent candidate receiver readback
+on:
+  push:
+    branches: [dot/microcap-d10-evidence-read]
+    paths: [.github/workflows/microcap-d10-independent-receiver-readback.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  readback:
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Check the Dec 10 receiver against unchanged original Dec 8 state'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: c934d19f9b8440cea9efde7623a81abc94375b9b
+          path: automation
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: ac8d7f4ec2748b09037d05889086deffda36f064
+          path: original
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: liuruojiang/microcap
+          ref: e15b62ebdb2071025d7769fc580a184759ca1bbf
+          path: reviewed
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - name: Install existing native dependencies
+        run: python -m pip install 'numpy==2.4.3' 'pandas==2.3.3' requests matplotlib 'akshare==1.18.46' 'baostock==0.9.1'
+      - name: Confirm all three integrated source tests from their small exact artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api /repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16458391669 --jq '.workflow_run.id' | grep -Fx 48651778982
+          gh run download 48651778982 -n dec10-isolated-native-replay-summary -D "$RUNNER_TEMP/source-proof"
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path(os.environ['RUNNER_TEMP'])/'source-proof'
+          f=list(p.glob('*.json'))
+          assert len(f)==1
+          d=json.loads(f[0].read_bytes())
+          print(json.dumps({"share":d["share"],"notice_status":d["notice"]["status"]},ensure_ascii=False))
+          assert d["native_candidate"]=="1a17aa5ebce608a87682a1256878f366f2eecbe9"
+          assert d["notice"]["status"]=="validated" and d["notice"]["negative_record_mutation_rejected"]
+          assert d["share"]["300995"]["status"]=="validated" and d["share"]["300995"]["curve_sha256"]=="5a25489c56875c4ebd2d4802eeccd7c71e5a50f7b4b28e90f893063ae7fcebc4"
+          assert d["share"]["301429"]["status"]=="validated" and d["share"]["301429"]["curve_sha256"]=="3f01ea2c74510132e4481bb1ba34569d0e5f1a29723cec385eaca9fb323630b4"
+          PY
+      - name: Restore the exact original whole-state release and certify its existing archive
+        run: |
+          python -B automation/scripts/microcap_scoped_whole_recovery.py --root original \
+            --bundle "$RUNNER_TEMP/dec08.zip" --receipt "$RUNNER_TEMP/dec08-restore.json" \
+            --runtime-sha ac8d7f4ec2748b09037d05889086deffda36f064 --not-after-date 2026-12-10 \
+            --exact-release-date 2026-12-08 --verify-installed-files \
+            --fallback-url https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261208-ac8d7f4e/microcap-whole-delivery-state-20261208-ac8d7f4e.zip \
+            --fallback-sha256 0271306e6107d65f44b9e68121f78ef9495884119f37b304ec3d3d3e0a91ea38 > "$RUNNER_TEMP/dec08-restore-run.json" || { cat "$RUNNER_TEMP/dec08-restore-run.json"; exit 1; }
+          python -B automation/scripts/check_microcap_scoped_archive.py --root original --receipt "$RUNNER_TEMP/dec08-restore.json" --out "$RUNNER_TEMP/dec08-acceptance.json" > "$RUNNER_TEMP/dec08-acceptance-run.json" || { cat "$RUNNER_TEMP/dec08-acceptance-run.json"; exit 1; }
+      - name: Check the exact historical metadata and negative controls with the reviewed receiver
+        run: |
+          mkdir -p reviewed/outputs
+          cp original/outputs/microcap_top100_mom16_biweekly_live_v2_0_base_proxy_meta.json reviewed/outputs/
+          test ! -e reviewed/.microcap_index_cache
+          cp -a --reflink=auto original/.microcap_index_cache reviewed/
+          PYTHONPATH="$PWD/reviewed" python -B - <<'PY'
+          import copy,hashlib,json,os,sys
+          from pathlib import Path
+          from scripts.realtime_state_bundle import DEC08_DEC10_SHARE_SOURCE_REVIEW,stock_input_evidence_matches_validated_source,validate_security_metadata
+          from scripts.stock_input_contract import source_fingerprint
+          root=Path('reviewed').resolve()
+          r=validate_security_metadata(root)
+          m=json.loads((root/'outputs/microcap_top100_mom16_biweekly_live_v2_0_base_proxy_meta.json').read_bytes())
+          old=m['core_params']['stock_input_evidence_fingerprint']
+          actual={**old,'code':source_fingerprint(root)}
+          def digest(x):return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+          assert digest(old)==DEC08_DEC10_SHARE_SOURCE_REVIEW['stock_fingerprint_sha256'] and r
+          assert [n for n in old['code'] if old['code'][n]!=actual['code'][n]]==['scripts/share_change_source.py']
+          assert stock_input_evidence_matches_validated_source(old,actual,root=root)
+          wrong=copy.deepcopy(actual); wrong['sha256']='0'*64
+          assert not stock_input_evidence_matches_validated_source(old,wrong,root=root)
+          wrong=copy.deepcopy(actual); wrong['code']['scripts/share_change_source.py']='0'*64
+          assert not stock_input_evidence_matches_validated_source(old,wrong,root=root)
+          report={'receiver_candidate':'e15b62ebdb2071025d7769fc580a184759ca1bbf','date':'2026-12-08','archive_preserved':True,'metadata_files':len(r),'recorded_source_sha256':digest(old),'stock_data_sha256':old['sha256'],'stock_data_files':old['file_count'],'negative_controls_rejected':True,'formal_publication':False}
+          print(json.dumps(report))
+          (Path(os.environ['RUNNER_TEMP'])/'receiver-readback.json').write_text(json.dumps(report))
+          PY
+      - name: Save minimal review only
+        uses: actions/upload-artifact@v7
+        with:
+          name: dec10-independent-receiver-readback
+          path: ${{ runner.temp }}/receiver-readback.json
+          if-no-files-found: error
+          retention-days: 3
