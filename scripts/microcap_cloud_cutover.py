@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from urllib.parse import quote
 
 from check_microcap_scheduled_delivery import check
 from microcap_cutover_approval import (
@@ -96,12 +97,17 @@ def require_original_close(now):
     return report
 
 
-def require_no_writers():
+def require_no_writers(since=None):
     for workflow in WRITERS:
         for status in ("in_progress", "queued", "waiting", "pending", "requested"):
             rows = api(f"actions/workflows/{workflow}/runs?branch=main&per_page=1&status={status}")
             if rows["total_count"] or rows["workflow_runs"]:
                 raise ValueError(f"Original production workflow {workflow} has a {status} run")
+        if since is not None:
+            created = quote(">=" + since, safe="")
+            rows = api(f"actions/workflows/{workflow}/runs?branch=main&per_page=1&created={created}")
+            if rows["total_count"] or rows["workflow_runs"]:
+                raise ValueError(f"Original production workflow {workflow} ran during this activation")
 
 
 def assert_original_pull(plan, pull):
@@ -169,6 +175,13 @@ def prepare(number, out):
     atomic(out / "owner-approval.md", text.encode())
 
 
+def audit(number, out):
+    evidence = register_candidate(number, out / "candidate")
+    close = check(datetime.now(BJ).date(), original_handoff=True)
+    save(out, "read-only-audit.json", {"historical_candidate": evidence, "original_close": close,
+                                      "production_writes": False})
+
+
 def apply(event, out):
     comment = api(f"issues/comments/{event['comment']['id']}")
     body = str(comment.get("body") or "").replace("\r\n", "\n").rstrip("\n")
@@ -192,7 +205,11 @@ def apply(event, out):
     activated = merge_commit(plan, comment["created_at"])
     if current not in (previous, activated):
         raise ValueError("Production main belongs to a different transaction")
-    save(out, "intent.json", {"plan": plan, "activated_main": activated})
+    lower_bound = comment["created_at"]
+    if current == previous:
+        lower_bound = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    intent = {"plan": plan, "activated_main": activated, "activation_time_floor": lower_bound}
+    save(out, "intent.json", intent)
     if current == previous:
         assert_original_pull(plan, api(f"pulls/{plan['pr']}"))
         require_checks(plan)
@@ -212,7 +229,7 @@ def apply(event, out):
     if selected_main() != activated:
         raise ValueError("The authorized update did not become the selected main")
     assert_same_configs(plan, activated)
-    save(out, "active.json", {"plan": plan, "activated_main": activated, "exact_seed_date": exact})
+    save(out, "active.json", {**intent, "exact_seed_date": exact})
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
         stream.write(f"reader={plan['reader']}\nmain={activated}\n")
         stream.write(f"handoff=microcap-cloud-cutover-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}\n")
@@ -264,10 +281,12 @@ def readback(root, controller, handoff, out, scratch):
                        token=os.environ["GH_TOKEN"], fallback_url=seed["url"],
                        fallback_sha256=seed["sha256"], prior_acceptance=prior,
                        verify_installed_files=True, exact_release_date=state["exact_seed_date"])
+    if selected_main() != main:
+        raise ValueError("The original active main changed during independent readback")
     if (restored.get("restored") is not True or restored["seed_date"] != plan["target"]
             or restored["bundle_sha256"] != plan["whole_sha256"]
-            or restored.get("prior_archive_acceptance_sha256") != plan["acceptance_sha256"]
-            or selected_main() != main):
+            or restored.get("prior_archive_acceptance_sha256") != plan["acceptance_sha256"]):
+        reject(out, state, "whole_archive_identity")
         raise ValueError("Independent live reader did not consume the exact approved archive")
     source_directory = scratch / "source-readback"
     subprocess.run([sys.executable, "-B", str(controller / "scripts/restore_microcap_scoped_inputs.py"),
@@ -275,9 +294,11 @@ def readback(root, controller, handoff, out, scratch):
                     "--not-after-date", plan["target"], "--out", str(source_directory)],
                    check=True, timeout=900)
     source = json.loads((source_directory / "receipt.json").read_bytes())
-    if (source["status"] != "native_scoped_sources_staged" or source["source_target"] != plan["target"]
-            or source["bundle_sha256"] != plan["source_sha256"] or source["issuer_count"] != 300
-            or selected_main() != main):
+    if selected_main() != main:
+        raise ValueError("The original active main changed during independent source readback")
+    if (source.get("status") != "native_scoped_sources_staged" or source.get("source_target") != plan["target"]
+            or source.get("bundle_sha256") != plan["source_sha256"] or source.get("issuer_count") != 300):
+        reject(out, state, "source_archive_identity")
         raise ValueError("Independent live reader did not consume the exact approved source package")
     assert_same_configs(plan, main)
     save(out, "live-consumer.json", {"status": "verified_live_configured_archive_consumer",
@@ -285,10 +306,55 @@ def readback(root, controller, handoff, out, scratch):
                                     "consumer": restored, "source": source, "sending": "skipped"})
 
 
+def reject(out, state, reason):
+    save(out, "readback-rejected.json", {"main": state["activated_main"],
+                                          "approval_sha256": approval_digest(state["plan"]), "reason": reason})
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+        stream.write(f"rejection=microcap-cloud-live-readback-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}\n")
+
+
+def rollback(handoff, evidence, out):
+    state = json.loads((handoff / "active.json").read_bytes())
+    rejected = json.loads((evidence / "readback-rejected.json").read_bytes())
+    plan, active = state["plan"], state["activated_main"]
+    previous = plan["previous_main"]
+    if (rejected["main"] != active or rejected["approval_sha256"] != approval_digest(plan)
+            or rejected["reason"] not in ("whole_archive_identity", "source_archive_identity")
+            or not SHA.fullmatch(active) or not SHA.fullmatch(previous)):
+        raise ValueError("Independent rejection does not bind this exact active transaction")
+    verify_provenance(plan, api, REPO, require_open=False)
+    if selected_main() != active:
+        raise ValueError("The rejected transaction no longer owns main")
+    require_no_writers(since=state["activation_time_floor"])
+    git("fetch", "--no-tags", REPO_URL, active, previous)
+    if git("rev-parse", f"{active}^1") != previous:
+        raise ValueError("The rejected commit does not own its original rollback tree")
+    tree = git("rev-parse", f"{previous}^{{tree}}")
+    stamp = datetime.now(timezone.utc).isoformat()
+    env = {**os.environ, "GIT_AUTHOR_NAME": "Microcap production adoption",
+           "GIT_COMMITTER_NAME": "Microcap production adoption",
+           "GIT_AUTHOR_EMAIL": "automation@users.noreply.github.com",
+           "GIT_COMMITTER_EMAIL": "automation@users.noreply.github.com",
+           "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
+    commit = git("commit-tree", tree, "-p", active, "-m", f"Restore rejected Microcap pair from PR #{plan['pr']}", env=env)
+    if git("show", "-s", "--format=%T %P", commit).split() != [tree, active]:
+        raise ValueError("Rollback tree or parent differs from the frozen transaction")
+    require_no_writers(since=state["activation_time_floor"])
+    git("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+        "push", "--porcelain", f"--force-with-lease={REF}:{active}", REPO_URL, f"{commit}:{REF}")
+    if selected_main() != commit:
+        raise ValueError("The guarded rollback is not the selected main")
+    save(out, "rolled-back.json", {"status": "rolled_back", "rejected_main": active, "main": commit,
+                                  "restored_tree": tree})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("prepare")
+    p.add_argument("candidate_run", type=int)
+    p.add_argument("out", type=Path)
+    p = sub.add_parser("audit")
     p.add_argument("candidate_run", type=int)
     p.add_argument("out", type=Path)
     p = sub.add_parser("apply")
@@ -299,17 +365,24 @@ def main():
     p = sub.add_parser("readback")
     for name in ("root", "controller", "handoff", "out", "scratch"):
         p.add_argument(name, type=Path)
+    p = sub.add_parser("rollback")
+    for name in ("handoff", "evidence", "out"):
+        p.add_argument(name, type=Path)
     args = parser.parse_args()
     if args.mode == "prepare":
         prepare(args.candidate_run, args.out)
+    elif args.mode == "audit":
+        audit(args.candidate_run, args.out)
     elif args.mode == "apply":
         apply(json.loads(args.event.read_bytes()), args.out)
     elif args.mode == "schedule":
         event = scheduled_event()
         if event is not None:
             apply(event, args.out)
-    else:
+    elif args.mode == "readback":
         readback(args.root, args.controller, args.handoff, args.out, args.scratch)
+    else:
+        rollback(args.handoff, args.evidence, args.out)
 
 
 if __name__ == "__main__":

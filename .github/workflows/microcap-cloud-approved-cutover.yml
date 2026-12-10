@@ -6,6 +6,11 @@ on:
         description: Original successful frozen candidate workflow run
         type: string
         required: true
+      mode:
+        description: Prepare an approval or audit production read-only
+        type: choice
+        options: [prepare, audit]
+        default: prepare
   issue_comment:
     types: [created]
   workflow_run:
@@ -37,6 +42,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       CANDIDATE_RUN: ${{ inputs.candidate_run || github.event.workflow_run.id }}
+      MODE: ${{ inputs.mode || 'prepare' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -44,13 +50,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.14.4'
-      - run: python -B scripts/microcap_cloud_cutover.py prepare "$CANDIDATE_RUN" cutover
+      - run: python -B scripts/microcap_cloud_cutover.py "$MODE" "$CANDIDATE_RUN" cutover
       - uses: actions/upload-artifact@v7
         with:
           name: microcap-owner-plan-${{ github.run_id }}
           path: |
             cutover/candidate-plan.json
             cutover/owner-approval.md
+            cutover/read-only-audit.json
           if-no-files-found: error
 
   apply:
@@ -102,6 +109,8 @@ jobs:
   independent-readback:
     needs: apply
     if: needs.apply.outputs.handoff != ''
+    outputs:
+      rejection: ${{ steps.verify.outputs.rejection }}
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
@@ -131,10 +140,46 @@ jobs:
           name: ${{ needs.apply.outputs.handoff }}
           path: handoff
       - name: Independently restore the approved live archive without sending
+        id: verify
         run: python -B automation/scripts/microcap_cloud_cutover.py readback reader live-controller handoff evidence "$RUNNER_TEMP"
       - uses: actions/upload-artifact@v7
         if: always() && hashFiles('evidence/*.json') != ''
         with:
           name: microcap-cloud-live-readback-${{ github.run_id }}-${{ github.run_attempt }}
           path: evidence/
+          if-no-files-found: error
+
+  guarded-rollback:
+    needs: [apply, independent-readback]
+    if: always() && needs.independent-readback.result == 'failure' && needs.independent-readback.outputs.rejection != ''
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+      issues: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.4'
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.apply.outputs.handoff }}
+          path: handoff
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.independent-readback.outputs.rejection }}
+          path: rejection
+      - run: python -B scripts/microcap_cloud_cutover.py rollback handoff rejection rollback
+      - uses: actions/upload-artifact@v7
+        with:
+          name: microcap-cloud-rollback-${{ github.run_id }}-${{ github.run_attempt }}
+          path: rollback/
           if-no-files-found: error

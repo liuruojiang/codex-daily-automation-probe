@@ -114,3 +114,21 @@ def test_ported_owner_proof_rejects_github_app_approval():
     comment["performed_via_github_app"] = {"id": 123}
     with pytest.raises(cutover.ApprovalRefused, match="authenticated repository owner"):
         cutover.verify_provenance(plan, evidence.__getitem__, cutover.REPO)
+
+
+def test_rollback_refuses_if_another_original_writer_ran(monkeypatch, tmp_path):
+    plan = {**PLAN, "approval": {"kind": "owner_comment", "id": 3}}
+    floor = "2026-12-10T09:20:00+00:00"
+    cutover.save(tmp_path, "active.json", {"plan": plan, "activated_main": MERGED, "activation_time_floor": floor})
+    cutover.save(tmp_path, "readback-rejected.json", {"main": MERGED, "reason": "whole_archive_identity",
+                                                     "approval_sha256": cutover.approval_digest(plan)})
+    monkeypatch.setattr(cutover, "selected_main", lambda: MERGED)
+    monkeypatch.setattr(cutover, "verify_provenance", Mock())
+    writer_guard = Mock(side_effect=ValueError("Original production workflow ran"))
+    monkeypatch.setattr(cutover, "require_no_writers", writer_guard)
+    git = Mock()
+    monkeypatch.setattr(cutover, "git", git)
+    with pytest.raises(ValueError, match="Original production workflow ran"):
+        cutover.rollback(tmp_path, tmp_path, tmp_path)
+    writer_guard.assert_called_once_with(since=floor)
+    git.assert_not_called()
