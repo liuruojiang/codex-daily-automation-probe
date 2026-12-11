@@ -6,6 +6,7 @@ No publication, SMTP, orders, runtime activation or full-universe collection.
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from datetime import date, datetime, timezone
 import json
 import os
@@ -15,6 +16,9 @@ import sys
 import uuid
 
 from prepare_microcap_local import atomic, encode, fetch_snapshot, sha, writer_lock
+from microcap_dec10_recovery_contract import CONSUMER as DEC10_CONSUMER, PRODUCER as DEC10_PRODUCER
+from microcap_dec10_recovery_contract import DATE as DEC10_R, NEXT_SESSION as DEC10_NEXT_SESSION
+from microcap_dec10_recovery_contract import require_plan as require_dec10_plan, require_request as require_dec10_request
 from maintain_microcap_local import bound, load_pool, validate_runtime, hashes
 from microcap_scoped_inputs import read_bundle
 from microcap_local_due import completed
@@ -101,6 +105,17 @@ spec=json.loads(Path(sys.argv[3]).read_bytes())
 rows,files=read_snapshot(Path(spec['source_root']),spec,sys.argv[2])
 print(json.dumps(dict(date=sys.argv[2],rows=len(rows),source_files=files)))
 '''
+
+CAPITAL_OBSERVATION_READBACK = r'''
+import json,sys
+from pathlib import Path
+root=Path(sys.argv[1]).resolve()
+sys.path.insert(0,str(root))
+from scripts.share_change_source import verify_share_cache
+print(json.dumps(verify_share_cache(root=root,symbol='605177',as_of=sys.argv[2])))
+'''
+DEC11_CAPITAL_RECEIPT = 'receipts/dec11-605177-capital-ancestry.json'
+DEC10_CAPITAL_ANCESTOR = '4cd340d7216dc2e25333f1f7c80a405ccdf08fc109efd84ce9fabb00f3dac201'
 
 
 class Commands:
@@ -206,11 +221,109 @@ def collect_boundaries(consumer, target, out, native, run):
     return result
 
 
+def dec10_source_workspace(archive, dispatch_key, consumer, producer, state, out, target, consumer_sha, recovery_plan):
+    if archive is None and dispatch_key is None and consumer_sha!=DEC10_CONSUMER:
+        return None
+    if archive is None or producer is None or state is None:
+        raise ValueError('Dec 10 source recovery requires its pinned archive and isolated source roles')
+    require_dec10_request(task='rebalance_recovery',dispatch_key=dispatch_key,target=target,
+                          consumer=consumer_sha,producer=validate_runtime(producer,consumer))
+    require_dec10_plan(recovery_plan,target)
+    workspace=out.parent
+    if (out!=workspace/'scoped-prepare' or Path(state).resolve()!=workspace/'scoped-source-state'
+            or Path(producer).resolve()!=workspace/'scoped-source-state'/'runtime'):
+        raise ValueError('Dec 10 source recovery workspace has different isolated paths')
+    return workspace
+
+
+def validate_dec10_source_report(report,step):
+    from microcap_dec10_sealed_stage_inputs import SOURCE_RUN, DATE
+    if (report.get('step')!=step or report.get('source_run')!=SOURCE_RUN or report.get('target')!=DATE
+            or report.get('successful_stage_inputs')!=898 or report.get('original_boundary_pages')!=4
+            or report.get('stock_objects')!=77027 or report.get('archived_quote_objects')!=8
+            or report.get('requires_native_readback') is not True):
+        raise ValueError('Dec 10 sealed warm input proof differs')
+    return report
+
+
+def warm_dec10_sources(step, archive, workspace, run):
+    evidence=run('warm-sealed-'+step,[sys.executable,'-B',SCRIPTS/'microcap_dec10_sealed_stage_inputs.py',
+                                    step,Path(archive).resolve(),'--workspace',workspace])
+    report=json.loads(Path(evidence['stdout']).read_text(encoding='utf-8').strip().splitlines()[-1])
+    return validate_dec10_source_report(report,step)
+
+
+def dec10_resume_for_delivery(manifest,target):
+    if manifest is None or target!=DEC10_NEXT_SESSION:
+        return manifest
+    original=json.loads(Path(manifest).read_bytes()).get('target')
+    if original==target:
+        return manifest
+    if original==DEC10_R:
+        # Fresh bootstrap must precede installing the bounded old inputs.
+        # Putting the entire prior producer into the bootstrap would overwrite
+        # or conflict with its distinct approved baseline.
+        return None
+    raise ValueError('Dec 11 recovery resume has neither the current delivery nor the original Dec 10 session')
+
+
+def require_dec10_capital_observation(producer,target=DEC10_R,run=None):
+    state=json.loads(bound(producer,'.microcap_index_cache/share_sources/605177.json').read_bytes())
+    if target==DEC10_R:
+        if state.get('kind')!='reviewed_605177_dated_publication_20261210_v1' or state.get('query_end')!=DEC10_R:
+            raise ValueError('Dec 10 formal preparation requires the reviewed 605177 public capital observation')
+        return
+    if target!=DEC10_NEXT_SESSION or run is None or state.get('query_end')!=target:
+        raise ValueError('Dec 11 formal preparation requires independently refreshed 605177 capital through its close')
+    evidence=run('readback-605177-current-close',[sys.executable,'-B','-c',CAPITAL_OBSERVATION_READBACK,producer,target])
+    proof=json.loads(Path(evidence['stdout']).read_text(encoding='utf-8').strip().splitlines()[-1])
+    if (proof.get('symbol')!='605177' or proof.get('query_end')!=target
+            or proof.get('candidate_sha256')!=sha(bound(producer,'.microcap_index_cache/share_change/605177.csv').read_bytes())
+            or proof.get('source_files',{}).get('observations/20261210-605177/proof.json')!=DEC10_CAPITAL_ANCESTOR):
+        raise ValueError('Dec 11 605177 native readback lacks the exact reviewed Dec 10 capital ancestor')
+    return proof
+
+
+def install_dec10_capital_observation(producer,out,run):
+    sources=SCRIPTS.parent/'data/microcap_reviewed_public_sources/2026-12-10/605177'
+    installer=SCRIPTS/'recover_microcap_605177_publication.py'
+    raw=(sources/'provenance.json').read_bytes().replace(b'\r\n',b'\n')
+    provenance_sha=sha(raw)
+    installer_sha=sha(installer.read_bytes().replace(b'\r\n',b'\n'))
+    if (provenance_sha!='94b393384fb8eaae28c86386101a8db490cd0070be30d759d75f48960bf06fdf'
+            or installer_sha!='5bf7cecc6fb0c79411c64abd21a29fd16e4184427bc40c471895c90d7040d81c'):
+        raise ValueError('Dec 10 public 605177 evidence or reviewed installer identity differs')
+    provenance=json.loads(raw)
+    native_objects={}
+    for name, identity in provenance['files'].items():
+        body=bound(sources,name).read_bytes()
+        if len(body)!=identity['bytes'] or sha(body)!=identity['sha256']:
+            raise ValueError('Dec 10 public 605177 source bytes differ: '+name)
+        local_name='issuer-2026-054.raw' if name.endswith('.pdf') else name
+        native_objects['observations/20261210-605177/'+local_name]=identity['sha256']
+    evidence=run('install-reviewed-605177',[sys.executable,'-B',installer,producer,sources])
+    proof=json.loads(Path(evidence['stdout']).read_text(encoding='utf-8').strip().splitlines()[-1])
+    if (proof.get('symbol')!='605177' or proof.get('query_end')!='2026-12-10'
+            or proof.get('candidate_sha256')!=sha(bound(producer,'.microcap_index_cache/share_change/605177.csv').read_bytes())
+            or any(proof.get('source_files',{}).get(name)!=digest for name,digest in native_objects.items())):
+        raise ValueError('Dec 10 605177 native readback differs from its reviewed public sources')
+    require_dec10_capital_observation(producer)
+    name='receipts/dec10-reviewed-605177.json'
+    report=encode(dict(schema='microcap_reviewed_605177_source_receipt_v1',source_inputs_only=True,
+                       provenance_sha256=provenance_sha,installer_sha256=installer_sha,native_readback=proof))
+    save_once(out/name,report)
+    return {name:sha(report)}
+
+
 def boundary(*, consumer, target, consumer_sha, out, recovery_plan=None, resume_state=None,
-             producer=None,state=None,delivery_out=None,run=None):
+             producer=None,state=None,delivery_out=None,run=None,dec10_source_archive=None,dec10_dispatch_key=None):
     consumer, out = Path(consumer).resolve(), Path(out).resolve()
     if out == consumer or out.is_relative_to(consumer) or consumer.is_relative_to(out):
         raise ValueError('Boundary evidence must be separate from its consumer')
+    workspace=dec10_source_workspace(dec10_source_archive,dec10_dispatch_key,consumer,producer,state,out,
+                                     target,consumer_sha,recovery_plan)
+    if workspace is not None:
+        resume_state=dec10_resume_for_delivery(resume_state,target)
     out.mkdir(parents=True, exist_ok=True)
     run = run or Commands(out)
     with writer_lock(out / 'runner.lock'):
@@ -221,6 +334,8 @@ def boundary(*, consumer, target, consumer_sha, out, recovery_plan=None, resume_
             admit_sources(resume_state,consumer,producer,state,out,
                           Path(delivery_out) if delivery_out else out.parent/'scoped-delivery',target,consumer_sha,run)
             native=preflight(consumer,target,consumer_sha,out,run,recovery_plan)
+        if workspace is not None and not (out/'early-boundaries.json').is_file():
+            warm_dec10_sources('boundaries',dec10_source_archive,workspace,run)
         collect_boundaries(consumer, target, out, native, run)
     return json.loads((out / 'early-boundaries.json').read_bytes())
 
@@ -251,6 +366,8 @@ def admission_record(out, target):
 def admit_sources(manifest,consumer,producer,state,prepare_out,delivery_out,target,consumer_sha,run):
     from restore_microcap_rebalance_recovery import admit_resume
     producer_sha=json.loads((SCRIPTS.parent/'config/microcap_local_producer_runtime.json').read_bytes())['runtime_sha']
+    if consumer_sha==DEC10_CONSUMER:
+        producer_sha=DEC10_PRODUCER
     return admit_resume(manifest,consumer=consumer,producer=producer,state=state,prepare_out=prepare_out,
                         delivery_out=delivery_out,target=target,consumer_sha=consumer_sha,producer_sha=producer_sha,run=run)
 
@@ -357,8 +474,12 @@ def register_staged(consumer, target, config_path, expected_sha):
                 config_sha256=sha(raw),final_strategy_delivery=False)
 
 
-def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resume_notice_generation=None, warm_source_config=None, warm_notice_prefix_config=None, recovery_plan=None, resume_state=None, run=None):
+def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resume_notice_generation=None, warm_source_config=None, warm_notice_prefix_config=None, recovery_plan=None, resume_state=None, run=None,dec10_source_archive=None,dec10_dispatch_key=None):
     consumer, producer, state, out = validate_paths(consumer, producer, state, out)
+    workspace=dec10_source_workspace(dec10_source_archive,dec10_dispatch_key,consumer,producer,state,out,
+                                     target,consumer_sha,recovery_plan)
+    if workspace is not None:
+        resume_state=dec10_resume_for_delivery(resume_state,target)
     out.mkdir(parents=True, exist_ok=True)
     run = run or Commands(out)
     with writer_lock(out/'runner.lock'):
@@ -369,7 +490,8 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
             native=preflight(consumer,target,consumer_sha,out,run,recovery_plan)
         admission=admission_record(delivery_out,target)
         roster, symbols, scope_sha = load_pool(pool,target)
-        validate_runtime(producer,consumer)
+        if validate_runtime(producer,consumer)==DEC10_PRODUCER and workspace is None:
+            raise ValueError('Dec 10 producer is restricted to its exact dated source recovery')
         def warm_notice_prefix():
             if warm_notice_prefix_config is None:
                 return {}
@@ -424,18 +546,24 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
             value, config_path = validate_prepared(saved,consumer,target,consumer_sha,admission)
             if value['scope_sha256'] != scope_sha or mapped_path(value['producer_root'],admission) != producer:
                 raise ValueError('Preserved preparation has another roster/producer')
+            if workspace is not None:
+                require_dec10_capital_observation(producer,target,run)
             manifest, bundle_sha = ensure_resumed_receiver_stage(consumer,target,out,value,symbols,run)
             warm_notice_prefix()
             select_notice_forward_checkpoint()
             register_consumer_config(consumer,target,manifest,bundle_sha,config_path.read_bytes())
             return value
+        if workspace is not None and not (out/'early-boundaries.json').is_file():
+            warm_dec10_sources('boundaries',dec10_source_archive,workspace,run)
         # Boundary pages are real dated historical queries. Preserve them before
         # any expensive stock request, retaining their original observation time.
         boundaries = collect_boundaries(consumer,target,out,native,run)
         common = ['--root',producer,'--protected-root',consumer,'--state-root',state,'--pool',Path(pool).resolve(),'--as-of',target]
+        if workspace is not None:
+            common.extend(['--dec10-dispatch-key',dec10_dispatch_key])
         run('bootstrap',[sys.executable,'-B',SCRIPTS/'maintain_microcap_local.py','bootstrap',*common])
         warm=dict(status='no_local_source_bundle_configured');warm_files={}
-        if warm_source_config is not None:
+        if warm_source_config is not None and workspace is None:
             from microcap_scoped_settings import download_sources
             downloaded=out/'local-source-warm.zip'
             warm=download_sources(warm_source_config,downloaded,target)
@@ -464,11 +592,36 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
         # or stock warm cache must not bypass it or imply D12 notice freshness.
         warm_files.update(warm_notice_prefix())
         warm_files.update(select_notice_forward_checkpoint())
+        if workspace is not None:
+            name='receipts/dec10-sealed-stock-inputs.json'
+            marker=out/name
+            with ExitStack() as locks:
+                for lock in ('writer.lock','worker-slot-0.lock','worker-slot-1.lock','price-worker.lock'):
+                    locks.enter_context(writer_lock(state/lock))
+                if not marker.exists():
+                    if (state/'runs'/target/'worker-context.json').exists():
+                        raise ValueError('Refuse to warm old public stock objects over a native worker context')
+                    proof=warm_dec10_sources('hydrate',dec10_source_archive,workspace,run)
+                    save_once(marker,encode(proof))
+                raw=marker.read_bytes()
+                validate_dec10_source_report(json.loads(raw),'hydrate')
+                warm_files[name]=sha(raw)
+                share_state=json.loads(bound(producer,'.microcap_index_cache/share_sources/605177.json').read_bytes())
+                if target==DEC10_NEXT_SESSION and share_state.get('query_end')==target:
+                    require_dec10_capital_observation(producer,target,run)
+                else:
+                    warm_files.update(install_dec10_capital_observation(producer,out,run))
         resume = ['--resume-notice-generation',Path(resume_notice_generation).resolve()] if resume_notice_generation else []
         run('maintain',[sys.executable,'-B',SCRIPTS/'maintain_microcap_local.py','run',*common,*resume])
         directory = state/'runs'/target
         if not completed(directory,producer,target):
             raise ValueError('Native source maintenance has no complete verified receipt')
+        if workspace is not None:
+            proof=require_dec10_capital_observation(producer,target,run)
+            if proof is not None:
+                raw=encode(proof)
+                save_once(out/DEC11_CAPITAL_RECEIPT,raw)
+                warm_files[DEC11_CAPITAL_RECEIPT]=sha(raw)
         result = json.loads((directory/'result.json').read_bytes())
         if result['symbols'] != symbols or result['scope_sha256'] != scope_sha:
             raise ValueError('Source maintenance escaped the verified 300-stock roster')
@@ -513,6 +666,10 @@ def deliver(*, consumer, target, consumer_sha, prepared, current_checkpoint, out
         raise ValueError('Delivery output must be new; prior evidence is preserved')
     if out == consumer or out.is_relative_to(consumer) or consumer.is_relative_to(out):
         raise ValueError('Delivery evidence must be separate from the consumer')
+    if consumer_sha==DEC10_CONSUMER and recovery_plan is not None:
+        resume_state=dec10_resume_for_delivery(resume_state,target)
+        if target==DEC10_NEXT_SESSION:
+            require_dec10_plan(recovery_plan,target)
     out.mkdir(parents=True,exist_ok=True)
     run = run or Commands(out)
     with writer_lock(out/'runner.lock'):
@@ -522,6 +679,8 @@ def deliver(*, consumer, target, consumer_sha, prepared, current_checkpoint, out
                 raise ValueError('Delivery resume requires prior verified boundary/prepare admission of these exact originals')
         schedule=preflight(consumer,target,consumer_sha,out,run,recovery_plan)
         preparation, config = validate_prepared(prepared,consumer,target,consumer_sha,admission_record(out,target))
+        if consumer_sha==DEC10_CONSUMER and target==DEC10_NEXT_SESSION and DEC11_CAPITAL_RECEIPT not in preparation['files']:
+            raise ValueError('Dec 11 delivery requires its own native 605177 capital and ancestry receipt')
         native = consumer/'scripts'
         run('verify-current',[sys.executable,'-B',native/'member_period_handoff.py','verify','--checkpoint',Path(current_checkpoint).resolve()])
         if recovery_plan is not None:
@@ -607,21 +766,26 @@ def main():
     parser.add_argument('--consumer-sha')
     parser.add_argument('--config',type=Path)
     parser.add_argument('--sha256')
+    parser.add_argument('--dec10-source-archive',type=Path)
+    parser.add_argument('--dec10-dispatch-key')
     for name in ('producer','state','pool','prepared','current-checkpoint','resume-notice-generation','warm-source-config','warm-notice-prefix-config','recovery-plan','resume-state','delivery-out'):
         parser.add_argument('--'+name,type=Path)
     args=parser.parse_args()
+    if args.action not in ('boundary','prepare') and (args.dec10_source_archive is not None or args.dec10_dispatch_key is not None):
+        parser.error('Dec 10 source-only arguments belong to boundary or prepare')
     if args.action=='register':
         if args.config is None or not args.sha256:parser.error('register requires --config --sha256')
         print(json.dumps(register_staged(args.consumer,args.date,args.config,args.sha256)))
         return
     if args.out is None or not args.consumer_sha:parser.error(args.action+' requires --out --consumer-sha')
     common=dict(consumer=args.consumer,target=args.date,consumer_sha=args.consumer_sha,out=args.out,recovery_plan=args.recovery_plan)
+    dec10=dict(dec10_source_archive=args.dec10_source_archive,dec10_dispatch_key=args.dec10_dispatch_key)
     if args.action=='boundary':
-        result=boundary(**common,resume_state=args.resume_state,producer=args.producer,state=args.state,delivery_out=args.delivery_out)
+        result=boundary(**common,resume_state=args.resume_state,producer=args.producer,state=args.state,delivery_out=args.delivery_out,**dec10)
     elif args.action=='prepare':
         if any(getattr(args,n) is None for n in ('producer','state','pool')):parser.error('prepare requires --producer --state --pool')
         result=prepare(**common,producer=args.producer,state=args.state,pool=args.pool,resume_notice_generation=args.resume_notice_generation,
-            warm_source_config=args.warm_source_config,warm_notice_prefix_config=args.warm_notice_prefix_config,resume_state=args.resume_state)
+            warm_source_config=args.warm_source_config,warm_notice_prefix_config=args.warm_notice_prefix_config,resume_state=args.resume_state,**dec10)
     else:
         if args.prepared is None or args.current_checkpoint is None:parser.error('deliver requires --prepared --current-checkpoint')
         result=deliver(**common,prepared=args.prepared,current_checkpoint=args.current_checkpoint,resume_state=args.resume_state)

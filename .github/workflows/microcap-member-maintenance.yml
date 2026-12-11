@@ -39,6 +39,10 @@ on:
         description: 'scoped_readback only. Exact archive trading date'
         type: string
         default: ''
+      readback_runtime_sha:
+        description: 'scoped_readback only. Explicit approved dated archive runtime SHA'
+        type: string
+        default: ''
 permissions:
   contents: read
   actions: write
@@ -221,8 +225,20 @@ jobs:
       - name: Read exact scoped maintenance configuration
         id: config
         env:
-          TASK: ${{ inputs.task == 'rebalance_recovery' && 'rebalance' || inputs.task }}
-        run: python -B automation/scripts/microcap_scoped_settings.py --config automation/config/microcap_scoped_rebalance.json --task "$TASK" >> "$GITHUB_OUTPUT"
+          TASK: ${{ inputs.task }}
+          DISPATCH_KEY: ${{ inputs.dispatch_key }}
+          REQUESTED: ${{ inputs.requested_recovery_date }}
+          READBACK_RUNTIME_SHA: ${{ inputs.readback_runtime_sha }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+          ARCHIVE_DATE: ${{ inputs.archive_date }}
+        run: |
+          python -B automation/scripts/microcap_scoped_settings.py \
+            --config automation/config/microcap_scoped_rebalance.json \
+            --dated-config automation/config/microcap_dec10_recovery_runtime.json \
+            --task "$TASK" --dispatch-key "$DISPATCH_KEY" --requested-date "$REQUESTED" \
+            --readback-runtime-sha "$READBACK_RUNTIME_SHA" --artifact-id "$ARTIFACT_ID" \
+            --bundle-sha256 "$BUNDLE_SHA256" --archive-date "$ARCHIVE_DATE" >> "$GITHUB_OUTPUT"
       - name: Require active recovery contract for a dated dispatch
         if: inputs.requested_recovery_date != '' || startsWith(inputs.dispatch_key, 'microcap-recovery-v1-')
         env:
@@ -284,6 +300,19 @@ jobs:
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
           TASK: ${{ inputs.task }}
         run: python -B automation/scripts/microcap_recovery_plan.py --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --checkpoint scoped-latest/checkpoint.json --date "$TARGET" --task "$TASK" --out scoped-recovery-plan.json --github-output "$GITHUB_OUTPUT"
+      - name: Reclaim unused SDKs on the disposable Linux work disk
+        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h "$RUNNER_TEMP"
+          for directory in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/az /usr/local/share/chromium /usr/share/swift; do
+            if [[ -d "$directory" && ! -L "$directory" && "$(realpath -- "$directory")" == "$directory" ]]; then
+              sudo du -sh -- "$directory"
+              sudo rm -rf -- "$directory"
+            fi
+          done
+          df -h "$RUNNER_TEMP"
       - name: Restore sealed partial scoped recovery evidence
         id: resume
         if: steps.schedule.outputs.run == 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')
@@ -315,6 +344,10 @@ jobs:
           ARTIFACT_ID: ${{ inputs.artifact_id }}
           BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
           ARCHIVE_DATE: ${{ inputs.archive_date }}
+          DISPATCH_KEY: ${{ inputs.dispatch_key }}
+          REQUESTED: ${{ inputs.requested_recovery_date }}
+          RECOVERY_R: ${{ steps.plan.outputs.recovery_R }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           args=(--root scoped-consumer --runtime-sha "$RUNTIME_SHA" --not-after-date "$TARGET" --bundle "$RUNNER_TEMP/restored-scoped-whole.zip" --receipt scoped-restore.json)
           installed_check=()
@@ -337,6 +370,22 @@ jobs:
             python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" "${installed_check[@]}" --exact-release-date "$EXACT_NATIVE_SEED_DATE"
           elif [[ ( "$TASK" == 'rebalance' || "$TASK" == 'rebalance_recovery' ) && -n "$EXACT_NATIVE_SEED_DATE" ]]; then
             python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" --minimum-release-date "$EXACT_NATIVE_SEED_DATE"
+          elif [[ "$RUNTIME_SHA" == 'b70362d7152eae656a599950226c62ec26e06522' ]]; then
+            if [[ "$TASK" != 'rebalance_recovery' ||
+                  "$DISPATCH_KEY" != "microcap-recovery-v1-$TARGET" ||
+                  ( -n "$REQUESTED" && "$REQUESTED" != "$TARGET" ) || "$RECOVERY_R" != '2026-12-10' ||
+                  ( "$TARGET" != '2026-12-10' && "$TARGET" != '2026-12-11' ) ||
+                  "$SEED_URL" != 'https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261208-ac8d7f4e/microcap-whole-delivery-state-20261208-ac8d7f4e.zip' ||
+                  "$SEED_SHA256" != '0271306e6107d65f44b9e68121f78ef9495884119f37b304ec3d3d3e0a91ea38' ]]; then
+              echo 'The Dec 10 source review and archive proof apply only to the original dated recovery and its exact Dec 8 seed.' >&2
+              exit 1
+            fi
+            proof="$RUNNER_TEMP/microcap-dec08-archive-acceptance.zip"
+            gh api repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16248827646/zip > "$proof"
+            python -B automation/scripts/microcap_reviewed_runtime_recovery.py "${args[@]}" --allow-activation \
+              --review automation/config/microcap_exact_runtime_review_20261210.json \
+              --activation-receipt scoped-prepare/runtime-activation.json \
+              --accepted-archive-proof "$proof" 7ef8fa136550d94f90b2494d220962f378cbc4ff23bf9c633f33f85ed038741d
           elif [[ "$RUNTIME_SHA" == '4608a82dd7a4b3828440523a28e19e0b8e4cbbca' ||
                   "$RUNTIME_SHA" == 'e1e014b9af50eadaa9b52d6f881e3e0855ac4846' ||
                   "$RUNTIME_SHA" == 'c169efff1fc266d0b86e26e01a3257cbde382bb4' ||
@@ -392,14 +441,22 @@ jobs:
             /data/
             /.gitattributes
             /AGENTS.md
+      - name: Retrieve the original Dec 10 public partial source archive
+        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16434449621/zip > "$RUNNER_TEMP/dec10-public-source.zip"
       - name: Capture original R boundaries before source collection
         if: steps.plan.outputs.run == 'true'
         env:
           TARGET: ${{ steps.schedule.outputs.date }}
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
+          DEC10_SOURCES: ${{ steps.config.outputs.dec10_sources }}
+          DISPATCH_KEY: ${{ inputs.dispatch_key }}
         run: |
           args=()
           if [[ "${{ steps.resume.outputs.restored }}" == 'true' ]]; then args+=(--resume-state '${{ steps.resume.outputs.manifest }}'); fi
+          if [[ "$DEC10_SOURCES" == 'true' ]]; then args+=(--dec10-source-archive "$RUNNER_TEMP/dec10-public-source.zip" --dec10-dispatch-key "$DISPATCH_KEY"); fi
           python -B automation/scripts/run_microcap_scoped_rebalance.py boundary --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --producer scoped-source-state/runtime --state scoped-source-state --date "$TARGET" --out scoped-prepare --delivery-out scoped-delivery --recovery-plan scoped-recovery-plan.json "${args[@]}"
       - name: Seal original R boundary recovery evidence
         if: steps.plan.outputs.run == 'true'
@@ -430,8 +487,9 @@ jobs:
         env:
           TARGET: ${{ steps.schedule.outputs.date }}
           ROSTER_SHA256: ${{ steps.config.outputs.roster_sha256 }}
+          SCOPED_CONFIG: ${{ steps.config.outputs.config_path }}
         run: |
-          python -B automation/scripts/microcap_scoped_settings.py --config automation/config/microcap_scoped_rebalance.json --roster-bundle scoped-weekly-roster.zip
+          python -B automation/scripts/microcap_scoped_settings.py --config "$SCOPED_CONFIG" --roster-bundle scoped-weekly-roster.zip
           python -B automation/scripts/microcap_scoped_roster.py restore --bundle scoped-weekly-roster.zip --sha256 "$ROSTER_SHA256" --date "$TARGET" --out scoped-weekly-roster
       - name: Prepare current close sources for exactly 300 candidates
         if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')
@@ -439,9 +497,12 @@ jobs:
           TARGET: ${{ steps.schedule.outputs.date }}
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
           MICROCAP_WARM_ROSTER_MANIFEST: scoped-weekly-roster/latest.json
+          DEC10_SOURCES: ${{ steps.config.outputs.dec10_sources }}
+          DISPATCH_KEY: ${{ inputs.dispatch_key }}
         run: |
           args=()
           if [[ "${{ steps.resume.outputs.restored }}" == 'true' ]]; then args+=(--resume-state '${{ steps.resume.outputs.manifest }}'); fi
+          if [[ "$DEC10_SOURCES" == 'true' ]]; then args+=(--dec10-source-archive "$RUNNER_TEMP/dec10-public-source.zip" --dec10-dispatch-key "$DISPATCH_KEY"); fi
           python -B automation/scripts/run_microcap_scoped_rebalance.py prepare --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --producer scoped-source-state/runtime --state scoped-source-state --pool "$MICROCAP_WARM_ROSTER_MANIFEST" --date "$TARGET" --out scoped-prepare --warm-source-config automation/config/microcap_local_maintenance.json --warm-notice-prefix-config automation/config/microcap_notice_prefix.json --recovery-plan scoped-recovery-plan.json "${args[@]}"
       - name: Restore previous daily member checkpoint
         if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')
@@ -459,6 +520,19 @@ jobs:
           args=()
           if [[ "${{ steps.resume.outputs.restored }}" == 'true' ]]; then args+=(--resume-state '${{ steps.resume.outputs.manifest }}'); fi
           python -B automation/scripts/run_microcap_scoped_rebalance.py deliver --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --prepared scoped-prepare/prepared.json --current-checkpoint scoped-previous/checkpoint.json --date "$TARGET" --out scoped-delivery --recovery-plan scoped-recovery-plan.json "${args[@]}"
+      - uses: actions/checkout@v6
+        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true'
+        with:
+          repository: liuruojiang/microcap
+          ref: e1e014b9af50eadaa9b52d6f881e3e0855ac4846
+          path: scoped-member-reader
+          persist-credentials: false
+      - name: Verify exact B703 handoff with the existing E1 daily reader
+        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true'
+        run: |
+          python -B automation/scripts/verify_microcap_e1_recovery_bridge.py \
+            --reader scoped-member-reader --checkpoint scoped-delivery/handoff/checkpoint.json \
+            --runtime-config automation/config/microcap_member_runtime.json > scoped-delivery/e1-reader-verification.json
       - name: Describe verified scoped member checkpoint
         id: checkpoint
         if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')

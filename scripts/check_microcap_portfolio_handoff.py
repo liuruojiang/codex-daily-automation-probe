@@ -31,6 +31,9 @@ NAV = "a-share-microcap-certified-nav"
 DAILY_NAV = "a-share-microcap-daily-net-v1-"
 READY = "microcap-portfolio-whole-ready-v1"
 CUTOVER = "2026-12-04"  # Dec 3 has a separate, already active recovery owner.
+DEC11_READBACK_DATE = "2026-12-11"
+DEC11_READBACK_RUNTIME = "b70362d7152eae656a599950226c62ec26e06522"
+DEC11_BASE_RUNTIME = "ac8d7f4ec2748b09037d05889086deffda36f064"
 VERSIONS = {"v20": "2_0", "v23": "2_3", "v25": "2_5"}
 PORTFOLIO_LEGS = (*VERSIONS, "IC", "IM", "A")
 MICROCAP_CONFLICTS = {"Microcap", "cloud_Microcap_returns", "handoff_Microcap",
@@ -48,6 +51,10 @@ def hash_bytes(data):
 
 def hex_value(value, size=64):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{%d}" % size, value) is not None
+
+
+def dec11_readback(ready):
+    return ready["date"] == DEC11_READBACK_DATE and ready["runtime_sha"] == DEC11_READBACK_RUNTIME
 
 
 def zip_names(archive, expanded_limit):
@@ -122,11 +129,14 @@ class Github:
         return compact_zip(raw)
 
     def dispatch(self, key, ready):
-        subprocess.run(["gh", "workflow", "run", MAINTENANCE, "-R", MICROCAP, "--ref", "main",
-                        "-f", "task=scoped_readback", "-f", "dispatch_key=" + key,
-                        "-f", f"artifact_id={ready['whole_artifact_id']}",
-                        "-f", "bundle_sha256=" + ready["bundle_sha256"],
-                        "-f", "archive_date=" + ready["date"]], check=True, timeout=30)
+        command = ["gh", "workflow", "run", MAINTENANCE, "-R", MICROCAP, "--ref", "main",
+                   "-f", "task=scoped_readback", "-f", "dispatch_key=" + key,
+                   "-f", f"artifact_id={ready['whole_artifact_id']}",
+                   "-f", "bundle_sha256=" + ready["bundle_sha256"],
+                   "-f", "archive_date=" + ready["date"]]
+        if dec11_readback(ready):
+            command.extend(["-f", "readback_runtime_sha=" + DEC11_READBACK_RUNTIME])
+        subprocess.run(command, check=True, timeout=30)
 
     def rerun(self, run_id):
         subprocess.run(["gh", "run", "rerun", str(run_id), "-R", MICROCAP], check=True, timeout=30)
@@ -604,12 +614,18 @@ def ready_records(gh, targets):
                 or whole["workflow_run"]["id"] != run["id"]
                 or not hex_value(whole["digest"].removeprefix("sha256:"))):
             raise ValueError("Original whole-state publication is unavailable or changed")
+        if dec11_readback(value) and (whole["id"] != value["whole_artifact_id"]
+                                     or not artifact_identity(item, run) or not artifact_identity(whole, run)):
+            raise ValueError("Dated whole-state publication does not bind its original repository and commit")
         found[day] = value
     return found
 
 
 def follow_projection(gh, state, ready):
     key = f"portfolio-nav-readback-{ready['whole_artifact_id']}"
+    dated_readback = dec11_readback(ready)
+    if ready["runtime_sha"] == DEC11_READBACK_RUNTIME and not dated_readback:
+        return {"status": "original_runtime_changed", "dispatch_key": key}
     journal = state / (key + ".json")
     runs = list(gh.items(f"repos/{MICROCAP}/actions/workflows/{MAINTENANCE}/runs",
                         "workflow_runs", branch="main", event="workflow_dispatch",
@@ -636,10 +652,11 @@ def follow_projection(gh, state, ready):
         return dict(result, status="original_readback_retry_dispatched")
     if journal.exists():
         return {"status": "original_dispatch_unconfirmed", "dispatch_key": key, "journal": str(journal)}
-    # Live readback uses the maintenance workflow's current exact scoped runtime.
+    # The reviewed Dec 11 archive uses the dated scoped runtime while main keeps its ordinary reader.
     config_path = f"repos/{MICROCAP}/contents/config/microcap_scoped_rebalance.json?ref=main"
     config = json.loads(base64.b64decode(gh.json(config_path)["content"]))
-    if config["runtime_sha"] != ready["runtime_sha"]:
+    expected_runtime = DEC11_BASE_RUNTIME if dated_readback else ready["runtime_sha"]
+    if config["runtime_sha"] != expected_runtime:
         return {"status": "original_runtime_changed", "dispatch_key": key}
     if any(run["status"] != "completed" for run in runs):
         return {"status": "original_maintenance_active", "dispatch_key": key}

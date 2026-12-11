@@ -60,11 +60,18 @@ DEC01_ARCHIVE_READ_POLICY = {
                                '1af499bbcce60eba035a4b932f74cd7c501d350a'],
 }
 
+DEC10_FORMAL_READ_POLICY = {
+    **DEC01_ARCHIVE_READ_POLICY,
+    'policy': 'published_return_guard_reads_dec10_formal_recovery_v1',
+    'rebalance_producer_shas': [*DEC01_ARCHIVE_READ_POLICY['rebalance_producer_shas'],
+                               'b70362d7152eae656a599950226c62ec26e06522'],
+}
+
 
 def validate_read_policy(value, execution_sha=None):
     # Only an exact reviewed reader contract may resolve a namespace.
     if value not in (LOCAL_READ_POLICY, MIGRATION_READ_POLICY, RETURN_GUARD_READ_POLICY, NOTICE_RECEIVER_READ_POLICY,
-                     DEC01_RECEIVER_READ_POLICY, DEC01_ARCHIVE_READ_POLICY) or (execution_sha is not None
+                     DEC01_RECEIVER_READ_POLICY, DEC01_ARCHIVE_READ_POLICY, DEC10_FORMAL_READ_POLICY) or (execution_sha is not None
             and execution_sha != value['execution_strategy_sha']):
         raise ValueError('Unreviewed member checkpoint reader relationship')
     return dict(value)
@@ -89,10 +96,12 @@ def local_runtime(automation_root):
 
 
 def validate_checkpoint_payload(checkpoint, policy):
-    from microcap_recovery_handoff import M8,M9,M10,M11,M12,M13,M15,M16,M17,MODE
+    from microcap_recovery_handoff import DEC10_FORMAL_PRODUCER,M8,M9,M10,M11,M12,M13,M15,M16,M17,MODE
     marker = checkpoint.get('strategy_sha')
     if marker in (M8,M9,M10,M11,M12,M13,M15,M16,M17) and checkpoint.get('handoff_mode')!=MODE:
         raise ValueError('The reviewed M8/M9/M10 producer requires its formal recovery proof route')
+    if marker==DEC10_FORMAL_PRODUCER and checkpoint.get('handoff_mode')!=MODE:
+        raise ValueError('B703 requires its dated formal recovery proof route')
     if policy is None:
         return
     if marker == policy['core_strategy_sha']:

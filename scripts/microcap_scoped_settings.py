@@ -9,6 +9,9 @@ import urllib.parse
 import urllib.request
 from prepare_microcap_local import atomic,sha
 from maintain_microcap_local import RUNTIME,load_pool
+from microcap_dispatch_dates import recovery_request
+from microcap_dec10_recovery_contract import CONSUMER as DEC10_CONSUMER, PRODUCER as DEC10_PRODUCER
+from microcap_dec10_recovery_contract import DATE as DEC10_R, NEXT_SESSION as DEC10_NEXT_SESSION, require_request
 
 RELEASE_PREFIX='/liuruojiang/codex-daily-automation-probe/releases/download/'
 
@@ -27,7 +30,9 @@ def validate_settings(value, require_seed=False):
     if (set(value)!={'schema','enabled','runtime_sha','producer_sha','whole_seed','weekly_roster'}
             or value['schema']!='microcap_scoped_rebalance_runtime_v1' or type(value['enabled']) is not bool
             or any(not isinstance(value[n],str) or re.fullmatch('[0-9a-f]{40}',value[n]) is None for n in ('runtime_sha','producer_sha'))
-            or value['producer_sha']!=RUNTIME):raise ValueError('Scoped maintenance runtime configuration differs')
+            or (value['producer_sha']!=RUNTIME and (value['runtime_sha'],value['producer_sha'])!=(DEC10_CONSUMER,DEC10_PRODUCER))
+            or (value['runtime_sha']==DEC10_CONSUMER and value['producer_sha']!=DEC10_PRODUCER)):
+        raise ValueError('Scoped maintenance runtime configuration differs')
     asset(value['weekly_roster'],'weekly roster')
     if value['whole_seed'] is not None:asset(value['whole_seed'],'whole-state seed')
     elif require_seed or value['enabled']:raise ValueError('Scoped full-state recovery seed has not been accepted')
@@ -36,6 +41,27 @@ def validate_settings(value, require_seed=False):
 
 def load(path, require_seed=False):
     return validate_settings(json.loads(Path(path).read_bytes()), require_seed)
+
+
+def select_scoped_settings(base, dated, *, task, dispatch_key, requested_date, readback_runtime,
+                           artifact_id, bundle_sha256, archive_date):
+    day=recovery_request(task,dispatch_key,requested_date)
+    dated_recovery=task=='rebalance_recovery' and day in (DEC10_R,DEC10_NEXT_SESSION)
+    if readback_runtime:
+        if (task!='scoped_readback' or readback_runtime!=DEC10_CONSUMER or archive_date not in (DEC10_R,DEC10_NEXT_SESSION)
+                or re.fullmatch(r'[1-9][0-9]*',artifact_id) is None
+                or re.fullmatch(r'[0-9a-f]{64}',bundle_sha256) is None):
+            raise ValueError('Exact dated archive readback requires the B703 pin, artifact ID, inner ZIP SHA and archive date')
+    path=Path(dated if dated_recovery or readback_runtime else base)
+    value=load(path,require_seed=task in ('scoped_acceptance','scoped_readback') or dated_recovery)
+    if dated_recovery:
+        require_request(task=task,dispatch_key=dispatch_key,target=day,
+                        consumer=value['runtime_sha'],producer=value['producer_sha'])
+    elif readback_runtime and (value['runtime_sha'],value['producer_sha'])!=(DEC10_CONSUMER,DEC10_PRODUCER):
+        raise ValueError('Exact B703 archive readback configuration differs from its reviewed roles')
+    elif not readback_runtime and value['runtime_sha']==DEC10_CONSUMER:
+        raise ValueError('B703 is restricted to the dated recovery overlay or explicit archive readback')
+    return path,value,dated_recovery
 
 
 def exact_native_seed_date(settings):
@@ -102,11 +128,21 @@ def download_sources(config,bundle,not_after,*,expected_scope=None):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--config',type=Path,required=True)
-    p.add_argument('--task',choices=('rebalance','scoped_acceptance','scoped_readback'))
+    p.add_argument('--task',choices=('rebalance','rebalance_recovery','scoped_acceptance','scoped_readback'))
+    p.add_argument('--dispatch-key',default='');p.add_argument('--requested-date',default='')
+    p.add_argument('--dated-config',type=Path)
+    p.add_argument('--readback-runtime-sha',default='');p.add_argument('--artifact-id',default='')
+    p.add_argument('--bundle-sha256',default='');p.add_argument('--archive-date',default='')
     p.add_argument('--roster-bundle',type=Path);a=p.parse_args()
     if a.roster_bundle:
         print(json.dumps(download_roster(a.config,a.roster_bundle)));return
-    value=load(a.config,require_seed=a.task in ('scoped_acceptance','scoped_readback'))
+    if a.dated_config is None:
+        a.dated_config=a.config.with_name('microcap_dec10_recovery_runtime.json')
+    path,value,dec10_sources=select_scoped_settings(base=a.config,dated=a.dated_config,task=a.task,
+        dispatch_key=a.dispatch_key,requested_date=a.requested_date,readback_runtime=a.readback_runtime_sha,
+        artifact_id=a.artifact_id,bundle_sha256=a.bundle_sha256,archive_date=a.archive_date)
+    print('config_path='+path.as_posix())
+    print('dec10_sources='+str(dec10_sources).lower())
     run=value['enabled'] or a.task in ('scoped_acceptance','scoped_readback')
     print('run='+str(run).lower())
     for name in ('runtime_sha','producer_sha'):print(name+'='+value[name])

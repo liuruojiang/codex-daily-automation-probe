@@ -1,0 +1,59 @@
+{
+  "baseline_sha": "ac8d7f4ec2748b09037d05889086deffda36f064",
+  "changes": {
+    "data/reviewed_forward_delisting/688121-SSE-2026-128.pdf": [
+      null,
+      "d850b8ac19a7df97d54d767b220e0b9273c9ed116e32e249f703926f9caf4ff4"
+    ],
+    "data/reviewed_scoped_st_boundary/AN202612091832530383.json": [
+      null,
+      "36ef9f2833399f25ae9706259efd59d064f5e052a4b85b9d31cbb57350ba623a"
+    ],
+    "data/reviewed_scoped_st_boundary/AN202612091832530383.pdf": [
+      null,
+      "65c4105149b487500345cd18b9b55ee15e4584136ccf73624ac10b170c6bee78"
+    ],
+    "data/st_notice_boundary_reviews/reviewed_20261210_dec08/AN202612071832452470.pdf": [
+      null,
+      "33482f43e3e2890e28440d8581c89ae2ba002dd2ed0f2b9ae3190049b173e1fe"
+    ],
+    "data/st_notice_boundary_reviews/reviewed_20261210_dec08/AN202612071832452471.pdf": [
+      null,
+      "290be11c0b840f2b3d15df7a5ed27a91fba3daa777a916537ad619761e89f75f"
+    ],
+    "data/st_notice_boundary_reviews/reviewed_20261210_dec08/AN202612101832576364.pdf": [
+      null,
+      "aee7b7718d8169c4fa1a3fd45af992b79a9c59ac2b8225b8b541ed7e949e5e8d"
+    ],
+    "scripts/realtime_state_bundle.py": [
+      "ed640e369b25a2a7dc502d31913485c1dc01513f38e373cd8ffbd282070e7119",
+      "5e45c29032bac11722467dfaaf782cd7601ae818da5ce0328c6e3d5d44e4b2ac"
+    ],
+    "scripts/scoped_cap_boundary.py": [
+      "6db68f29154fd2554760c34a76d1e9ab3c79b7e2228a179ae538b61eebca650c",
+      "ee261adde13bc2a9ecfaad2c13db1af586b8aaf3573787ca5d869082b5311f23"
+    ],
+    "scripts/scoped_source_consumer.py": [
+      "1495f585d7bcba1ba8261209e5db8abbd962720249a070bbbb1953d159dbb848",
+      "fe7b65b5b174200df26e0cc1588921b2301370490135ed5aecc991a99e4e4151"
+    ],
+    "scripts/share_change_source.py": [
+      "55e9617c6042977c1a47836efec508fb4bcaed0f0df4116afa6b9231ad5fb8c3",
+      "2f3d74f1dc8a331876e963b299844e4c2a99f926866c40241d091440eea4c7e0"
+    ],
+    "scripts/st_notice_boundary_20261210_dec08.py": [
+      null,
+      "6f2fdfd67bcc5415d558918cb6ded8941315f9fb22b60897ffeb22c230ffb9ce"
+    ],
+    "scripts/st_notice_boundary_review.py": [
+      "766d2a25e027a3a49c1ac5090c0b36b03fc06e5c1fca098257c22a75935c918e",
+      "cc29434f0cae1eabd2f5c03ef09b142a00e9c7decc3b671b126465a8731103f1"
+    ],
+    "scripts/top100_delivery.py": [
+      "bb274b5748719917ade9a554889263c5c1b1eec056b0795b64e2bce589165ab6",
+      "0f0dee99da7bb73c2106ab0901431c53e89700a115c301408effcd7c930d8837"
+    ]
+  },
+  "runtime_sha": "b70362d7152eae656a599950226c62ec26e06522",
+  "schema_version": 1
+}

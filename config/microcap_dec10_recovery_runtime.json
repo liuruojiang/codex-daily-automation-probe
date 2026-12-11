@@ -1,0 +1,16 @@
+{
+  "schema": "microcap_scoped_rebalance_runtime_v1",
+  "enabled": true,
+  "runtime_sha": "b70362d7152eae656a599950226c62ec26e06522",
+  "producer_sha": "7d6f253505e70be70b2b90bffe007d33bf089168",
+  "whole_seed": {
+    "url": "https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261208-ac8d7f4e/microcap-whole-delivery-state-20261208-ac8d7f4e.zip",
+    "sha256": "0271306e6107d65f44b9e68121f78ef9495884119f37b304ec3d3d3e0a91ea38",
+    "date": "2026-12-08"
+  },
+  "weekly_roster": {
+    "date": "2026-12-04",
+    "sha256": "beb36503d4273676b3b8dbd662611abaf09ffed7196e3c697ff224a58dfa07d0",
+    "url": "https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-weekly-roster-20261204/microcap-weekly-roster-20261204.zip"
+  }
+}

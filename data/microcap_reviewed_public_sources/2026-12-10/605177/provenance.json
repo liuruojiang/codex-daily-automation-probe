@@ -1,0 +1,62 @@
+{
+  "files": {
+    "AN202612081832485326.pdf": {
+      "bytes": 112223,
+      "params": {},
+      "sha256": "89ec5afabd895174ec08b5d4ced44142398cb6c02ec55375b062f0e276afce06",
+      "url": "https://pdf.dfcfw.com/pdf/H2_AN202612081832485326_1.pdf"
+    },
+    "capital-event-catalog.raw": {
+      "bytes": 54647,
+      "http_complete": "2026-12-11T03:09:04.044163+00:00",
+      "http_start": "2026-12-11T03:09:02.309298+00:00",
+      "params": {
+        "client": "PC",
+        "columns": "ALL",
+        "filter": "(SECUCODE=\"605177.SH\")",
+        "pageNumber": "1",
+        "pageSize": "500",
+        "reportName": "RPT_F10_EH_EQUITY",
+        "sortColumns": "END_DATE",
+        "sortTypes": "-1",
+        "source": "HSF10"
+      },
+      "sha256": "2f106cd32023c7350987f1063c1f0e69bf5c6e05079543f1a11457fe4d2afa27",
+      "status": 200,
+      "url": "https://datacenter.eastmoney.com/securities/api/data/v1/get"
+    },
+    "dated-shares.raw": {
+      "bytes": 4762,
+      "http_complete": "2026-12-11T03:09:03.648086+00:00",
+      "http_start": "2026-12-11T03:09:02.308991+00:00",
+      "params": {
+        "client": "WEB",
+        "columns": "ALL",
+        "filter": "(SECURITY_CODE=\"605177\")(TRADE_DATE>='2026-12-01')(TRADE_DATE<='2026-12-10')",
+        "pageNumber": "1",
+        "pageSize": "5000",
+        "quoteColumns": "",
+        "reportName": "RPT_VALUEANALYSIS_DET",
+        "sortColumns": "TRADE_DATE",
+        "sortTypes": "-1",
+        "source": "WEB"
+      },
+      "sha256": "900fb6794eea062409f60aa0280cd7f9b37a1b3a8b0e3bd7ed54f2accfcdff3d",
+      "status": 200,
+      "url": "https://datacenter-web.eastmoney.com/api/data/v1/get"
+    },
+    "sina-historical-capital.raw": {
+      "bytes": 57389,
+      "http_complete": "2026-12-11T03:09:05.044842+00:00",
+      "http_start": "2026-12-11T03:09:02.309678+00:00",
+      "params": {},
+      "sha256": "244bc33c0c0846d68516b3c153fc145251da5981831388b492eada5eec00d41d",
+      "status": 200,
+      "url": "https://money.finance.sina.com.cn/corp/go.php/vCI_StockStructureHistory/stockid/605177/stocktype/TotalStock.phtml"
+    }
+  },
+  "role": "public_source_inputs_only",
+  "schema": "microcap_reviewed_public_source_inputs_v1",
+  "symbol": "605177",
+  "target": "2026-12-10"
+}

@@ -1,4 +1,5 @@
 """Cross-task regressions for the original Microcap portfolio follow-up."""
+import base64
 import io
 import json
 from pathlib import Path
@@ -29,7 +30,6 @@ class Gateway:
         return self.artifacts if path.endswith("/artifacts") else self.runs
 
     def json(self, _):
-        import base64
         return {"content": base64.b64encode(json.dumps({"runtime_sha": READY["runtime_sha"]}).encode())}
 
     def dispatch(self, key, ready):
@@ -250,6 +250,66 @@ def test_ambiguous_or_already_published_readback_never_retries(tmp_path):
     gateway.artifacts = [{"name": handoff.NAV, "expired": False}]
     assert handoff.follow_projection(gateway, tmp_path, READY)["status"] == "readback_projection_requires_verification"
     assert gateway.calls == []
+
+
+def original_ready_gateway(ready, *, foreign_whole=False):
+    gateway = Gateway()
+    repo = {"id": 7, "full_name": handoff.MICROCAP}
+    run = {"id": 180, "head_sha": "a" * 40, "head_branch": "main", "repository": repo,
+           "head_repository": repo, "status": "completed", "conclusion": "success",
+           "path": ".github/workflows/" + handoff.MAINTENANCE}
+    source = {"id": run["id"], "head_sha": run["head_sha"], "head_branch": run["head_branch"],
+              "repository_id": repo["id"], "head_repository_id": repo["id"]}
+    ready = {**ready, "schema": "microcap_portfolio_whole_ready_v1", "run_id": run["id"]}
+    artifact = {"id": 190, "expired": False, "digest": "sha256:" + "1" * 64,
+                "name": handoff.READY, "workflow_run": source}
+    whole = {**artifact, "id": ready["whole_artifact_id"], "digest": "sha256:" + "2" * 64,
+             "name": "microcap-scoped-whole-v1-" + ready["runtime_sha"]}
+    if foreign_whole:
+        whole["workflow_run"] = {**source, "head_repository_id": 8}
+    content = base64.b64encode(json.dumps({"runtime_sha": handoff.DEC11_BASE_RUNTIME}).encode())
+    gateway.artifacts = lambda *_: [artifact]
+    gateway.run = lambda *_: run
+    gateway.archive = lambda *_: {"microcap-portfolio-whole-ready.json": json.dumps(ready).encode()}
+    gateway.json = lambda path: whole if path.endswith(f"/artifacts/{whole['id']}") else {"content": content}
+    gateway.dispatch = handoff.Github().dispatch
+    return gateway
+
+
+@pytest.mark.parametrize("runtime, expected_pin",
+                         [(handoff.DEC11_READBACK_RUNTIME, True), (handoff.DEC11_BASE_RUNTIME, False)])
+def test_formal_ready_dispatch_pins_only_the_reviewed_dec11_archive(monkeypatch, tmp_path, runtime, expected_pin):
+    day = "2026-12-11"
+    gateway = original_ready_gateway({**READY, "date": day, "runtime_sha": runtime})
+    commands = []
+    monkeypatch.setattr(handoff.subprocess, "run", lambda command, **_: commands.append(command))
+    ready = handoff.ready_records(gateway, {day})[day]
+    first = handoff.follow_projection(gateway, tmp_path, ready)
+    assert first["status"] == "readback_dispatched"
+    assert handoff.follow_projection(gateway, tmp_path, ready)["status"] == "original_dispatch_unconfirmed"
+    assert len(commands) == 1
+    assert {"task=scoped_readback", "artifact_id=101", "archive_date=2026-12-11",
+            "bundle_sha256=" + READY["bundle_sha256"]} <= set(commands[0])
+    assert ("readback_runtime_sha=" + handoff.DEC11_READBACK_RUNTIME in commands[0]) is expected_pin
+    assert json.loads(Path(first["journal"]).read_bytes())["whole"] == ready
+
+
+@pytest.mark.parametrize("day, runtime, foreign_whole", [
+    ("2026-12-11", handoff.DEC11_READBACK_RUNTIME, True),
+    ("2026-12-10", handoff.DEC11_READBACK_RUNTIME, False),
+    ("2026-12-14", handoff.DEC11_READBACK_RUNTIME, False),
+    ("2026-12-11", "e" * 40, False),
+])
+def test_dated_readback_rejects_unproven_or_wrong_archives(monkeypatch, tmp_path, day, runtime, foreign_whole):
+    gateway = original_ready_gateway({**READY, "date": day, "runtime_sha": runtime}, foreign_whole=foreign_whole)
+    monkeypatch.setattr(handoff.subprocess, "run", lambda *_a, **_k: pytest.fail("Dispatched unverifiable archive"))
+    if foreign_whole:
+        with pytest.raises(ValueError, match="original repository and commit"):
+            handoff.ready_records(gateway, {day})
+    else:
+        ready = handoff.ready_records(gateway, {day})[day]
+        assert handoff.follow_projection(gateway, tmp_path, ready)["status"] == "original_runtime_changed"
+    assert not list(tmp_path.iterdir())
 
 
 def test_cloud_entries_keep_nav_check_out_of_original_send_and_refresh():

@@ -522,12 +522,31 @@ def _publication_accepted(kind, run, token):
     return observation.get('kind', 'published_step_success') if accepted else None
 
 
+def require_b703_e1_publication_receipt(delivery, target):
+    from microcap_recovery_handoff import DEC10_FORMAL_PRODUCER, RETURN_GUARD_RUNTIME, VERSIONS
+    checkpoint=delivery/'handoff/checkpoint.json'
+    path=delivery/'e1-reader-verification.json'
+    if (not path.is_file() or not checkpoint.is_file() or path.is_symlink()
+            or checkpoint.resolve()!=checkpoint):
+        raise RecoveryError('b703_publication_requires_the_verified_e1_checkpoint_receipt')
+    value=json.loads(path.read_bytes())
+    if (value.get('status')!='exact_e1_reader_verified' or value.get('reader_sha')!=RETURN_GUARD_RUNTIME
+            or value.get('producer_sha')!=DEC10_FORMAL_PRODUCER or value.get('session')!=target
+            or value.get('versions')!=list(VERSIONS) or value.get('checkpoint_sha256')!=sha_file(checkpoint)):
+        raise RecoveryError('b703_publication_e1_receipt_differs_from_the_exact_checkpoint')
+
+
 def _publication_payload(kind, *, checkpoint=None, bundle=None, namespace_sha=None, runtime_sha=None):
+    from microcap_recovery_handoff import DEC10_FORMAL_PRODUCER
     if kind == 'checkpoint':
         from restore_microcap_member_checkpoint import checkpoint_artifact_name
         checkpoint = Path(checkpoint).resolve()
         value = json.loads(checkpoint.read_bytes())
         name = checkpoint_artifact_name(checkpoint, namespace_sha)
+        if value.get('strategy_sha')==DEC10_FORMAL_PRODUCER:
+            if checkpoint.parent.name!='handoff' or checkpoint.name!='checkpoint.json':
+                raise RecoveryError('b703_publication_checkpoint_escaped_formal_handoff')
+            require_b703_e1_publication_receipt(checkpoint.parent.parent,value['as_of_date'])
         files, sizes = {}, {}
         for path in checkpoint.parent.rglob('*'):
             if path.is_symlink():
@@ -545,6 +564,8 @@ def _publication_payload(kind, *, checkpoint=None, bundle=None, namespace_sha=No
     with zipfile.ZipFile(bundle) as archive:
         manifest = json.loads(archive.read('outputs/top100_delivery_manifest.json'))
     target = manifest['expected_date']
+    if runtime_sha==DEC10_FORMAL_PRODUCER:
+        require_b703_e1_publication_receipt(bundle.parent,target)
     bundle_identity(bundle, runtime_sha, target)
     return artifact_name(runtime_sha), target, {BUNDLE_NAME:sha_file(bundle)}, {BUNDLE_NAME:bundle.stat().st_size}, runtime_sha
 

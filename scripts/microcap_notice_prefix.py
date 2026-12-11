@@ -22,7 +22,8 @@ import uuid
 import zipfile
 
 from prepare_microcap_local import atomic, encode, writer_lock
-from maintain_microcap_local import load_pool, validate_runtime, RUNTIME as ACTIVE_PRODUCER
+from maintain_microcap_local import DEC10_SOURCE_RUNTIME, load_pool, validate_runtime, RUNTIME as ACTIVE_PRODUCER
+from microcap_scoped_inputs import DEC10_CONSUMER
 from import_microcap_producer_inputs import checked_bootstrap
 from microcap_scoped_whole_recovery import stream_download
 from restore_microcap_rebalance_recovery import relative, sha_file
@@ -37,8 +38,9 @@ MIDNIGHT_CONSUMER = '906eca8a5dfede7fa1674fb17cd3c6ce12205e6d'
 CONSUMER_READERS = frozenset({CONSUMER,ACTIVE_CONSUMER,MIDNIGHT_CONSUMER,'074a40d762df73a09a00369d1cc841645212cf37','8467393b197b91d527395fe2024f6f1988afaced','c16c59411ca8efa86728ed0cc136235be4e60170','712485bd14b5a7d860ccb4ab302a032b0d541e50','df384741530a6fcd27c7526057b552c5ce138d53','ede05731de7c78c9bcf2ebfd8ad5c58ee960a200','b60ebfbc2a821e0fbf08fcd110da1360cfc21400','4608a82dd7a4b3828440523a28e19e0b8e4cbbca','e1e014b9af50eadaa9b52d6f881e3e0855ac4846','c169efff1fc266d0b86e26e01a3257cbde382bb4',
     # The approved Dec 8 archive reader also protects the original Dec 10 rebalance.
     'ac8d7f4ec2748b09037d05889086deffda36f064',
+    DEC10_CONSUMER,
 })
-PRODUCER_READERS = frozenset({PRODUCER, ACTIVE_PRODUCER,'ae439a1eec4dae5729483f43356473bcb9b1dff1'})
+PRODUCER_READERS = frozenset({PRODUCER, ACTIVE_PRODUCER, DEC10_SOURCE_RUNTIME,'ae439a1eec4dae5729483f43356473bcb9b1dff1'})
 TARGET = '2026-11-11'
 PREFIX = '.microcap_index_cache/st_notice_sources/'
 POINTER = '.microcap_index_cache/st_notice_archive_pointer.json'

@@ -22,6 +22,9 @@ import subprocess
 import sys
 import zlib
 
+from microcap_dec10_recovery_contract import CONSUMER as DEC10_FORMAL_PRODUCER
+from microcap_dec10_recovery_contract import DATE as DEC10_R, NEXT_SESSION as DEC10_NEXT_SESSION
+
 MODE = 'native_formal_gap_recovery_v1'
 KEY = 'native_recovery_v1'
 SCHEMA = 'member_formal_gap_recovery_v1'
@@ -46,6 +49,7 @@ DEC01_RECEIVER_CONTROLLER = 'e59e59861a4f583da19af5f93ff1b88e4840be89f2b5c407eea
 PRE_DEC01_RECEIVER_CONTROLLER = '64fe6fd0bdf8c40f66be1a09fb4adc452fe876311818b8dfaf190fc6d62e6896'
 PRE_NOTICE_RECEIVER_CONTROLLER = '4a5ff597449813f3416517bc60ef579bfa1db214e513d739f18aab0a1fd53fd0'
 PRE_RETURN_GUARD_CONTROLLER = '987aaeed007b170e28fda8ee0550107c8b72b242e84995608c59d74e0cba72ce'
+PRE_DEC10_CONTROLLER = 'e57d5497e28374edf9ae262e4945974026553942758497a0bc5b40f0b55566cc'
 LEGACY_PRE_MIGRATION_CONTROLLER_SHA = 'de4e0fc68e6dab35de2ba948c6a3e4abc7b3100956776ef56cb517def80897bf'
 LEGACY_PRE_M17_CONTROLLER_SHA = 'fa7053a0f9e4ac4cd92bcd526fc09a161b3b6ae61a3220bdf9d3cc3ffbc9c885'
 LEGACY_PRE_M16_CONTROLLER_SHA = '397ba6e1f4fca4fb53b4047d83ec8e78cfdf12b5e86d57c8128225c9393dae0c'
@@ -54,7 +58,7 @@ LEGACY_PRE_M13_CONTROLLER_SHA = '878b3181744357409a26ea56f3a3801f7a128bd63cddb2e
 LEGACY_PRE_M12_CONTROLLER_SHA = '462b523923adfd83085e1f829d6fba66a886f04a530bf8ce8010c7dcef6c92c1'
 LEGACY_M11_CONTROLLER_SHA = '8558a05482f6054a06e5832933fd53287a80554fe42bc60ae4101fef9015ceb7'
 REVIEWED_NATIVES = frozenset({NATIVE, M8, M9, M10, M11, M12, M13, M15, M16, M17, MIGRATION_RUNTIME,
-    RETURN_GUARD_RUNTIME, NOTICE_RECEIVER_RUNTIME, DEC01_RECEIVER_RUNTIME, DEC01_ARCHIVE_RUNTIME})
+    RETURN_GUARD_RUNTIME, NOTICE_RECEIVER_RUNTIME, DEC01_RECEIVER_RUNTIME, DEC01_ARCHIVE_RUNTIME, DEC10_FORMAL_PRODUCER})
 LEGACY_M7_CONTROLLER_SHA = 'eea88c4886baaba42256a4b57050432a0e3a4e4dfe12e827f99086d3b0389b16'
 LEGACY_M8_CONTROLLER_SHA = '8a52b8d9b1c6caaaba868cd447073f9d42c432d3d131e4646bfe9442814a2e4b'
 LEGACY_M9_CONTROLLER_SHA = '6056bbc4a25bacefb74d554c3aec02eaae64ab7f824cb7768c9a08936ae8f958'
@@ -493,6 +497,10 @@ def reviewed_controller_identity(checkpoint):
         allowed = {current, DEC01_RECEIVER_CONTROLLER}
     if runtime == DEC01_ARCHIVE_RUNTIME:
         allowed = {current}
+    if runtime == DEC10_FORMAL_PRODUCER:
+        allowed = {current}
+    else:
+        allowed.add(PRE_DEC10_CONTROLLER)
     if (runtime not in REVIEWED_NATIVES or checkpoint.get('handoff_mode')!=MODE
             or not isinstance(identity,dict) or set(identity)!={'revision','source_sha256'}
             or identity.get('revision')!=CONTROLLER or identity.get('source_sha256') not in allowed):
@@ -524,7 +532,7 @@ def validate_recovery_payload(checkpoint, payload_bytes):
         raise ValueError('The reviewed M8/M9/M10 producer requires its formal recovery proof route')
     if proof is None:
         if (checkpoint.get('strategy_sha') in (NOTICE_RECEIVER_RUNTIME, DEC01_RECEIVER_RUNTIME, DEC01_ARCHIVE_RUNTIME,
-                                               M8, M9, M10, M11, M12, M13, M15, M16, M17)
+                                               DEC10_FORMAL_PRODUCER, M8, M9, M10, M11, M12, M13, M15, M16, M17)
                 or checkpoint.get('handoff_mode') == MODE or 'recovery_controller' in checkpoint):
             raise ValueError('Recovery checkpoint lacks its proof')
         return None
@@ -537,6 +545,9 @@ def validate_recovery_payload(checkpoint, payload_bytes):
     if controller != proof.get('controller_identity') or controller.get('revision') != CONTROLLER:
         raise ValueError('Recovery controller identity differs')
     target = _day(proof['target']); parent = proof['parent']; formal = proof['formal']
+    if runtime==DEC10_FORMAL_PRODUCER and (target not in (DEC10_R,DEC10_NEXT_SESSION)
+            or proof.get('rebalance_sessions')!=[DEC10_R]):
+        raise ValueError('B703 recovery proof must certify the original Dec 10 period and its exact delivery window')
     stamp = datetime.fromisoformat(proof['verified_at'])
     now = datetime.now(timezone.utc)
     close = datetime.fromisoformat(target + 'T15:00:00+08:00')
@@ -546,6 +557,8 @@ def validate_recovery_payload(checkpoint, payload_bytes):
     if proof.get('historical_rewrite') is not False or proof.get('SMTP') is not False:
         raise ValueError('Recovery proof does not preserve no-rewrite/no-send boundaries')
     current_doc = json.loads(_unblob(parent['checkpoint']))
+    if runtime==DEC10_FORMAL_PRODUCER and current_doc.get('as_of_date')!='2026-12-09':
+        raise ValueError('B703 recovery proof requires the confirmed Dec 9 parent')
     candidate = json.loads(_unblob(formal['checkpoint']))
     old_payload = {key: _unblob(parent[key]) for key in ROLES}
     formal_payload = {key: _unblob(formal[key]) for key in ROLES}

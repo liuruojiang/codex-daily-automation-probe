@@ -89,7 +89,7 @@ def _turnover_semantic(raw):
     return _semantic(events)
 
 
-def checkpoint_identity(raw):
+def checkpoint_identity(raw, *, namespace=None):
     """Read verified transport metadata without extracting any candidate."""
     if len(raw) > MAX_BYTES:
         raise ValueError('Member checkpoint archive exceeds budget')
@@ -123,7 +123,9 @@ def checkpoint_identity(raw):
                 raise ValueError('Checkpoint dependency SHA mismatch')
             payload[key]=data
         period=json.loads(payload['period']);members=period['effective_members']
-        from microcap_recovery_handoff import validate_recovery_payload
+        from microcap_recovery_handoff import DEC10_FORMAL_PRODUCER, RETURN_GUARD_RUNTIME, validate_recovery_payload
+        if cp.get('strategy_sha')==DEC10_FORMAL_PRODUCER and namespace is not None and namespace!=RETURN_GUARD_RUNTIME:
+            raise ValueError('B703 recovery checkpoint belongs to the existing E1 daily namespace')
         validate_recovery_payload(cp,payload)
         symbols=[m['symbol'] for m in members]
         if (period.get('schema')!='member_period_v1' or len(symbols)!=100 or len(set(symbols))!=100
@@ -163,6 +165,9 @@ def checkpoint_artifact_name(path, sha):
     if re.fullmatch('[0-9a-f]{40}',sha) is None:
         raise ValueError('Exact runtime SHA required')
     path=Path(path);cp=json.loads(path.read_bytes())
+    from microcap_recovery_handoff import DEC10_FORMAL_PRODUCER, RETURN_GUARD_RUNTIME
+    if cp.get('strategy_sha')==DEC10_FORMAL_PRODUCER and sha!=RETURN_GUARD_RUNTIME:
+        raise ValueError('B703 recovery checkpoint belongs to the existing E1 daily namespace')
     date.fromisoformat(cp['as_of_date'])
     phase=cp.get('period_status','current')
     if phase not in ('current','awaiting_handoff') or re.fullmatch('[0-9a-f]{64}',cp['period']['sha256']) is None:
@@ -293,7 +298,7 @@ def fetch_latest(repository: str, token: str, sha: str, not_after_date=None, *, 
                 raise ValueError('Reconciled server checkpoint original size/digest differs')
             artifact=dict(artifact,_publication_acceptance=publication)
         try:
-            identity=checkpoint_identity(raw)
+            identity=checkpoint_identity(raw,namespace=sha)
             if ceiling and identity['as_of_date']>ceiling:raise ValueError('Checkpoint is later than permitted market session')
             if declared and (any(identity[k]!=declared[k] for k in ('as_of_date','period_status')) or not identity['period_sha'].startswith(declared['period_short'])):
                 raise ValueError('Artifact date/phase/period name differs from verified payload')
@@ -401,7 +406,7 @@ def main():
         if not str(exc).startswith("No published member checkpoint:") or args.seed_config is None:
             raise
         raw=seed_download(args.seed_config,namespace)
-        identity=checkpoint_identity(raw)
+        identity=checkpoint_identity(raw,namespace=namespace)
         validate_checkpoint_core(raw, policy)
         if expected is not None and identity['as_of_date'] != expected:
             raise ValueError('Approved seed does not cover the expected completed session')

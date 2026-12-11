@@ -23,6 +23,7 @@ import traceback
 import uuid
 
 from prepare_microcap_local import atomic, encode, sha, writer_lock
+from microcap_dec10_recovery_contract import PRODUCER as DEC10_SOURCE_RUNTIME, PRODUCER_PROFILE_SHA, require_request
 
 LEGACY_P11 = '106e2046e81f8963db2ecd9fc063b5e193d775ff'
 RUNTIME = 'b842c091458f2f6faa16243046366f07028bc9a3'
@@ -36,7 +37,7 @@ NOV30_SOURCE_RUNTIME = '69189be6aa72d68c8ae9bb71eb28f5fa5b57778f'
 NOV26_SOURCE_RUNTIME = '0051d4c185e3c695494c7fc9486934fc4d987805'
 LEGACY_P2 = '3fe2e15ee9e3f2ee7e25bbc328479f1fd9910d36'
 SOURCE_RUNTIMES = frozenset({RUNTIME,DEC07_SOURCE_RUNTIME,DEC04_CANONICAL_SOURCE_RUNTIME,DEC04_INITIAL_SOURCE_RUNTIME,DEC03_SOURCE_RUNTIME,DEC01_RUNTIME,NOV27_SOURCE_RUNTIME,NOV30_SOURCE_RUNTIME,NOV26_SOURCE_RUNTIME,LEGACY_P11,'39c08829b43c8399bd6793d715de42cc67cd0d63','d09b53af78767370a7ecb2bf4ebe6e3527d2eacc','52214f002a8b83ab602a90fd40cc48336a7ce51a','f2ded1092aa11a1061b52aaf468ebcd5d2ce17a5','e3c855f980e503372fd9fc4268aeea2aa4b5aeeb','ae439a1eec4dae5729483f43356473bcb9b1dff1','3344e403ff01e17ef45b745a704a240e0917720b',LEGACY_P2,'f6970d665d5c7a39b37c866cf13dc3d4cb8fdcc5','be89e87a0da728b27be0308d7c4c9e57a212b815','a016ce27ea86fca1fa0b5199f802b198c0ed99de',
-    '706af7ea9186bdb9b3948738deb5a5afda7a331e','63c7b16d77600c4aa9dadf58b86d31e034477e44'})
+    '706af7ea9186bdb9b3948738deb5a5afda7a331e','63c7b16d77600c4aa9dadf58b86d31e034477e44', DEC10_SOURCE_RUNTIME})
 BOOTSTRAP_RUNTIMES = {*SOURCE_RUNTIMES, '140b9c192e65a2b36a6b02106496e89f1143a4a6',
                       '24a41867408ebee570349de46d3ae37bcff2a6d4',
                       'c8d15e418c7003021866cd2aa4984e3e9a7103b6',
@@ -136,12 +137,20 @@ def validate_runtime(root, protected_root):
     if root == protected_root or root.is_relative_to(protected_root) or protected_root.is_relative_to(root):
         raise ValueError('Scoped maintenance requires a separate checkout')
     actual = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
-    if actual not in (RUNTIME,LEGACY_P2):
+    profiles = {
+        RUNTIME: 'microcap_local_producer_runtime.json',
+        LEGACY_P2: 'microcap_local_producer_p2_20261112.json',
+        DEC10_SOURCE_RUNTIME: 'microcap_local_producer_dec10_20261211.json',
+    }
+    if actual not in profiles:
         raise ValueError('Native maintenance runtime differs from the reviewed exact commit')
-    profile='microcap_local_producer_runtime.json' if actual==RUNTIME else 'microcap_local_producer_p2_20261112.json'
-    config=json.loads((Path(__file__).resolve().parents[1]/'config'/profile).read_bytes())
+    raw_profile=(Path(__file__).resolve().parents[1]/'config'/profiles[actual]).read_bytes()
+    if actual==DEC10_SOURCE_RUNTIME and sha(raw_profile.replace(b'\r\n',b'\n'))!=PRODUCER_PROFILE_SHA:
+        raise ValueError('Dec 10 source preparation profile digest differs')
+    config=json.loads(raw_profile)
     if (config.get('schema')!='microcap_local_source_runtime_v1' or config.get('runtime_sha')!=actual
-            or config.get('role')!='source_preparation_only' or config.get('max_candidates')!=300):
+            or config.get('role')!='source_preparation_only' or config.get('max_candidates')!=300
+            or (actual==DEC10_SOURCE_RUNTIME and config.get('formal_deployment_or_seed_activation') is not False)):
         raise ValueError('Local source producer role or runtime config differs')
     for name,digest in config['calculation_sources'].items():
         if sha(bound(root,name).read_bytes().replace(b'\r\n',b'\n'))!=digest:
@@ -582,7 +591,7 @@ def observation_floor(now=None):
     return now.astimezone(ZoneInfo('Asia/Shanghai')).replace(hour=9, minute=0, second=0, microsecond=0)
 
 
-def select_notice_generation(root,target,required_asof,out):
+def select_notice_generation(root,target,required_asof,out,*,runtime_sha=RUNTIME):
     """Admit complete original pages only; Native still owns boundary promotion."""
     root=Path(root).resolve();parent=root/CACHE/'st_notice_sources'
     def regular(path,kind):
@@ -657,7 +666,7 @@ def select_notice_generation(root,target,required_asof,out):
     for name,digest in files.items():
         if sha(regular(root/name,'file').read_bytes())!=digest:raise ValueError('Notice resume source changed during admission')
     receipt=dict(schema='microcap_notice_generation_admission_v1',status='original_complete_generation_selected_native_gate_required',
-        runtime_sha=RUNTIME,target=target,required_asof=required_asof.isoformat(),authority=list(reference),
+        runtime_sha=runtime_sha,target=target,required_asof=required_asof.isoformat(),authority=list(reference),
         boundary=boundary.isoformat(),generation=folder.relative_to(root).as_posix(),observation_end=observed.isoformat(),
         days=summaries,source_files=files,native_verifier_sha256=sha(regular(root/'scripts/st_notice_incremental.py','file').read_bytes().replace(b'\r\n',b'\n')),
         original_pages_and_clocks_rewritten=False,native_boundary_gate_required=True)
@@ -668,9 +677,11 @@ def select_notice_generation(root,target,required_asof,out):
     return folder
 
 
-def refresh_notice_with_existing_pages(*,root,target,required_asof,out,refresh,resume_generation=None):
+def refresh_notice_with_existing_pages(*,root,target,required_asof,out,refresh,resume_generation=None,runtime_sha=RUNTIME):
     generation=resume_generation
-    if generation is None:generation=select_notice_generation(root,target,required_asof,out)
+    if generation is None:
+        source_role = {} if runtime_sha==RUNTIME else {'runtime_sha':runtime_sha}
+        generation=select_notice_generation(root,target,required_asof,out,**source_role)
     options=dict(resume_generation=generation,required_asof=required_asof) if generation is not None else {}
     return refresh(root=root,target=target,**options)
 
@@ -725,6 +736,7 @@ def select_local_notice_forward(*,root,protected_root,state,symbols,target,out,n
         'a17db87a2a1b3b0e457d908d622a38c2d5d05ae1b241a998131f433fcb123b05',
         'fe40a55115afd5abe93875e011215553ddad680f02fd73e54064ed46f6eb99fa',
         '80f3f0624046ad15add0a39ab05679ba31f8d1b42e4f844410cc73018083cfe2',
+        'a1a97fa308ccf84897a0e7e88a29d673053928dd9e88852ec0ac32bc772d878b',
     }:
         raise ValueError('Local notice selector dependency is not the reviewed exact source')
     import microcap_notice_prefix as prefix
@@ -1229,6 +1241,7 @@ def main(argv=None):
     p.add_argument('--current-name-capture')
     p.add_argument('--reuse-verified-stock-from', type=Path)
     p.add_argument('--share-backup-deadline', type=datetime.fromisoformat)
+    p.add_argument('--dec10-dispatch-key')
     args = p.parse_args(argv)
     if bool(args.cloud_notice_owner) != bool(args.cloud_notice_owner_sha256):
         p.error('A cloud notice owner requires a receipt and its SHA-256')
@@ -1238,14 +1251,22 @@ def main(argv=None):
         p.error('Share backup deadline requires an explicit time zone')
     root, state = args.root.resolve(), args.state_root.resolve()
     actual_runtime=validate_runtime(root, args.protected_root)
+    if actual_runtime==DEC10_SOURCE_RUNTIME or args.dec10_dispatch_key is not None:
+        protected_sha=subprocess.check_output(['git','-C',str(args.protected_root),'rev-parse','HEAD'],encoding='utf-8').strip()
+        require_request(task='rebalance_recovery',dispatch_key=args.dec10_dispatch_key,target=args.as_of,
+                        consumer=protected_sha,producer=actual_runtime)
     if not root.is_relative_to(state) or state == root:
         raise ValueError('Persistent runtime must be inside its dedicated state root')
     roster, symbols, scope_sha = load_pool(args.pool, args.as_of)
     sys.path.insert(0, str(root))
+    if actual_runtime==DEC10_SOURCE_RUNTIME:
+        from scripts.exchange_calendar import latest_completed_session
+        if latest_completed_session().isoformat()!=args.as_of:
+            raise ValueError('Dated Dec 10 recovery source target is not the actual latest completed session')
     if args.action == 'bootstrap':
         print(json.dumps(bootstrap(root, args.protected_root.resolve(), symbols, state,runtime_sha=actual_runtime))[:250])
         return 0
-    if actual_runtime!=RUNTIME:
+    if actual_runtime not in (RUNTIME,DEC10_SOURCE_RUNTIME):
         raise ValueError('Active maintenance requires the current reviewed runtime; legacy P2 is read-only bootstrap compatibility')
     import pandas as pd
     import microcap_top100_mom16_biweekly_live_v2_0 as v2
@@ -1293,7 +1314,7 @@ def main(argv=None):
             else:
                 refresh_notice_with_existing_pages(root=root,target=args.as_of,required_asof=floor,
                     out=state/'runs'/args.as_of/'notice-generation-admissions',refresh=refresh_notice_archive,
-                    resume_generation=args.resume_notice_generation)
+                    resume_generation=args.resume_notice_generation,runtime_sha=actual_runtime)
         notice = journal.run('notice', notice_action, notice_verify)
         current_names=journal.run('current-names',lambda:refresh_current_name_stage(root,args.as_of,v2.base_mod.fetch_mod,
             symbols,v2.base_mod.fetch_tencent_realtime_quotes,floor,journal.directory,paired_capture=args.current_name_capture),
