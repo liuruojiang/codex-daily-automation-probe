@@ -758,6 +758,8 @@ jobs:
           bash automation/scripts/prepare_microcap_source_runner.sh
       - name: Read the exact selected source and accepted whole archive
         id: original
+        env:
+          SOURCE_TASK: ${{ inputs.task }}
         run: |
           python -B - <<'PY' >> "$GITHUB_OUTPUT"
           import os, sys
@@ -766,11 +768,9 @@ jobs:
           sys.path.insert(0, 'automation/scripts')
           from check_microcap_morning_publication import published_asset, remote_contract
           from dispatch_microcap_recovery import gh_api
+          from run_microcap_morning_cloud import select_approved_seed
           head, host, scoped = remote_contract(gh_api)
-          pin, seed = host['scoped_inputs'], scoped['whole_seed']
-          if (not scoped['enabled'] or not pin or pin['target'] != seed['date']
-                  or pin['runtime_sha'] != scoped['producer_sha']):
-              raise ValueError("The actual main branch has not approved matching source and whole assets")
+          pin, seed = select_approved_seed(host, scoped, private_preparation=os.environ['SOURCE_TASK'] == 'source_prepare')
           asset = published_asset(gh_api, pin)
           Path('selected-scoped-settings.json').write_text(json.dumps(scoped), encoding='utf8')
           Path('selected-source-host.json').write_text(json.dumps(host), encoding='utf8')
@@ -855,6 +855,8 @@ jobs:
                   or scoped['whole_seed']['sha256'] != os.environ['WHOLE_SHA']):
               raise ValueError("The selected production revision changed during readback")
           result = json.loads(Path('evidence/notice.json').read_bytes())
+          if result['producer_runtime'] != host['scoped_inputs']['runtime_sha']:
+              raise ValueError('The independently verified source producer differs from the approved seed pointer')
           result.update(configuration_sha=head, source_asset_id=asset['id'], source_owner=host['owner'],
                         market_data_collected=False, mail_sent=False)
           Path('evidence/notice.json').write_text(json.dumps(result, indent=2) + '\n')

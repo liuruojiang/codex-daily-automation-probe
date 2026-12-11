@@ -33,6 +33,27 @@ def test_notice_binding_cannot_close_another_source_or_day(monkeypatch, tmp_path
         notice.verify(tmp_path, original['target'], *common, '0' * 64, original['whole_bundle_sha256'])
 
 
+def test_private_source_preparation_can_read_the_exact_prior_approved_producer(monkeypatch):
+    stock = dict(target='2026-12-08', runtime_sha=maintenance.DEC08_SOURCE_RUNTIME)
+    whole = dict(date=stock['target'])
+    host = dict(scoped_inputs=stock)
+    scoped = dict(enabled=True, producer_sha=maintenance.RUNTIME, whole_seed=whole)
+    monkeypatch.setenv('GITHUB_ACTIONS', 'true')
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'liuruojiang/multi-asset-allocation')
+    assert morning.select_approved_seed(host, scoped, private_preparation=True) == (stock, whole)
+    with pytest.raises(ValueError, match='producer differs'):
+        morning.select_approved_seed(host, scoped, private_preparation=False)
+    with pytest.raises(ValueError, match='matching source and whole'):
+        morning.select_approved_seed(host, dict(scoped, whole_seed=dict(date='2026-12-09')),
+                                     private_preparation=True)
+    with pytest.raises(ValueError, match='producer differs'):
+        morning.select_approved_seed(dict(scoped_inputs=dict(stock, runtime_sha='0' * 40)),
+                                     scoped, private_preparation=True)
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'liuruojiang/codex-daily-automation-probe')
+    with pytest.raises(ValueError, match='producer differs'):
+        morning.select_approved_seed(host, scoped, private_preparation=True)
+
+
 def test_cloud_notice_owner_preserves_the_original_reader_and_prior_authority(monkeypatch, tmp_path):
     seed, target = '2026-12-08', '2026-12-09'
     runtime, whole, stock, binding = 'a' * 40, 'b' * 64, 'c' * 64, 'd' * 64

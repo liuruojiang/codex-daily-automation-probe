@@ -34,7 +34,8 @@ DEC04_CONSUMER = 'ad9165fcb2c7f0ef6672cfc9937977262a11eb3f'
 DEC04_CANONICAL_CONSUMER = '47a52c472e0ae847fbe113ffb614ed4a0f2b47d7'
 DEC07_CONSUMER = '495229d53e77235774bc549c20810e80bbc59a0c'
 DEC08_CONSUMER = 'ac8d7f4ec2748b09037d05889086deffda36f064'
-REVIEWED_CONSUMERS = frozenset({DEC08_CONSUMER,DEC07_CONSUMER,DEC02_CONSUMER,DEC04_CONSUMER,DEC04_CANONICAL_CONSUMER,'1af499bbcce60eba035a4b932f74cd7c501d350a', 'f0debc2fd3c9d36cdd25a0677b6b753bba6fae6c',
+DEC09_CANDIDATE_CONSUMER = '0a5a7b1d6c3d6ee34a3867c8a12b3e6ba7b57c8c'
+REVIEWED_CONSUMERS = frozenset({DEC09_CANDIDATE_CONSUMER,DEC08_CONSUMER,DEC07_CONSUMER,DEC02_CONSUMER,DEC04_CONSUMER,DEC04_CANONICAL_CONSUMER,'1af499bbcce60eba035a4b932f74cd7c501d350a', 'f0debc2fd3c9d36cdd25a0677b6b753bba6fae6c',
     'c169efff1fc266d0b86e26e01a3257cbde382bb4', '4608a82dd7a4b3828440523a28e19e0b8e4cbbca', 'e1e014b9af50eadaa9b52d6f881e3e0855ac4846', '33062463d66afbff0c4342e3dd9203fa3117d865',
     '564d681308dd7593ffadb075d4dd5291e4c4e89c','6b56e6902799aa189a0bbc42c18d6506dcc2a04e',
     '872abe41d48f818363d879cdf98b297d230377b4','efbfc3464208c2e9a2de5778310d813095446858',
@@ -294,7 +295,7 @@ def install(root, bundle, expected_sha, not_after):
             return dict(status='skipped_newer_inputs_present',source_target=target,final_strategy_delivery=False)
         preserve_history(old_price,bodies[CACHE+'prices_raw/'+s+'.csv'],'date','close_raw',anchor)
         share_name = CACHE + 'share_change/' + s + '.csv'
-        if actual in (DEC02_CONSUMER, DEC04_CONSUMER, DEC04_CANONICAL_CONSUMER, DEC07_CONSUMER, DEC08_CONSUMER):
+        if actual in (DEC02_CONSUMER, DEC04_CONSUMER, DEC04_CANONICAL_CONSUMER, DEC07_CONSUMER, DEC08_CONSUMER, DEC09_CANDIDATE_CONSUMER):
             from scripts.scoped_source_consumer import preserve_scoped_share_history
             state_name = CACHE + 'share_sources/' + s + '.json'
             preserve_scoped_share_history(
