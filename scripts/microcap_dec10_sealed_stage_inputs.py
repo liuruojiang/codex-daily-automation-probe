@@ -26,6 +26,12 @@ STOCK_PATHS = (
     ".microcap_index_cache/share_sources/",
 )
 MASTER = ".microcap_index_cache/security_master.csv"
+SHARE_SOURCES = STOCK_PREFIX + ".microcap_index_cache/share_sources/"
+ARCHIVED_COLLECTION = (
+    "providers/dual_source_dated_window_v1/301429/"
+    "8bba242771d6e7520ab2cdeccb1705dc4271bf5d892090f7d8320f3708227243/collection.json"
+)
+ARCHIVED_COLLECTION_SHA = "dea8082fc59dba7b4678d4dc03a955825495d0cceb4ef6ba70e5ae2623f4fd59"
 
 
 def read_object(archive, manifest, name, expected=None):
@@ -77,6 +83,31 @@ def inspect(archive, manifest):
     return inputs, pages
 
 
+def archived_quote_dependencies(archive, manifest):
+    collection = json.loads(read_object(archive, manifest, SHARE_SOURCES + ARCHIVED_COLLECTION,
+                                        ARCHIVED_COLLECTION_SHA))
+    if collection["symbol"] != "301429" or collection["query_end"] != DATE:
+        raise ValueError("Archived quote belongs to another security or session")
+    dependencies = {}
+    for kind in ("tencent_quote", "sina_quote"):
+        entry = collection["files"][kind]
+        spec = entry["attempt_budget"]
+        name = relative(spec["path"]).as_posix()
+        prefix = f"quote_failover/backup/{DATE}/{kind}-"
+        if not name.startswith(prefix) or not name.endswith("/success.json"):
+            raise ValueError("Archived backup quote budget escaped its original scope")
+        budget = json.loads(read_object(archive, manifest, SHARE_SOURCES + name, spec["sha256"]))
+        if budget["target"] != DATE or budget["purpose"] != kind:
+            raise ValueError("Archived backup quote budget has another identity")
+        dependencies[name] = spec["sha256"]
+        folder = name.rsplit("/", 1)[0] + "/"
+        for path, digest in budget["files"].items():
+            if not relative(path).as_posix().startswith(folder):
+                raise ValueError("Archived backup quote object escaped its original attempt")
+            dependencies[path] = digest
+    return {SHARE_SOURCES + path: digest for path, digest in dependencies.items()}
+
+
 def hydrate(archive, manifest, inputs, producer):
     if not (producer.parent / "bootstrap.json").is_file():
         raise ValueError("Native bootstrap must finish before warming the producer cache")
@@ -114,19 +145,24 @@ def main():
             verify_plan_binding(manifest, read_object(archive, manifest, "scoped-recovery-plan.json"))
             inputs, pages = inspect(archive, manifest)
             workspace = args.workspace.resolve()
+            archived_quotes = archived_quote_dependencies(archive, manifest)
             if args.step == "boundaries":
-                for name in sorted(pages):
+                selected = {**dict.fromkeys(pages), **archived_quotes}
+                for name, digest in sorted(selected.items()):
                     destination = workspace.joinpath(*relative(name).parts)
-                    raw = read_object(archive, manifest, name)
+                    if not destination.resolve().is_relative_to(workspace):
+                        raise ValueError("Original archive path escaped the isolated workspace")
+                    raw = read_object(archive, manifest, name, digest)
                     if destination.exists() and destination.read_bytes() != raw:
-                        raise ValueError("Original boundary page differs from the present page")
+                        raise ValueError("Original archive object differs from the present object")
                     if not destination.exists():
                         atomic(destination, raw)
             if args.step == "hydrate":
                 hydrate(archive, manifest, inputs, workspace / "scoped-source-state" / "runtime")
     print(json.dumps({"step": args.step, "source_run": SOURCE_RUN, "target": DATE,
                       "successful_stage_inputs": 898, "stock_objects": len(inputs),
-                      "original_boundary_pages": len(pages), "requires_native_readback": True}))
+                      "original_boundary_pages": len(pages), "archived_quote_objects": len(archived_quotes),
+                      "requires_native_readback": True}))
 
 
 if __name__ == "__main__":

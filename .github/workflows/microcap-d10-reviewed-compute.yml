@@ -8,7 +8,7 @@ permissions:
   actions: read
 jobs:
   compute:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Resume Dec 10 Microcap and retain verified candidate'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Resume Dec 10 Microcap with the exact remaining source objects'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -97,6 +97,11 @@ jobs:
           edit('microcap_scoped_inputs.py','REVIEWED_CONSUMERS = frozenset({DEC08_CONSUMER','DEC10_REVIEW = "'+sink+'"\nREVIEWED_CONSUMERS = frozenset({DEC10_REVIEW,DEC08_CONSUMER')
           edit('microcap_scoped_inputs.py','DEC07_CONSUMER, DEC08_CONSUMER):','DEC07_CONSUMER, DEC08_CONSUMER, DEC10_REVIEW):')
           edit('microcap_notice_prefix.py','CONSUMER_READERS = frozenset({CONSUMER','DEC10_REVIEWED_READER = "'+sink+'"\nCONSUMER_READERS = frozenset({DEC10_REVIEWED_READER,CONSUMER')
+          import hashlib
+          selector_sha=hashlib.sha256((p/'microcap_notice_prefix.py').read_bytes()).hexdigest()
+          assert selector_sha=='05b21ef6a6ca156c62e63bb54242dae5ec7da4f835510cb5b905d538c4bd6d36'
+          pin_line="        '80f3f0624046ad15add0a39ab05679ba31f8d1b42e4f844410cc73018083cfe2',"
+          edit('maintain_microcap_local.py',pin_line,pin_line+"\n        '"+selector_sha+"',")
           edit('run_microcap_scoped_rebalance.py','from scripts.top100_delivery import verify_release','from scripts.top100_delivery import verify_candidate_release')
           edit('run_microcap_scoped_rebalance.py','release=verify_release(root)','release=verify_candidate_release(root,actual)')
           # Insert source hydration after native bootstrap and source warming, before native proof readback.
