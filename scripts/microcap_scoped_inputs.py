@@ -20,7 +20,7 @@ import uuid
 import zipfile
 
 from prepare_microcap_local import atomic, encode, sha, writer_lock
-from maintain_microcap_local import CACHE, RUNTIME, SOURCE_RUNTIMES, bound, hashes, require_complete_bootstrap
+from maintain_microcap_local import CACHE, RUNTIME, SOURCE_RUNTIMES, bound, hashes, require_complete_bootstrap, validate_runtime
 from microcap_local_due import completed, pool_binding
 
 SCHEMA = 'microcap_scoped_source_inputs_v1'
@@ -87,7 +87,7 @@ def transport_files(files):
     return {p: h for p, h in files.items() if permitted(p)}
 
 
-def export(root, state, target, bundle, pool=None):
+def export(root, state, target, bundle, pool=None, *, protected_root=None):
     root, state, bundle = Path(root), Path(state), Path(bundle)
     files = {}
     directory = state / 'runs' / target
@@ -96,7 +96,8 @@ def export(root, state, target, bundle, pool=None):
                      **(dict(expected_symbols=binding[0], expected_scope=binding[1]) if binding else {})):
         raise ValueError('A complete hash-verified 300-stock source run is required')
     result = json.loads((directory / 'result.json').read_bytes())
-    if result.get('context',{}).get('runtime_sha')!=RUNTIME:
+    runtime = validate_runtime(root, protected_root) if protected_root is not None else RUNTIME
+    if result.get('context',{}).get('runtime_sha') != runtime:
         raise ValueError('Completed source run belongs to another native runtime; revalidate its sources')
     for name,digest in result['context']['native_sources'].items():
         if sha(bound(root,name).read_bytes().replace(b'\r\n',b'\n'))!=digest:
@@ -110,7 +111,7 @@ def export(root, state, target, bundle, pool=None):
             if CACHE + group + '/' + s + suffix not in files:
                 raise ValueError('Transport lacks native issuer closure: ' + s)
     producer_commit=subprocess.check_output(['git','-C',str(Path(__file__).resolve().parents[1]),'rev-parse','HEAD'],text=True).strip()
-    manifest = dict(schema=SCHEMA, runtime_sha=RUNTIME, target=target,producer_commit=producer_commit,
+    manifest = dict(schema=SCHEMA, runtime_sha=runtime, target=target,producer_commit=producer_commit,
                     producer_context=result['context'], symbols=symbols, files=files,
                     scope_sha256=result['scope_sha256'], source_inputs_only=True,
                     native_ST_refresh_required_at_consumer=True, final_strategy_delivery=False,
@@ -335,12 +336,14 @@ def main():
     p.add_argument('--root',type=Path,required=True);p.add_argument('--bundle',type=Path,required=True)
     p.add_argument('--state-root',type=Path);p.add_argument('--date',required=True)
     p.add_argument('--pool',type=Path)
+    p.add_argument('--protected-root',type=Path,help='Verify the isolated producer against its approved runtime profile')
     p.add_argument('--sha256')
     a=p.parse_args()
     if a.action=='export':
         if a.state_root is None:p.error('--state-root required for export')
-        result=export(a.root,a.state_root,a.date,a.bundle,a.pool)
+        result=export(a.root,a.state_root,a.date,a.bundle,a.pool,protected_root=a.protected_root)
     else:
+        if a.protected_root is not None:p.error('--protected-root applies only to export')
         if not a.sha256:p.error('--sha256 required for import')
         result=install(a.root,a.bundle,a.sha256,a.date)
     print(json.dumps(result))

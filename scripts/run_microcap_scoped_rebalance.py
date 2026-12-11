@@ -654,7 +654,7 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
         bundle = out/'sources.zip'
         if not bundle.exists():
             run('export',[sys.executable,'-B',SCRIPTS/'microcap_scoped_inputs.py','export','--root',producer,
-                          '--state-root',state,'--date',target,'--bundle',bundle])
+                          '--protected-root',consumer,'--state-root',state,'--date',target,'--bundle',bundle])
         manifest, _, bundle_sha = read_bundle(bundle,target)
         if manifest['target'] != target or manifest['symbols'] != symbols or manifest['producer_context'] != result['context']:
             raise ValueError('Preserved source ZIP belongs to another run/roster')

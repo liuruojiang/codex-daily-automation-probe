@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import microcap_scoped_inputs as package
+from maintain_microcap_local import DEC10_SOURCE_RUNTIME
 
 
 def test_immutable_reader_and_producer_contract_are_both_required(tmp_path, monkeypatch):
@@ -147,6 +148,48 @@ def test_unfinished_maintenance_cannot_be_exported(tmp_path):
     with pytest.raises(ValueError,match='complete hash-verified'):
         package.export(tmp_path/'runtime',tmp_path,'2026-11-06',tmp_path/'out.zip')
     assert not (tmp_path/'out.zip').exists()
+
+
+def test_export_uses_the_validated_scoped_producer_identity(tmp_path, monkeypatch):
+    target = '2026-12-11'
+    producer, consumer = tmp_path/'producer', tmp_path/'consumer'
+    producer_runtime = DEC10_SOURCE_RUNTIME
+    symbols = [f'{index:06d}' for index in range(1, 301)]
+    context = dict(runtime_sha=producer_runtime, native_sources={})
+    result = tmp_path/'runs'/target/'result.json'
+    package.atomic(result, package.encode(dict(context=context, symbols=symbols, scope_sha256='a'*64)))
+    package.atomic(tmp_path/'bootstrap.json', package.encode(dict(
+        status='complete', symbols=symbols, initialized_symbols=symbols, failures={})))
+    master = package.bound(producer, package.CACHE+'security_master.csv')
+    package.atomic(master, b'symbol\n000001\n')
+
+    objects = {}
+    for symbol in symbols:
+        for group, suffix in (('prices_raw','.csv'),('share_change','.csv'),('share_sources','.json'),
+                              ('trade_status','.json'),('return_basis/manifests','.json'),
+                              ('return_basis/prices_adj','.csv')):
+            name = f'{package.CACHE}{group}/{symbol}{suffix}'
+            path = package.bound(producer, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'fixture\n')
+            objects[name] = package.sha(b'fixture\n')
+
+    def complete(*args, files_out, **kwargs):
+        files_out.update(objects)
+        return True
+
+    def validated_runtime(root, protected):
+        assert (root, protected) == (producer, consumer)
+        return producer_runtime
+
+    monkeypatch.setattr(package, 'completed', complete)
+    monkeypatch.setattr(package, 'validate_runtime', validated_runtime)
+    bundle = tmp_path/'sources.zip'
+    with pytest.raises(ValueError, match='another native runtime'):
+        package.export(producer, tmp_path, target, bundle)
+    receipt = package.export(producer, tmp_path, target, bundle, protected_root=consumer)
+    manifest, _, _ = package.read_bundle(bundle, target, receipt['bundle_sha256'])
+    assert manifest['runtime_sha'] == manifest['producer_context']['runtime_sha'] == producer_runtime
 
 
 def test_source_prewarm_keeps_consumed_pointers_unchanged(tmp_path):
