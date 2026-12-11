@@ -8,9 +8,9 @@ permissions:
   actions: read
 jobs:
   compute:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Exercise the exact reviewed Dec 10 candidate through the unchanged notice checks'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Resume the verified Dec 10 retry and retain bounded failure evidence'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 165
     env:
       TZ: Asia/Shanghai
       PYTHONDONTWRITEBYTECODE: '1'
@@ -48,14 +48,27 @@ jobs:
           python-version: '3.14.4'
       - name: Install dependencies from the existing scoped workflow
         run: python -m pip install 'numpy==2.4.3' 'pandas==2.3.3' requests matplotlib 'akshare==1.18.46' 'baostock==0.9.1'
-      - name: Independently restore original archive and activate only the eight reviewed source paths
+      - name: Restore all original bytes using the matched independent acceptance and activate only the eight reviewed sources
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python -B automation/scripts/microcap_scoped_whole_recovery.py --root scoped-consumer \
-            --bundle "$RUNNER_TEMP/dec08.zip" --receipt "$RUNNER_TEMP/dec08-restore.json" \
-            --runtime-sha "$BASELINE" --not-after-date "$TARGET" --exact-release-date 2026-12-08 --verify-installed-files \
-            --fallback-url https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261208-ac8d7f4e/microcap-whole-delivery-state-20261208-ac8d7f4e.zip \
-            --fallback-sha256 0271306e6107d65f44b9e68121f78ef9495884119f37b304ec3d3d3e0a91ea38 > "$RUNNER_TEMP/dec08-restore-result.json" || { cat "$RUNNER_TEMP/dec08-restore-result.json"; exit 1; }
-          python -B automation/scripts/check_microcap_scoped_archive.py --root scoped-consumer --receipt "$RUNNER_TEMP/dec08-restore.json" --out "$RUNNER_TEMP/dec08-acceptance.json" > "$RUNNER_TEMP/archive-check.json" || { cat "$RUNNER_TEMP/archive-check.json"; exit 1; }
+          set -euo pipefail
+          gh api /repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16248827646 --jq '.workflow_run.id' | grep -Fx 48226156129
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16248827646/zip" -o "$RUNNER_TEMP/accepted-dec08.zip"
+          PYTHONPATH="$PWD/automation/scripts" python -B - <<'PY'
+          import os
+          from pathlib import Path
+          from microcap_reviewed_runtime_recovery import read_archive_acceptance
+          from microcap_scoped_whole_recovery import recover
+          t=Path(os.environ['RUNNER_TEMP'])
+          baseline=os.environ['BASELINE']
+          expected='0271306e6107d65f44b9e68121f78ef9495884119f37b304ec3d3d3e0a91ea38'
+          p=read_archive_acceptance(t/'accepted-dec08.zip','7ef8fa136550d94f90b2494d220962f378cbc4ff23bf9c633f33f85ed038741d')
+          assert p['runtime_sha']==p['source_manifest_release_sha']==baseline and p['seed_date']=='2026-12-08' and p['bundle_sha256']==expected
+          actual=recover(root=Path('scoped-consumer'),runtime_sha=baseline,not_after=os.environ['TARGET'],bundle=t/'dec08.zip',receipt=t/'dec08-restore.json',token='',fallback_url='https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261208-ac8d7f4e/microcap-whole-delivery-state-20261208-ac8d7f4e.zip',fallback_sha256=expected,exact_release_date='2026-12-08',verify_installed_files=True,prior_acceptance=p)
+          assert actual['prior_archive_acceptance_sha256']==p['proof_sha256'] and actual['native_restore']['ok'] is True
+          print('Rechecked exact original archive, all installed bytes, and 16 independently accepted stream identities')
+          PY
           python -B automation/scripts/activate_microcap_scoped_runtime.py --help
           PYTHONPATH="$PWD/automation/scripts" python -B - <<'PY'
           import os
@@ -155,6 +168,13 @@ jobs:
           from pathlib import Path
           import json
           import re
+          def safe(v):
+              q=str(v).replace('\n',' ')
+              q=re.sub(r'https?://[^ ]+', '[provider URL]', q)
+              q=re.sub(r'/(?:[^ /]+/){2,}[^ ]*', '[local evidence path]', q)
+              q=re.sub(r'(?i)(authorization|token|secret|password|bearer|cookie|apikey|api_key)([ :=]+)[^ ,;]+',r'\1\2[redacted]',q)
+              q=re.sub(r'[^A-Za-z0-9 _.,:;()?+=<>{}-]+',' ',q)
+              return q[:360]
           for f in sorted(Path('scoped-prepare/commands').glob('*/stderr.log'), key=lambda f:f.stat().st_mtime)[-2:]:
               for line in f.read_text(errors='replace').splitlines()[-8:]:
                   for code in re.findall(r'notice_(?:prefix|forward)_[a-z_]{4,100}',line):
@@ -163,6 +183,15 @@ jobs:
           if p.is_file():
               d=json.loads(p.read_bytes())
               print({k: len(v) if isinstance(v,(list,dict)) else v for k,v in d.items() if k in ('complete','status','target','symbols','failures','failed','completed_symbols')})
+              fail=d.get('failures') or {}
+              if isinstance(fail,dict):
+                  for symbol,v in list(fail.items())[:15]:
+                      if re.fullmatch(r'[0-9]{6}',str(symbol)):
+                          if isinstance(v,dict):
+                              for k in ('stage','error_type','error','reason','message'):
+                                  if v.get(k):print('candidate source diagnostic',symbol,k,safe(v[k]))
+                          else:
+                              print('candidate source diagnostic',symbol,safe(v))
           PY
             exit 1
           }
