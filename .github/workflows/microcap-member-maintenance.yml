@@ -338,8 +338,17 @@ jobs:
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
           PRODUCER_SHA: ${{ steps.config.outputs.producer_sha }}
         run: python -B automation/scripts/restore_microcap_rebalance_recovery.py orphan --consumer scoped-consumer --manifest '${{ steps.resume.outputs.manifest }}' --runtime-sha "$RUNTIME_SHA" --producer-sha "$PRODUCER_SHA" --not-after-date "$TARGET" --out scoped-orphan-publication --github-output "$GITHUB_OUTPUT"
+      - name: Record exact checked Dec 11 continuation
+        id: checked_dec11_resume
+        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true' && steps.resume.outputs.restored == 'true' && steps.schedule.outputs.date == '2026-12-11'
+        env:
+          MANIFEST: ${{ steps.resume.outputs.manifest }}
+        run: |
+          if [[ "$(sha256sum "$MANIFEST" | cut -d ' ' -f 1)" == '70d9bd3eca75a990a84ab7a002b97adb03b5f9a04af28d696b10d9a5e364a52f' ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Restore verified scoped whole delivery
-        if: steps.schedule.outputs.run == 'true' && ((inputs.task != 'rebalance' && inputs.task != 'rebalance_recovery') || steps.plan.outputs.run == 'true')
+        if: steps.schedule.outputs.run == 'true' && steps.checked_dec11_resume.outputs.ready != 'true' && ((inputs.task != 'rebalance' && inputs.task != 'rebalance_recovery') || steps.plan.outputs.run == 'true')
         env:
           TASK: ${{ inputs.task }}
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
@@ -353,9 +362,14 @@ jobs:
           DISPATCH_KEY: ${{ inputs.dispatch_key }}
           REQUESTED: ${{ inputs.requested_recovery_date }}
           RECOVERY_R: ${{ steps.plan.outputs.recovery_R }}
+          PACKED_NAV_ACCEPTANCE: ${{ steps.config.outputs.packed_nav_acceptance }}
           GH_TOKEN: ${{ github.token }}
         run: |
           args=(--root scoped-consumer --runtime-sha "$RUNTIME_SHA" --not-after-date "$TARGET" --bundle "$RUNNER_TEMP/restored-scoped-whole.zip" --receipt scoped-restore.json)
+          if [[ "$PACKED_NAV_ACCEPTANCE" == 'true' ]]; then
+            python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" --verify-installed-files --dec11-packed-nav-acceptance
+            exit
+          fi
           installed_check=()
           if [[ "$TASK" == 'scoped_acceptance' || "$TASK" == 'scoped_readback' ]]; then
             installed_check=(--verify-installed-files)
@@ -545,6 +559,7 @@ jobs:
           args=()
           if [[ "${{ steps.resume.outputs.restored }}" == 'true' ]]; then args+=(--resume-state '${{ steps.resume.outputs.manifest }}'); fi
           if [[ "${{ steps.config.outputs.dec10_sources }}" == 'true' ]]; then args+=(--handoff-only); fi
+          if [[ "${{ steps.checked_dec11_resume.outputs.ready }}" == 'true' ]]; then args+=(--exact-dec11-prefix-review); fi
           python -B automation/scripts/run_microcap_scoped_rebalance.py deliver --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --prepared scoped-prepare/prepared.json --current-checkpoint scoped-previous/checkpoint.json --date "$TARGET" --out scoped-delivery --recovery-plan scoped-recovery-plan.json "${args[@]}"
       - uses: actions/checkout@v6
         if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true'
@@ -623,6 +638,7 @@ jobs:
             if [[ "$DATED_HANDOFF" == 'true' ]]; then
               args=(--pack-only)
               if [[ "${{ steps.resume.outputs.restored }}" == 'true' ]]; then args+=(--resume-state '${{ steps.resume.outputs.manifest }}'); fi
+              if [[ "${{ steps.checked_dec11_resume.outputs.ready }}" == 'true' ]]; then args+=(--exact-dec11-prefix-review); fi
               python -B automation/scripts/run_microcap_scoped_rebalance.py deliver --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --prepared scoped-prepare/prepared.json --current-checkpoint scoped-previous/checkpoint.json --date "$TARGET" --out scoped-delivery --recovery-plan scoped-recovery-plan.json "${args[@]}"
             fi
             test -f scoped-delivery/formal-state.zip
@@ -643,11 +659,11 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Publishable copy of verified restored archive
-        if: steps.schedule.outputs.run == 'true' && inputs.task == 'scoped_acceptance'
+        if: steps.schedule.outputs.run == 'true' && inputs.task == 'scoped_acceptance' && steps.config.outputs.packed_nav_acceptance != 'true'
         run: cp "$RUNNER_TEMP/restored-scoped-whole.zip" "$RUNNER_TEMP/microcap-whole-delivery-state.zip"
       - name: Publish verified scoped whole state
         id: whole_upload
-        if: steps.schedule.outputs.run == 'true' && (inputs.task == 'scoped_acceptance' || steps.whole_publication.outputs.should_publish == 'true' || steps.orphan.outputs.should_publish == 'true') && inputs.task != 'scoped_readback' && success()
+        if: steps.schedule.outputs.run == 'true' && steps.config.outputs.packed_nav_acceptance != 'true' && (inputs.task == 'scoped_acceptance' || steps.whole_publication.outputs.should_publish == 'true' || steps.orphan.outputs.should_publish == 'true') && inputs.task != 'scoped_readback' && success()
         uses: actions/upload-artifact@v7
         with:
           name: microcap-scoped-whole-v1-${{ steps.config.outputs.runtime_sha }}

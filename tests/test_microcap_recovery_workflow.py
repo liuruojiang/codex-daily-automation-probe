@@ -17,6 +17,7 @@ def flow():
 def state(task='rebalance_recovery',run='true'):
     return {'inputs.task':task,'steps.config.outputs.run':'true','steps.schedule.outputs.run':'true',
             'steps.plan.outputs.run':run,'steps.sealed.outputs.ready':'',
+            'steps.checked_dec11_resume.outputs.ready':'','steps.config.outputs.packed_nav_acceptance':'',
             'steps.checkpoint_publication.outputs.should_publish':run,
             'steps.whole_publication.outputs.should_publish':run,
             'steps.orphan.outputs.should_publish':'false'}
@@ -75,6 +76,26 @@ def test_dated_member_publication_does_not_wait_for_whole_archive():
     assert '--pack-only' in later['run'] and later['env']['DATED_HANDOFF'] == '${{ steps.config.outputs.dec10_sources }}'
     assert named('Stage checked consumer files before packing the whole state')['continue-on-error'] is True
     assert named(required[4])['continue-on-error'] is True
+
+
+def test_exact_checked_continuation_skips_duplicate_old_seed_restore():
+    values = state()
+    restore = named('Restore verified scoped whole delivery')
+    assert enters(restore, values)
+    values['steps.checked_dec11_resume.outputs.ready'] = 'true'
+    assert not enters(restore, values)
+    assert '--exact-dec11-prefix-review' in named('Earn original formal rebalance and next-session handoff')['run']
+    assert '--exact-dec11-prefix-review' in named('Pack verified scoped whole state')['run']
+
+
+def test_checked_pack_nav_acceptance_keeps_native_gate_and_skips_whole_publication():
+    values = state('scoped_acceptance',run='false')
+    values['steps.config.outputs.packed_nav_acceptance'] = 'true'
+    assert enters(named('Restore verified scoped whole delivery'), values)
+    assert '--dec11-packed-nav-acceptance' in named('Restore verified scoped whole delivery')['run']
+    assert enters(named('Verify complete restored three-version archive without sending'), values)
+    assert not enters(named('Publishable copy of verified restored archive'), values)
+    assert not enters(named('Publish verified scoped whole state'), values)
 
 
 @pytest.mark.parametrize('task',['rebalance','rebalance_recovery'])

@@ -10,6 +10,7 @@ import urllib.request
 from prepare_microcap_local import atomic,sha
 from maintain_microcap_local import RUNTIME,load_pool
 from microcap_dispatch_dates import recovery_request
+from microcap_dec11_packed_nav import DISPATCH_KEY as PACKED_NAV_KEY
 from microcap_dec10_recovery_contract import CONSUMER as DEC10_CONSUMER, PRODUCER as DEC10_PRODUCER
 from microcap_dec10_recovery_contract import DATE as DEC10_R, NEXT_SESSION as DEC10_NEXT_SESSION, require_request
 
@@ -47,16 +48,22 @@ def select_scoped_settings(base, dated, *, task, dispatch_key, requested_date, r
                            artifact_id, bundle_sha256, archive_date):
     day=recovery_request(task,dispatch_key,requested_date)
     dated_recovery=task=='rebalance_recovery' and day in (DEC10_R,DEC10_NEXT_SESSION)
+    packed_nav=dispatch_key==PACKED_NAV_KEY
+    if packed_nav and (task!='scoped_acceptance' or any((requested_date,readback_runtime,artifact_id,bundle_sha256,archive_date))):
+        raise ValueError('Packed NAV acceptance requires its exact task and dispatch key only')
     if readback_runtime:
         if (task!='scoped_readback' or readback_runtime!=DEC10_CONSUMER or archive_date not in (DEC10_R,DEC10_NEXT_SESSION)
                 or re.fullmatch(r'[1-9][0-9]*',artifact_id) is None
                 or re.fullmatch(r'[0-9a-f]{64}',bundle_sha256) is None):
             raise ValueError('Exact dated archive readback requires the B703 pin, artifact ID, inner ZIP SHA and archive date')
-    path=Path(dated if dated_recovery or readback_runtime else base)
+    path=Path(dated if dated_recovery or readback_runtime or packed_nav else base)
     value=load(path,require_seed=task in ('scoped_acceptance','scoped_readback') or dated_recovery)
     if dated_recovery:
         require_request(task=task,dispatch_key=dispatch_key,target=day,
                         consumer=value['runtime_sha'],producer=value['producer_sha'])
+    elif packed_nav:
+        if (value['runtime_sha'],value['producer_sha'])!=(DEC10_CONSUMER,DEC10_PRODUCER):
+            raise ValueError('Packed NAV acceptance requires the reviewed dated strategy roles')
     elif readback_runtime and (value['runtime_sha'],value['producer_sha'])!=(DEC10_CONSUMER,DEC10_PRODUCER):
         raise ValueError('Exact B703 archive readback configuration differs from its reviewed roles')
     elif not readback_runtime and value['runtime_sha']==DEC10_CONSUMER:
@@ -143,6 +150,7 @@ def main():
         artifact_id=a.artifact_id,bundle_sha256=a.bundle_sha256,archive_date=a.archive_date)
     print('config_path='+path.as_posix())
     print('dec10_sources='+str(dec10_sources).lower())
+    print('packed_nav_acceptance='+str(a.dispatch_key==PACKED_NAV_KEY).lower())
     run=value['enabled'] or a.task in ('scoped_acceptance','scoped_readback')
     print('run='+str(run).lower())
     for name in ('runtime_sha','producer_sha'):print(name+'='+value[name])

@@ -129,6 +129,7 @@ print(json.dumps(dict(files=freshness_source_files(root),native_sources=source_f
 '''
 DEC11_CAPITAL_RECEIPT = 'receipts/dec11-605177-capital-ancestry.json'
 DEC10_CAPITAL_ANCESTOR = '4cd340d7216dc2e25333f1f7c80a405ccdf08fc109efd84ce9fabb00f3dac201'
+DEC11_CHECKED_WHOLE_RESUME_SHA = '70d9bd3eca75a990a84ab7a002b97adb03b5f9a04af28d696b10d9a5e364a52f'
 
 
 class Commands:
@@ -292,6 +293,11 @@ def dec10_resume_for_delivery(manifest,target):
     raise ValueError('Dec 11 recovery resume has neither the current delivery nor the original Dec 10 session')
 
 
+def exact_dec11_checked_resume(manifest, target, consumer_sha):
+    return ((target, consumer_sha) == (DEC10_NEXT_SESSION, DEC10_CONSUMER) and manifest is not None
+            and sha(Path(manifest).read_bytes()) == DEC11_CHECKED_WHOLE_RESUME_SHA)
+
+
 def require_dec10_capital_observation(producer,target=DEC10_R,run=None):
     state=json.loads(bound(producer,'.microcap_index_cache/share_sources/605177.json').read_bytes())
     if target==DEC10_R:
@@ -352,7 +358,8 @@ def boundary(*, consumer, target, consumer_sha, out, recovery_plan=None, resume_
     out.mkdir(parents=True, exist_ok=True)
     run = run or Commands(out)
     with writer_lock(out / 'runner.lock'):
-        native = preflight(consumer, target, consumer_sha, out, run, recovery_plan)
+        if not exact_dec11_checked_resume(resume_state, target, consumer_sha):
+            native = preflight(consumer, target, consumer_sha, out, run, recovery_plan)
         if resume_state is not None:
             if producer is None or state is None:
                 raise ValueError('Boundary recovery admission needs its dedicated source runtime/state')
@@ -773,7 +780,7 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
 
 
 def deliver(*, consumer, target, consumer_sha, prepared, current_checkpoint, out, recovery_plan=None,
-            resume_state=None, handoff_only=False, pack_only=False, run=None):
+            resume_state=None, handoff_only=False, pack_only=False, exact_dec11_prefix_review=False, run=None):
     if handoff_only and pack_only:
         raise ValueError('Choose one scoped recovery delivery phase')
     if (handoff_only or pack_only) and recovery_plan is None:
@@ -787,6 +794,8 @@ def deliver(*, consumer, target, consumer_sha, prepared, current_checkpoint, out
         resume_state=dec10_resume_for_delivery(resume_state,target)
         if target==DEC10_NEXT_SESSION:
             require_dec10_plan(recovery_plan,target)
+    if exact_dec11_prefix_review and not exact_dec11_checked_resume(resume_state, target, consumer_sha):
+        raise ValueError('Exact Dec 11 prefix review requires the preserved checked whole-state transaction')
     out.mkdir(parents=True,exist_ok=True)
     run = run or Commands(out)
     with writer_lock(out/'runner.lock'):
@@ -794,6 +803,8 @@ def deliver(*, consumer, target, consumer_sha, prepared, current_checkpoint, out
             admitted=admission_record(out,target)
             if admitted is None or admitted.get('manifest_sha256')!=sha(Path(resume_state).read_bytes()):
                 raise ValueError('Delivery resume requires prior verified boundary/prepare admission of these exact originals')
+            if exact_dec11_prefix_review and admitted.get('formal_archive_is_current_target') is not True:
+                raise ValueError('Dec 11 prefix review needs the original checked native archive restored')
         schedule=preflight(consumer,target,consumer_sha,out,run,recovery_plan)
         preparation, config = validate_prepared(prepared,consumer,target,consumer_sha,admission_record(out,target))
         if consumer_sha==DEC10_CONSUMER and target==DEC10_NEXT_SESSION and DEC11_CAPITAL_RECEIPT not in preparation['files']:
@@ -804,7 +815,7 @@ def deliver(*, consumer, target, consumer_sha, prepared, current_checkpoint, out
             return deliver_recovery(consumer=consumer,target=target,consumer_sha=consumer_sha,
                     preparation=preparation,config=config,current_checkpoint=current_checkpoint,
                     out=out,recovery_plan=recovery_plan,run=run,
-                    handoff_only=handoff_only,pack_only=pack_only)
+                    handoff_only=handoff_only,pack_only=pack_only,exact_dec11_prefix_review=exact_dec11_prefix_review)
         refreshed=run('refresh',[sys.executable,'-B',native/'top100_delivery.py','refresh-all','--scoped-config',config])
         run('check',[sys.executable,'-B',native/'top100_delivery.py','check'])
         # Only both original formal gates can authorize exporting a new period.
@@ -823,7 +834,7 @@ def deliver(*, consumer, target, consumer_sha, prepared, current_checkpoint, out
 
 
 def deliver_recovery(*,consumer,target,consumer_sha,preparation,config,current_checkpoint,out,recovery_plan,run,
-                     handoff_only=False,pack_only=False):
+                     handoff_only=False,pack_only=False,exact_dec11_prefix_review=False):
     from microcap_scoped_stage_resume import StageResume, formal_objects, checkpoint_objects
     current_checkpoint=Path(current_checkpoint).resolve()
     current=json.loads(current_checkpoint.read_bytes())
@@ -878,7 +889,9 @@ def deliver_recovery(*,consumer,target,consumer_sha,preparation,config,current_c
     stages.call('bootstrap-period',[sys.executable,'-B',SCRIPTS/'microcap_recovery_handoff.py','bootstrap',
                 '--root',consumer,'--target',target,'--out',candidate.parent],lambda:checkpoint_objects(candidate))
     witness_directory=out/'precision-witness'
-    if pack_only:
+    if exact_dec11_prefix_review:
+        witness = None
+    elif pack_only:
         original_witness=witness_directory/'witness.json'
         if original_witness.is_symlink():
             raise ValueError('Pack-only requires the original precision witness file')
@@ -886,7 +899,10 @@ def deliver_recovery(*,consumer,target,consumer_sha,preparation,config,current_c
     else:
         logs=[refreshed[k] for k in ('stdout','stderr')]
         witness=build_precision_witness(consumer,current_checkpoint,candidate,witness_directory,logs,allow_gap=True)
-    options=['--hedge-precision-witness',witness] if witness else []
+    if exact_dec11_prefix_review:
+        options = ['--exact-dec11-prefix-review']
+    else:
+        options = ['--hedge-precision-witness',witness] if witness else []
     handoff=out/'handoff/checkpoint.json'
     stages.call('handoff',[sys.executable,'-B',SCRIPTS/'microcap_recovery_handoff.py','recover',
                 '--root',consumer,'--current-checkpoint',current_checkpoint,'--candidate',candidate,
@@ -934,11 +950,12 @@ def main():
     delivery_mode=parser.add_mutually_exclusive_group()
     delivery_mode.add_argument('--handoff-only',action='store_true',help='Earn the small member handoff without packing whole state')
     delivery_mode.add_argument('--pack-only',action='store_true',help='Pack an already earned dated member handoff')
+    parser.add_argument('--exact-dec11-prefix-review',action='store_true',help='Use the checked Dec 11 history pair with its unchanged earned history')
     for name in ('producer','state','pool','prepared','current-checkpoint','resume-notice-generation','warm-source-config','warm-notice-prefix-config','recovery-plan','resume-state','delivery-out'):
         parser.add_argument('--'+name,type=Path)
     args=parser.parse_args()
-    if (args.handoff_only or args.pack_only) and (args.action!='deliver' or args.recovery_plan is None):
-        parser.error('--handoff-only and --pack-only require dated delivery with --recovery-plan')
+    if (args.handoff_only or args.pack_only or args.exact_dec11_prefix_review) and (args.action!='deliver' or args.recovery_plan is None):
+        parser.error('The split delivery and exact Dec 11 review require dated delivery with --recovery-plan')
     if args.action not in ('boundary','prepare') and (args.dec10_source_archive is not None or args.dec10_dispatch_key is not None):
         parser.error('Dec 10 source-only arguments belong to boundary or prepare')
     if (args.dec11_source_archive is not None or args.dec11_notice_archive is not None) and args.action!='prepare':
@@ -960,7 +977,8 @@ def main():
     else:
         if args.prepared is None or args.current_checkpoint is None:parser.error('deliver requires --prepared --current-checkpoint')
         result=deliver(**common,prepared=args.prepared,current_checkpoint=args.current_checkpoint,resume_state=args.resume_state,
-                       handoff_only=args.handoff_only,pack_only=args.pack_only)
+                       handoff_only=args.handoff_only,pack_only=args.pack_only,
+                       exact_dec11_prefix_review=args.exact_dec11_prefix_review)
     print(json.dumps(result))
 
 

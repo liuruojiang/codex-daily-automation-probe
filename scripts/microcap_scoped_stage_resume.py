@@ -43,6 +43,9 @@ PRE_M12_PROOF_READER = '462b523923adfd83085e1f829d6fba66a886f04a530bf8ce8010c7dc
 LEGACY_REVIEWED_STAGE_READER = 'c00cf9fd864fccdf975b244bcba7928a240286efe550b10fa76a96e0ea3efd82'
 LEGACY_REVIEWED_PROOF_READER = '8558a05482f6054a06e5832933fd53287a80554fe42bc60ae4101fef9015ceb7'
 REVIEWED_NATIVE = '906eca8a5dfede7fa1674fb17cd3c6ce12205e6d'
+DEC11_EARNED_CONTEXT_SHA = '5b0feb0564e144fea21dc3bb8e5896e5bc35b18054c063a4c910df18cc89e289'
+DEC11_PREFIX_REVIEW_PROOF_READER = '5b3eac89e38ae6ee05f2160d20e6d3c6cc223fec8513bdb286d8b34e883c5e09'
+DEC11_PREFIX_REVIEW_RUNNER = '9b22977740ec2404aea8ae126778f0dca3f947f894a043dac80af97dcd242120'
 
 
 def _save_original(path, raw):
@@ -54,6 +57,21 @@ def _save_original(path, raw):
 
 def reviewed_reader_context(original_raw, current_raw):
     original, current = json.loads(original_raw), json.loads(current_raw)
+    if sha(original_raw) == DEC11_EARNED_CONTEXT_SHA:
+        original_sources = original['controller_sources']
+        expected = dict(original_sources, **{
+            'run_microcap_scoped_rebalance.py': DEC11_PREFIX_REVIEW_RUNNER,
+            'microcap_recovery_handoff.py': DEC11_PREFIX_REVIEW_PROOF_READER,
+            'microcap_scoped_stage_resume.py': sha(Path(__file__).read_bytes().replace(b'\r\n', b'\n')),
+        })
+        if (dict(original, controller_sources=expected) != current
+                or any(sha((Path(__file__).parent/name).read_bytes().replace(b'\r\n', b'\n')) != digest
+                       for name, digest in expected.items())):
+            raise ValueError('Exact Dec 11 checked transaction or its approved reader changed')
+        return dict(schema='microcap_scoped_proof_reader_admission_v1',
+            original_context_sha256=DEC11_EARNED_CONTEXT_SHA, reader_context_sha256=sha(current_raw),
+            original_controller_sources=original_sources, reader_controller_sources=expected,
+            original_context_and_receipts_rewritten=False, native_outputs_recomputed=False)
     expected = dict(LEGACY_CONTROLLER_SOURCES)
     expected['run_microcap_scoped_rebalance.py'] = SCOPED_REGISTRATION_RUNNER
     expected['microcap_recovery_handoff.py'] = REVIEWED_PROOF_READER

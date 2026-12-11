@@ -65,6 +65,26 @@ LEGACY_M9_CONTROLLER_SHA = '6056bbc4a25bacefb74d554c3aec02eaae64ab7f824cb7768c9a
 LEGACY_M10_CONTROLLER_SHA = '3f6beee9a2832e6d8f8f0e026f241215f1e9078a3b5650505976fd3bdd2e86fb'
 CORE = 'ad4de441d35442616f91aa613146ffdf8cd479f3'
 BRIDGE = 'hedge_precision_bridge_v1'
+DEC11_PREFIX_REVIEW = 'exact_dec11_prefix_review'
+# Original Dec 9 E1 receipt 16262010081 and the witnessed fourth Dec 11
+# recovery (run 48783951996, artifacts 16529888412/16530469283).
+DEC11_PREFIX_HASHES = {
+    'parent_checkpoint': 'cd4250b5b90386f6569ebb14ac2c6ca904ef69ed05190238c0e30ec4af9404ab',
+    'parent_history': 'fe2df6759a481fcc4192d9b8cccea03cd79c9da27acd1a7b3bedeff972e5a4bb',
+    'formal_checkpoint': 'e9926c5c0c06e3c3baaffa9038b6325abb1f5e412dccdc1f724be771d5903380',
+    'formal_history': 'e39f5d053c82edf91777bfa1d4179f8bc29fb9db792f651079a9af3bdf5f833f',
+    'formal_manifest': '4245093e6f690318d60a0d1ef014c1ac97e0bc8ebcd74fb5d1353da75608a2e7',
+    'parent_turnover': '67259ef5877adfbb043e706e693d91cc957a108bd9608c49f65a22ac18fd68f6',
+    'formal_turnover': '5be10493c15c37c4e15a05554c30df2df2ae7ffcdb556a5f4da695ef0762609e',
+}
+DEC11_PREFIX_CHANGES = {
+    '2026-12-01': {'hedge': ['6195.445', '6195.44']},
+    '2026-12-02': {'microcap': ['262947.13448385557', '262947.1344838556'], 'hedge': ['6281.69', '6281.685']},
+    '2026-12-04': {'microcap': ['255784.05644243193', '255784.05644243196'], 'hedge': ['6070.002', '6070.0']},
+    '2026-12-07': {'microcap': ['246487.5605312247', '246487.56053122476']},
+    '2026-12-08': {'microcap': ['261064.46047967626', '261064.46047967637'], 'hedge': ['6175.059', '6175.06']},
+    '2026-12-09': {'microcap': ['254856.61511114644', '254856.61511114665']},
+}
 VERSIONS = ('v2.0', 'v2.3', 'v2.5')
 REVISIONS = {'v2.0': 'plain_mom16_fixed1_20260904', 'v2.3': 'plain_lb25_hl2p5_r2off_no_overheat_20261029',
              'v2.5': 'plain_lb20_hl3_entry0_exit0_20260905'}
@@ -351,6 +371,52 @@ def _append(raw, rows):
     return raw + (b'' if raw.endswith((b'\r', b'\n')) else newline.encode()) + stream.getvalue().encode('utf-8')
 
 
+def _dec11_prefix_review(target, parent_checkpoint, old_history, formal_checkpoint, formal_history,
+                         formal_manifest, old_turnover, formal_turnover, old_rows, formal_rows):
+    hashes = {
+        'parent_checkpoint': sha(parent_checkpoint), 'parent_history': sha(old_history),
+        'formal_checkpoint': sha(formal_checkpoint), 'formal_history': sha(formal_history),
+        'formal_manifest': sha(formal_manifest),
+        'parent_turnover': sha(old_turnover), 'formal_turnover': sha(formal_turnover),
+    }
+    if target != DEC10_NEXT_SESSION or hashes != DEC11_PREFIX_HASHES:
+        raise ValueError('Dec 11 exact prefix review requires the admitted original byte identities')
+    tail = formal_rows[len(old_rows):]
+    if len(old_rows) != 4111 or [row['date'] for row in tail] != [DEC10_R, DEC10_NEXT_SESSION]:
+        raise ValueError('Dec 11 exact prefix review requires the two original dated suffix rows')
+    changes = {}
+    for earned, formal in zip(old_rows, formal_rows):
+        if earned['date'] != formal['date']:
+            raise ValueError('Dec 11 exact prefix review cannot change an earned session')
+        differences = {key: [earned[key], formal[key]] for key in ('microcap', 'hedge') if earned[key] != formal[key]}
+        if differences:
+            changes[earned['date']] = differences
+    if changes != DEC11_PREFIX_CHANGES:
+        raise ValueError('Dec 11 exact prefix review contains different historical observations')
+    derived = _append(old_history, tail)
+    if derived != old_history + b''.join(formal_history.splitlines(keepends=True)[-2:]):
+        raise ValueError('Dec 11 exact prefix review must preserve parent bytes and append the original two rows')
+    old_events, formal_events = _semantic_events(old_turnover), _semantic_events(formal_turnover)
+    reviewed_cost_change = {
+        'rebalance_date': '2026-11-26', 'two_side_cost_rate': ['0.0006000000000000001', '0.0006'],
+    }
+    changes_in_events = [(old['rebalance_date'], key, str(value), str(formal[key]))
+                         for old, formal in zip(old_events, formal_events)
+                         for key, value in old.items() if value != formal[key]]
+    expected_change = ('2026-11-26', 'two_side_cost_rate', *reviewed_cost_change['two_side_cost_rate'])
+    new_event = formal_turnover.splitlines(keepends=True)[-1]
+    if (len(old_events) != 436 or len(formal_events) != 437 or changes_in_events != [expected_change]
+            or formal_events[-1]['rebalance_date'] != DEC10_R):
+        raise ValueError('Dec 11 exact prefix review contains different executed turnover events')
+    turnover = old_turnover + new_event
+    if _semantic_events(turnover) != [*old_events, formal_events[-1]]:
+        raise ValueError('Dec 11 exact prefix review must preserve parent turnover and append the original new event')
+    review = dict(schema='member_exact_dec11_prefix_review_v1', target=target, hashes=hashes, changes=changes,
+                  turnover_change=reviewed_cost_change, recovered_turnover_sha256=sha(turnover),
+                  parent_artifact_id=16262010081, source_run_id=48783951996, formal_resume_artifact_id=16530469283)
+    return review, derived, turnover
+
+
 def _read_package(path, handoff):
     document = handoff.verify(path)
     payload = {role: handoff.read_bound(document, role) for role in ROLES}
@@ -556,10 +622,12 @@ def validate_recovery_payload(checkpoint, payload_bytes):
         raise ValueError('Recovery source clock is future or predates its actual close')
     if proof.get('historical_rewrite') is not False or proof.get('SMTP') is not False:
         raise ValueError('Recovery proof does not preserve no-rewrite/no-send boundaries')
-    current_doc = json.loads(_unblob(parent['checkpoint']))
+    parent_checkpoint = _unblob(parent['checkpoint'])
+    formal_checkpoint = _unblob(formal['checkpoint'])
+    current_doc = json.loads(parent_checkpoint)
     if runtime==DEC10_FORMAL_PRODUCER and current_doc.get('as_of_date')!='2026-12-09':
         raise ValueError('B703 recovery proof requires the confirmed Dec 9 parent')
-    candidate = json.loads(_unblob(formal['checkpoint']))
+    candidate = json.loads(formal_checkpoint)
     old_payload = {key: _unblob(parent[key]) for key in ROLES}
     formal_payload = {key: _unblob(formal[key]) for key in ROLES}
     old_period, old_rows, _ = _package(current_doc, old_payload)
@@ -601,10 +669,19 @@ def validate_recovery_payload(checkpoint, payload_bytes):
     records = {row['date']: row for row in proof['precision_records']}
     if len(records) != len(proof['precision_records']):
         raise ValueError('Recovery precision witness duplicate')
-    used = _compare_prefix(old_rows, new_rows, records)
-    if sorted(used) != proof['used_precision_dates']:
-        raise ValueError('Recovery precision witness use differs')
-    derived = _append(old_payload['history'], new_rows[len(old_rows):])
+    manifest_raw = _unblob(formal['manifest'])
+    recovered_turnover = formal_payload['turnover']
+    if DEC11_PREFIX_REVIEW in proof:
+        review, derived, recovered_turnover = _dec11_prefix_review(
+            target, parent_checkpoint, old_payload['history'], formal_checkpoint, formal_payload['history'],
+            manifest_raw, old_payload['turnover'], formal_payload['turnover'], old_rows, new_rows)
+        if proof[DEC11_PREFIX_REVIEW] != review or proof['precision_records'] or proof['used_precision_dates']:
+            raise ValueError('Recovery Dec 11 exact prefix review facts differ')
+    else:
+        used = _compare_prefix(old_rows, new_rows, records)
+        if sorted(used) != proof['used_precision_dates']:
+            raise ValueError('Recovery precision witness use differs')
+        derived = _append(old_payload['history'], new_rows[len(old_rows):])
     if (sha(derived) != proof['recovered_history_sha256'] or proof['recovered_history_bytes'] != len(derived)
             or not payload_bytes['history'].startswith(derived) or checkpoint['as_of_date'] < target):
         raise ValueError('Recovery changed its earned history prefix')
@@ -616,15 +693,15 @@ def validate_recovery_payload(checkpoint, payload_bytes):
     actual_period = {key: value for key, value in period.items() if key not in (KEY, BRIDGE)}
     if actual_period != expected_period:
         raise ValueError('Recovery changed the formal executed-member period')
-    old_events, new_events = _semantic_events(old_payload['turnover']), _semantic_events(formal_payload['turnover'])
+    old_events, new_events = _semantic_events(old_payload['turnover']), _semantic_events(recovered_turnover)
     old_day = current_doc['as_of_date']
     _preserved_turnover(old_events, new_events, old_day, calendar)
     actual_new_r = sorted({row['rebalance_date'] for row in new_events if old_day < row['rebalance_date'] <= target})
     if actual_new_r != rebalances or any(row['rebalance_date'] > target for row in new_events):
         raise ValueError('Recovery formal turnover omits a native period')
-    if payload_bytes['turnover'] != formal_payload['turnover']:
-        raise ValueError('Recovery current turnover differs from complete formal candidate')
-    manifest_raw = _unblob(formal['manifest']); manifest = json.loads(manifest_raw)
+    if payload_bytes['turnover'] != recovered_turnover:
+        raise ValueError('Recovery current turnover differs from its verified source')
+    manifest = json.loads(manifest_raw)
     if (manifest.get('ok') is not True or manifest.get('status') != 'complete'
             or manifest.get('scope') != 'whole_workspace_delivery' or manifest.get('expected_date') != target or manifest.get('release_sha') != runtime
             or new_period['source_manifest_sha256'] != sha(manifest_raw)):
@@ -701,7 +778,10 @@ def validate_recovery_payload(checkpoint, payload_bytes):
     return dict(target=target, parent=current_doc['as_of_date'], sessions=suffix, rebalance_sessions=rebalances)
 
 
-def build(root, current_checkpoint, candidate_path, target, out, hedge_precision_witness=None):
+def build(root, current_checkpoint, candidate_path, target, out, hedge_precision_witness=None, *,
+          exact_dec11_prefix_review=False):
+    if exact_dec11_prefix_review and hedge_precision_witness is not None:
+        raise ValueError('The Dec 11 exact prefix review and the ordinary precision witness are mutually exclusive')
     root = Path(root).resolve(); out = Path(out).resolve(); target = _day(target)
     _runtime(root)
     _latest(root, target)
@@ -733,11 +813,20 @@ def build(root, current_checkpoint, candidate_path, target, out, hedge_precision
             if day in records and records[day] != item:
                 raise ValueError('Recovery precision witness revises an existing source')
             records[day] = item
-    used = _compare_prefix(old_rows, formal_rows, records)
-    history = _append(old_payload['history'], formal_rows[len(old_rows):])
+    parent_checkpoint = Path(current_checkpoint).read_bytes()
+    formal_checkpoint = Path(candidate_path).read_bytes()
+    recovered_turnover = candidate_payload['turnover']
+    if exact_dec11_prefix_review:
+        review, history, recovered_turnover = _dec11_prefix_review(
+            target, parent_checkpoint, old_payload['history'], formal_checkpoint, candidate_payload['history'],
+            manifest_raw, old_payload['turnover'], candidate_payload['turnover'], old_rows, formal_rows)
+        used = set()
+    else:
+        used = _compare_prefix(old_rows, formal_rows, records)
+        history = _append(old_payload['history'], formal_rows[len(old_rows):])
     import pandas as pd
     frame = pd.read_csv(io.BytesIO(history)).set_index('date'); frame.index = pd.to_datetime(frame.index)
-    turnover = pd.read_csv(io.BytesIO(candidate_payload['turnover']))
+    turnover = pd.read_csv(io.BytesIO(recovered_turnover))
     old_frame = pd.read_csv(io.BytesIO(old_payload['history'])).set_index('date'); old_frame.index = pd.to_datetime(old_frame.index)
     old_turnover = pd.read_csv(io.BytesIO(old_payload['turnover']))
     old_states = json.loads(old_payload['version_state'])['versions']
@@ -773,19 +862,21 @@ def build(root, current_checkpoint, candidate_path, target, out, hedge_precision
     proof = dict(schema=SCHEMA, controller=CONTROLLER, controller_identity=identity, target=target,
         calendar_sessions=calendar, sessions=[d for d in calendar if current['as_of_date'] < d <= target],
         rebalance_sessions=[d for d in _rebalances(calendar) if current['as_of_date'] < d <= target],
-        parent=dict(checkpoint=_blob(Path(current_checkpoint).read_bytes()), **{k: _blob(v) for k, v in old_payload.items()}),
-        formal=dict(checkpoint=_blob(Path(candidate_path).read_bytes()), manifest=_blob(manifest_raw),
+        parent=dict(checkpoint=_blob(parent_checkpoint), **{k: _blob(v) for k, v in old_payload.items()}),
+        formal=dict(checkpoint=_blob(formal_checkpoint), manifest=_blob(manifest_raw),
                     exports={name: _blob(raw) for name, raw in exports.items()}, **{k: _blob(v) for k, v in candidate_payload.items()}),
         precision_records=[records[d] for d in sorted(used)], used_precision_dates=sorted(used),
         recovered_history_sha256=sha(history), recovered_history_bytes=len(history), derived_state=_blob(state_raw), native_signal_csv=native_csv,
         verified_at=datetime.now(timezone.utc).isoformat(), historical_rewrite=False, SMTP=False)
+    if exact_dec11_prefix_review:
+        proof[DEC11_PREFIX_REVIEW] = review
     if len(encode(proof)) > MAX_PROOF:
         raise ValueError('Recovery proof exceeds its explicit small-checkpoint budget')
     period = copy.deepcopy(formal_period)
     if BRIDGE in old_period:
         period[BRIDGE] = copy.deepcopy(old_period[BRIDGE])
     period[KEY] = proof
-    payload = dict(candidate_payload, period=encode(period), history=history, version_state=state_raw)
+    payload = dict(candidate_payload, period=encode(period), history=history, turnover=recovered_turnover, version_state=state_raw)
     metadata = dict(as_of_date=target, next_trade_date=candidate['next_trade_date'], strategy_sha=candidate['strategy_sha'],
         period_status='current', handoff_mode=MODE, handoff_from=old_period['package_id'], recovery_controller=identity)
     names = dict(period='period.json', history='history.csv', turnover='turnover.csv', version_state='version_state.json', prices='member_prices.json')
@@ -805,14 +896,19 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--current-checkpoint', type=Path)
     parser.add_argument('--candidate', type=Path)
-    parser.add_argument('--hedge-precision-witness', type=Path)
+    precision = parser.add_mutually_exclusive_group()
+    precision.add_argument('--hedge-precision-witness', type=Path)
+    precision.add_argument('--exact-dec11-prefix-review', action='store_true')
     args = parser.parse_args(argv)
     if args.action == 'bootstrap':
+        if args.exact_dec11_prefix_review:
+            parser.error('--exact-dec11-prefix-review only applies to recover')
         result = bootstrap_formal_candidate(args.root, args.target, args.out)
     else:
         if args.current_checkpoint is None or args.candidate is None:
             parser.error('recover needs --current-checkpoint and --candidate')
-        result = build(args.root, args.current_checkpoint, args.candidate, args.target, args.out, args.hedge_precision_witness)
+        result = build(args.root, args.current_checkpoint, args.candidate, args.target, args.out, args.hedge_precision_witness,
+                       exact_dec11_prefix_review=args.exact_dec11_prefix_review)
     print(json.dumps({k: v for k, v in result.items() if k != '_directory'}, ensure_ascii=False))
     return 0
 

@@ -440,6 +440,52 @@ def recover(*,root,runtime_sha,not_after,bundle,receipt,token,fallback_url=None,
         raise RecoveryError(failure['error_code']) from None
 
 
+def recover_dec11_packed_nav(*, root, runtime_sha, not_after, bundle, receipt, token):
+    from microcap_dec11_packed_nav import (
+        ARCHIVE_SHA, ARTIFACT_BYTES, ARTIFACT_ID, ARTIFACT_SHA, CONSUMER,
+        DATE, MANIFEST_SHA, SOURCE_HEAD, RUN_ID, checked_source, unpack,
+    )
+
+    root, bundle, receipt = map(lambda path: Path(path).resolve(), (root, bundle, receipt))
+    if runtime_sha != CONSUMER or not_after != DATE:
+        raise RecoveryError('packed_nav_requires_exact_dec11_runtime_and_session')
+    if (receipt == bundle or bundle.exists() or receipt.exists()
+            or bundle.is_relative_to(root) or receipt.is_relative_to(root)
+            or root.is_relative_to(bundle) or root.is_relative_to(receipt)):
+        raise RecoveryError('packed_nav_requires_new_external_evidence_paths')
+    actual = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+    if actual != CONSUMER:
+        raise RecoveryError('checkout_differs_from_exact_runtime')
+    work = Path(tempfile.mkdtemp(prefix='scoped-whole-recovery-', dir=bundle.parent))
+    outer = work / 'dec11-original-continuation.zip'
+    timings = {}
+    receipt_context = dict(runtime_sha=runtime_sha, repository=REPOSITORY,
+        source='exact_dec11_checked_archive_from_original_seal', source_run=RUN_ID,
+        artifact_id=ARTIFACT_ID, producer_head_sha=SOURCE_HEAD, seal_manifest_sha256=MANIFEST_SHA,
+        fallback_used=False, work_directory=str(work), timings_seconds=timings)
+    try:
+        with elapsed(timings, 'archive_metadata_lookup'):
+            download = checked_source(api_json, token)
+        with elapsed(timings, 'artifact_transfer_and_outer_verification'):
+            transport = stream_download(api_request(download, token), outer,
+                expected_sha=ARTIFACT_SHA, expected_bytes=ARTIFACT_BYTES)
+        with elapsed(timings, 'exact_seal_and_pack_receipt'):
+            staged = work / 'checked-inner.zip'
+            unpack(outer, staged)
+            os.replace(staged, bundle)
+        with elapsed(timings, 'native_restore_total'):
+            restored = restore_bundle(root, bundle, runtime_sha, not_after, work,
+                expected=(ARCHIVE_SHA, DATE), verify_installed_files=True, exact_native_release=True)
+        result = dict(receipt_context, **transport, **restored, status='scoped_whole_restore_verified')
+        atomic(receipt, encode(result))
+        return result
+    except Exception as exc:
+        failure = dict(receipt_context, status='failed', restored=False,
+                       error_code=str(exc) if isinstance(exc, (RecoveryError, ValueError)) else type(exc).__name__)
+        atomic(receipt, encode(failure))
+        raise RecoveryError(failure['error_code']) from None
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ('root','bundle','receipt'):parser.add_argument('--'+name,type=Path,required=True)
@@ -449,6 +495,7 @@ def main():
     parser.add_argument('--expected-bundle-sha256');parser.add_argument('--expected-archive-date')
     parser.add_argument('--exact-release-date')
     parser.add_argument('--minimum-release-date')
+    parser.add_argument('--dec11-packed-nav-acceptance', action='store_true')
     parser.add_argument('--private-source-seed', action='store_true',
                         help='Allow the private source job to read only the fixed public release seed')
     parser.add_argument('--verify-installed-files',action='store_true',
@@ -461,13 +508,29 @@ def main():
         parser.error('The private source caller requires an exact dated release and installed-file verification')
     if caller != REPOSITORY and not args.private_source_seed:
         parser.error('Scoped recovery is limited to its exact repository')
+    if args.dec11_packed_nav_acceptance:
+        from microcap_dec11_packed_nav import DISPATCH_KEY
+
+        if (caller != REPOSITORY or not args.verify_installed_files
+                or os.environ.get('DISPATCH_KEY') != DISPATCH_KEY
+                or os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+                or any((args.fallback_url, args.fallback_sha256, args.require_artifact, args.artifact_id,
+                        args.expected_bundle_sha256, args.expected_archive_date, args.exact_release_date,
+                        args.minimum_release_date, args.private_source_seed))):
+            parser.error('Packed NAV acceptance requires its original workflow key and independent file verification')
     try:
-        report=recover(root=args.root,runtime_sha=args.runtime_sha,not_after=args.not_after_date,bundle=args.bundle,
-                       receipt=args.receipt,token=os.environ.get('GITHUB_TOKEN',''),fallback_url=args.fallback_url,
-                       fallback_sha256=args.fallback_sha256,require_artifact=args.require_artifact,
-                       artifact_id=args.artifact_id,expected_bundle_sha256=args.expected_bundle_sha256,
-                       expected_archive_date=args.expected_archive_date,
-                       verify_installed_files=args.verify_installed_files,exact_release_date=args.exact_release_date, minimum_release_date=args.minimum_release_date)
+        if args.dec11_packed_nav_acceptance:
+            report = recover_dec11_packed_nav(root=args.root, runtime_sha=args.runtime_sha,
+                not_after=args.not_after_date, bundle=args.bundle, receipt=args.receipt,
+                token=os.environ.get('GITHUB_TOKEN', ''))
+        else:
+            report=recover(root=args.root,runtime_sha=args.runtime_sha,not_after=args.not_after_date,bundle=args.bundle,
+                           receipt=args.receipt,token=os.environ.get('GITHUB_TOKEN',''),fallback_url=args.fallback_url,
+                           fallback_sha256=args.fallback_sha256,require_artifact=args.require_artifact,
+                           artifact_id=args.artifact_id,expected_bundle_sha256=args.expected_bundle_sha256,
+                           expected_archive_date=args.expected_archive_date,
+                           verify_installed_files=args.verify_installed_files,exact_release_date=args.exact_release_date,
+                           minimum_release_date=args.minimum_release_date)
     except Exception as exc:
         print(json.dumps(dict(restored=False,error_code=str(exc) if isinstance(exc,RecoveryError) else type(exc).__name__)))
         return 1
