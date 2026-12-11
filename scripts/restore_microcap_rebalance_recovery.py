@@ -320,14 +320,22 @@ def discover(token, runtime_sha, *, current_run_id=None, phases=None, excluded_a
 
 
 def recover(*, runtime_sha, producer_sha, not_after, out, token, current_run_id=None, orphan_only=False):
+    from microcap_dec10_recovery_contract import CONSUMER, PRODUCER, NEXT_SESSION
+
     out = Path(out).resolve()
     if out.exists():
         raise RecoveryError('preserve_existing_recovery_destination')
+    # On the dated recovery, a timed-out attempt can publish a newer boundary
+    # without publishing its attempted state. Keep the earlier sealed source state.
+    prefer_state = (runtime_sha, producer_sha, not_after) == (CONSUMER, PRODUCER, NEXT_SESSION)
     excluded = set()
     for _ in range(10000):
         item = discover(token, runtime_sha, current_run_id=current_run_id,
-                        phases={'state'} if orphan_only else None,
+                        phases={'state'} if orphan_only or prefer_state else None,
                         excluded_artifact_ids=excluded)
+        if item is None and prefer_state and not orphan_only:
+            item = discover(token, runtime_sha, current_run_id=current_run_id,
+                            phases={'boundaries'}, excluded_artifact_ids=excluded)
         if item is None:
             if not orphan_only:
                 from microcap_completed_prepare_recovery import recover as recover_completed_prepare

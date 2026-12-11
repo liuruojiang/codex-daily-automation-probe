@@ -16,6 +16,32 @@ from prepare_microcap_local import encode, writer_lock
 RUNTIME, PRODUCER, AUTO = 'a' * 40, 'b' * 40, 'c' * 40
 
 
+@pytest.mark.parametrize('has_state', [True, False])
+def test_dated_recovery_prefers_complete_state_over_a_new_boundary(tmp_path, monkeypatch, has_state):
+    from microcap_dec10_recovery_contract import CONSUMER, PRODUCER, NEXT_SESSION
+
+    calls = []
+    older_state = dict(id=1, phase='state')
+    newer_boundary = dict(id=2, phase='boundaries')
+
+    def discover(token, runtime, *, phases, **kwargs):
+        assert runtime == CONSUMER
+        calls.append(phases)
+        if phases == {'state'}:
+            return older_state if has_state else None
+        return newer_boundary
+
+    def recover_candidate(*, item, **kwargs):
+        return {'artifact_id': item['id']}
+
+    monkeypatch.setattr(m, 'discover', discover)
+    monkeypatch.setattr(m, '_recover_candidate', recover_candidate)
+    receipt = m.recover(runtime_sha=CONSUMER,producer_sha=PRODUCER,not_after=NEXT_SESSION,
+                        out=tmp_path/'out',token='fixture')
+    assert receipt['artifact_id'] == (1 if has_state else 2)
+    assert calls == ([{'state'}] if has_state else [{'state'}, {'boundaries'}])
+
+
 def put(root, name, value):
     path = root / name; path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(value if isinstance(value, bytes) else encode(value))

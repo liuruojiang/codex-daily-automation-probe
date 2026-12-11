@@ -214,7 +214,9 @@ jobs:
   scoped:
     if: inputs.task != 'maintenance' && inputs.task != 'source_notice_readback' && inputs.task != 'source_prepare'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # The dated original recovery includes baseline restore, native refresh,
+    # independent check, verified archive packing and publication in one job.
+    timeout-minutes: 180
     env:
       TZ: Asia/Shanghai
       PYTHONDONTWRITEBYTECODE: '1'
