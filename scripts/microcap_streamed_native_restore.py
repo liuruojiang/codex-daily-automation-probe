@@ -10,6 +10,10 @@ from datetime import datetime, timezone
 from time import perf_counter
 from zipfile import ZipFile
 
+from microcap_embedded_release_sources import (
+    record_embedded_sources, verify_embedded_delivery_inputs, verify_embedded_sources,
+)
+
 
 def file_path(path):
     """Keep the checked path identity while allowing long Windows I/O paths."""
@@ -31,10 +35,10 @@ def staging_directory(parent):
 class StagingArchive:
     """Tee the native ZIP validator's member reads into a private directory."""
 
-    def __init__(self, archive, stage, trusted_source):
+    def __init__(self, archive, stage, trusted_sources):
         self.archive = archive
         self.stage = stage
-        self.trusted_source = trusted_source
+        self.trusted_sources = trusted_sources
 
     def namelist(self):
         return self.archive.namelist()
@@ -50,7 +54,7 @@ class StagingArchive:
     @contextmanager
     def open(self, info, mode):
         with self.archive.open(info, mode) as source:
-            if info.filename == self.trusted_source:
+            if info.filename in self.trusted_sources:
                 yield source
             else:
                 target = file_path(self.stage / info.filename)
@@ -70,35 +74,25 @@ class StagedMember:
         return block
 
 
-def stage_payload(native, bundle, stage, receiver, reviewed_name, reviewed_sha, receipt):
+def stage_payload(native, bundle, stage, receiver, receipt):
     state = native.state
     with ZipFile(bundle) as archive:
-        archived = set(archive.namelist())
-        reviewed = reviewed_name if reviewed_name in native.SOURCE_FILES and reviewed_name in archived else None
+        proofs = verify_embedded_sources(native, archive, receiver)
         for info in archive.infolist():
             name = info.filename
-            if info.is_dir() or name in (state.MANIFEST_NAME, reviewed):
+            if info.is_dir() or name == state.MANIFEST_NAME or name in proofs:
                 continue
             native_path = state._repo_path(name)
             if (name in native.SOURCE_FILES or native_path.as_posix() != name
                     or native_path.parts[0] not in ('outputs', '.microcap_index_cache')
                     or ':' in name or '\\' in name or name.startswith('/')):
                 raise ValueError(f'Unexpected delivery payload path: {name}')
-        if reviewed:
-            authority = file_path(receiver / reviewed).read_bytes()
-            digest = hashlib.sha256(authority).hexdigest()
-            if digest != reviewed_sha or archive.read(reviewed) != authority:
-                raise ValueError('Embedded reviewed issuer notice differs from the exact release authority')
-        # Native checks the original inventory, ZIP CRC and SHA-256 for every
-        # member. Each data stream reaches its staged file during that check.
-        manifest = state._verify_bundle_manifest(StagingArchive(archive, stage, reviewed))
+        # Native checks original inventory, ZIP CRC and every member SHA-256.
+        manifest = state._verify_bundle_manifest(StagingArchive(archive, stage, proofs))
     incoming = json.loads((stage / native.delivery.MANIFEST).read_bytes())
-    if reviewed:
-        if incoming.get('inputs', {}).get(reviewed) != hashlib.sha256(authority.replace(b'\r\n', b'\n')).hexdigest():
-            raise ValueError('Original delivery does not bind the reviewed issuer notice')
-        receipt.update(source_path=reviewed, source_sha256=digest,
-                       original_archive_preserved=True, delivered_data_manifest_unchanged=True)
-    files = {entry['path']: entry['sha256'] for entry in manifest['files'] if entry['path'] != reviewed}
+    verify_embedded_delivery_inputs(incoming, proofs)
+    record_embedded_sources(receipt, proofs)
+    files = {entry['path']: entry['sha256'] for entry in manifest['files'] if entry['path'] not in proofs}
     return files, incoming, manifest.get('validation')
 
 
@@ -122,7 +116,7 @@ def verify_installed_bytes(state, receiver, expected):
             raise ValueError(f'Installed payload hash mismatch: {name}')
 
 
-def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, receipt, *,
+def restore(native, receiver, bundle, expected, receipt, *,
             verify_installed_files=False):
     delivery = native.delivery
     native._validate_no_date_rollback(receiver, expected)
@@ -139,7 +133,7 @@ def restore(native, receiver, bundle, expected, reviewed_name, reviewed_sha, rec
             stage = Path(scratch) / 'workspace'
             stage.mkdir()
             files, incoming, validation = stage_payload(
-                native, bundle, stage, receiver, reviewed_name, reviewed_sha, receipt)
+                native, bundle, stage, receiver, receipt)
             local = delivery.inspect_outputs(receiver, expected)
             try:
                 saved_local = json.loads((receiver / delivery.MANIFEST).read_bytes())

@@ -18,6 +18,11 @@ import sys
 import tempfile
 import zipfile
 
+from microcap_embedded_release_sources import (
+    record_embedded_sources, verify_embedded_delivery_inputs, verify_embedded_sources,
+    verify_sources_remained_unchanged,
+)
+
 
 CHILD = r'''
 import json,sys
@@ -119,44 +124,26 @@ def _source_identity(receiver, stage, names):
     return result
 
 
-REVIEWED_FORWARD_DELISTING = 'data/reviewed_forward_delisting/002731-SZSE-2026-124.pdf'
-REVIEWED_FORWARD_DELISTING_SHA256 = '26788d351ebfd99bd32b4df65aeaa00f2b528cb5e975ad40b420106a78daaac3'
-
-
 @contextmanager
 def _release_source_transport(native, receiver, bundle, evidence, receipt):
-    # The archive carries one reviewed source file as part of the native
-    # observation closure. Supply that file from the verified receiver checkout
-    # so the original native restore can keep its data-only write boundary.
-    name = REVIEWED_FORWARD_DELISTING
-    if name not in native.SOURCE_FILES:
-        yield bundle
-        return
     with zipfile.ZipFile(bundle) as original:
-        if name not in original.namelist():
+        proofs = verify_embedded_sources(native, original, receiver)
+        if not proofs:
             yield bundle
             return
-        authority = _local_file(receiver, name).read_bytes()
-        digest = hashlib.sha256(authority).hexdigest()
-        if digest != REVIEWED_FORWARD_DELISTING_SHA256 or original.read(name) != authority:
-            raise ValueError('Embedded reviewed issuer notice differs from the exact release authority')
-        delivery = json.loads(original.read(native.delivery.MANIFEST))
-        authority_contract = hashlib.sha256(authority.replace(b'\r\n', b'\n')).hexdigest()
-        if delivery.get('inputs', {}).get(name) != authority_contract:
-            raise ValueError('Original delivery does not bind the reviewed issuer notice')
         manifest = native.state._verify_bundle_manifest(original)
-        manifest['files'] = [entry for entry in manifest['files'] if entry['path'] != name]
+        verify_embedded_delivery_inputs(json.loads(original.read(native.delivery.MANIFEST)), proofs)
+        manifest['files'] = [entry for entry in manifest['files'] if entry['path'] not in proofs]
         with tempfile.TemporaryDirectory(prefix='native-data-only-', dir=evidence) as private:
             payload = Path(private) / 'verified-data-only.zip'
             with zipfile.ZipFile(payload, 'x', zipfile.ZIP_DEFLATED, compresslevel=1) as checked:
                 for item in original.infolist():
-                    if item.is_dir() or item.filename in (name, native.state.MANIFEST_NAME):
+                    if item.is_dir() or item.filename == native.state.MANIFEST_NAME or item.filename in proofs:
                         continue
                     with original.open(item) as src, checked.open(item.filename, 'w') as dst:
                         shutil.copyfileobj(src, dst, 1024 * 1024)
                 checked.writestr(native.state.MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False))
-            receipt.update(source_path=name, source_sha256=digest,
-                           original_archive_preserved=True, delivered_data_manifest_unchanged=True)
+            record_embedded_sources(receipt, proofs)
             yield payload
 
 
@@ -224,15 +211,13 @@ def restore_isolated(receiver, bundle, expected, evidence, *, streaming=False, v
     try:
         if streaming:
             from microcap_streamed_native_restore import restore
-            report = restore(native, receiver, Path(bundle), expected,
-                             REVIEWED_FORWARD_DELISTING, REVIEWED_FORWARD_DELISTING_SHA256, transport,
+            report = restore(native, receiver, Path(bundle), expected, transport,
                              verify_installed_files=verify_installed_files)
         else:
             with _release_source_transport(native, receiver, Path(bundle), evidence, transport) as payload:
                 report = native.restore(receiver, payload, expected)
         if transport:
-            if _sha(_local_file(receiver, transport['source_path'])) != transport['source_sha256']:
-                raise ValueError('Reviewed release source changed during native restore')
+            verify_sources_remained_unchanged(receiver, transport['sources'])
             report['reviewed_release_source_transport'] = transport
         return report
     finally:

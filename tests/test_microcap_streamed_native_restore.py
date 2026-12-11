@@ -2,6 +2,7 @@ from collections import Counter
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -13,6 +14,7 @@ import microcap_streamed_native_restore as streamed
 
 
 REVIEW = 'data/reviewed.pdf'
+ADDITIONAL = 'data/reviewed.json'
 DELIVERY = 'outputs/top100_delivery_manifest.json'
 MANIFEST = 'native-integrity.json'
 PAYLOAD = '.microcap_index_cache/000001.csv'
@@ -21,13 +23,22 @@ PAYLOAD = '.microcap_index_cache/000001.csv'
 @pytest.fixture
 def archive_case(tmp_path):
     authority = b'reviewed source\r\n'
-    delivery = {'inputs': {REVIEW: sha256(authority.replace(b'\r\n', b'\n')).hexdigest()}}
+    additional = b'{"approved":true}\n'
+    sources = {REVIEW: authority, ADDITIONAL: additional}
+    delivery = {'inputs': {name: sha256(raw.replace(b'\r\n', b'\n')).hexdigest()
+                           for name, raw in sources.items()}}
     receiver, stage = tmp_path / 'receiver', tmp_path / 'stage'
     (receiver / 'data').mkdir(parents=True)
-    (receiver / REVIEW).write_bytes(authority)
+    for name, raw in sources.items():
+        (receiver / name).write_bytes(raw)
+    subprocess.run(['git', 'init', '-q', str(receiver)], check=True)
+    subprocess.run(['git', '-C', str(receiver), '-c', 'core.autocrlf=false', 'add', '--', *sources], check=True)
+    subprocess.run(['git', '-C', str(receiver), '-c', 'user.name=Test', '-c',
+                    'user.email=test@example.invalid', 'commit', '-qm', 'Approved sources'], check=True)
+    (receiver / ADDITIONAL).write_bytes(additional.replace(b'\n', b'\r\n'))
     stage.mkdir()
     archive = tmp_path / 'original.zip'
-    files = {REVIEW: authority, DELIVERY: json.dumps(delivery).encode(), PAYLOAD: b'date,close\n2026-11-26,11\n'}
+    files = {**sources, DELIVERY: json.dumps(delivery).encode(), PAYLOAD: b'date,close\n2026-11-26,11\n'}
 
     def create(changes=None):
         expected = {'files': [{'path': name, 'sha256': sha256(raw).hexdigest()} for name, raw in files.items()]}
@@ -48,11 +59,11 @@ def archive_case(tmp_path):
         assert json.loads(zipfile.read(DELIVERY)) == delivery
         return manifest
 
-    native = SimpleNamespace(SOURCE_FILES=[REVIEW], delivery=SimpleNamespace(MANIFEST=DELIVERY),
+    native = SimpleNamespace(SOURCE_FILES=[REVIEW, ADDITIONAL], delivery=SimpleNamespace(MANIFEST=DELIVERY),
                              state=SimpleNamespace(MANIFEST_NAME=MANIFEST, _repo_path=Path,
                                                    _verify_bundle_manifest=verify))
     receipt = {}
-    return create, files, receipt, (native, archive, stage, receiver, REVIEW, sha256(authority).hexdigest(), receipt)
+    return create, files, receipt, (native, archive, stage, receiver, receipt)
 
 
 def test_zip_payload_is_decoded_once_and_source_remains_external(archive_case, monkeypatch):
@@ -72,6 +83,9 @@ def test_zip_payload_is_decoded_once_and_source_remains_external(archive_case, m
     assert opened[DELIVERY] == opened[PAYLOAD] == 1
     assert (stage / PAYLOAD).read_bytes() == files[PAYLOAD]
     assert not (stage / REVIEW).exists() and (receiver / REVIEW).read_bytes() == files[REVIEW]
+    assert not (stage / ADDITIONAL).exists()
+    assert (receiver / ADDITIONAL).read_bytes() == files[ADDITIONAL].replace(b'\n', b'\r\n')
+    assert set(receipt['sources']) == {REVIEW, ADDITIONAL}
     assert receipt['original_archive_preserved'] is True
 
 
@@ -121,7 +135,7 @@ def test_staged_ancestry_hides_receiver_cache(tmp_path, monkeypatch):
 
     monkeypatch.setattr(streamed, 'stage_payload', inspect_layout)
     with pytest.raises(ValueError, match='staged isolation'):
-        streamed.restore(native, receiver, tmp_path / 'archive.zip', '2026-11-26', REVIEW, '', {})
+        streamed.restore(native, receiver, tmp_path / 'archive.zip', '2026-11-26', {})
     assert not (receiver / native.delivery.LOCK).exists()
 
 
@@ -144,3 +158,11 @@ def test_installed_readback_checks_archive_and_trusted_source(tmp_path):
     (receiver / PAYLOAD).unlink()
     with pytest.raises(ValueError, match='Installed payload hash mismatch'):
         streamed.verify_installed_bytes(state, receiver, expected)
+
+
+def test_receiver_must_still_match_its_approved_git_bytes(archive_case):
+    create, _, _, args = archive_case
+    create()
+    (args[3] / REVIEW).write_bytes(b'foreign checkout source')
+    with pytest.raises(ValueError, match='Checked-out source differs'):
+        streamed.stage_payload(*args)

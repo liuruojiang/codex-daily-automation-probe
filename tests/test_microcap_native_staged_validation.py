@@ -3,6 +3,7 @@ from datetime import date
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
 import sys
 import types
 from zipfile import ZipFile
@@ -55,6 +56,8 @@ def inspect_outputs(root,expected,*,new_generation=False):
 @pytest.fixture
 def native_fixture(tmp_path,monkeypatch):
     receiver,stage=tmp_path/'receiver',tmp_path/'staged'
+    with ZipFile(tmp_path/'original.zip', 'x'):
+        pass
     for root in (receiver,stage):
         (root/'scripts').mkdir(parents=True)
         (root/'microcap_top100_mom16_biweekly_live_v2_0.py').write_text(VERSION,encoding='utf-8')
@@ -143,25 +146,34 @@ def test_child_exception_retains_native_stderr_and_never_returns_success(native_
 @pytest.mark.parametrize('changed', [False, True])
 def test_embedded_reviewed_source_is_bound_to_the_receiver_and_never_written(native_fixture, tmp_path, monkeypatch, changed):
     receiver, stage, native, _, _ = native_fixture
-    name = isolation.REVIEWED_FORWARD_DELISTING
+    name = 'data/reviewed_forward_delisting/002731-SZSE-2026-124.pdf'
+    second = 'data/reviewed_scoped_st_boundary/notice.json'
     approved = b'approved fixture source\r\n'
+    sources = {name: approved, second: b'{"approved":true}\n'}
     for root in (receiver, stage):
-        source = root / name
-        source.parent.mkdir(parents=True)
-        source.write_bytes(approved)
-    native.SOURCE_FILES.append(name)
-    monkeypatch.setattr(isolation, 'REVIEWED_FORWARD_DELISTING_SHA256', sha256(approved).hexdigest())
+        for path, raw in sources.items():
+            source = root / path
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(raw)
+    native.SOURCE_FILES.extend(sources)
+    subprocess.run(['git', 'init', '-q', str(receiver)], check=True)
+    subprocess.run(['git', '-C', str(receiver), '-c', 'core.autocrlf=false', 'add', '--', *sources], check=True)
+    subprocess.run(['git', '-C', str(receiver), '-c', 'user.name=Test', '-c',
+                    'user.email=test@example.invalid', 'commit', '-qm', 'Approved sources'], check=True)
     native.delivery.MANIFEST = 'outputs/top100_delivery_manifest.json'
     native.state.MANIFEST_NAME = 'native-integrity.json'
+    native.state._repo_path = Path
     native.state._verify_bundle_manifest = lambda archive: json.loads(archive.read(native.state.MANIFEST_NAME))
     bundle = tmp_path / 'original.zip'
-    entries = {name: (b'conflicting fixture' if changed else approved),
-               'outputs/validated.csv': b'unchanged economics',
+    entries = {**sources, 'outputs/validated.csv': b'unchanged economics',
                native.delivery.MANIFEST: json.dumps({'inputs': {
-                   name: sha256(approved.replace(b'\r\n', b'\n')).hexdigest()}}).encode()}
+                   path: sha256(raw.replace(b'\r\n', b'\n')).hexdigest()
+                   for path, raw in sources.items()}}).encode()}
+    if changed:
+        entries[name] = b'conflicting fixture'
     integrity = {'files': [{'path': item, 'sha256': sha256(body).hexdigest(), 'bytes': len(body)}
                            for item, body in entries.items()]}
-    with ZipFile(bundle, 'x') as archive:
+    with ZipFile(bundle, 'w') as archive:
         for item, body in entries.items():
             archive.writestr(item, body)
         archive.writestr(native.state.MANIFEST_NAME, json.dumps(integrity))
@@ -171,12 +183,12 @@ def test_embedded_reviewed_source_is_bound_to_the_receiver_and_never_written(nat
     def verify_transport(root, payload, expected):
         assert payload != bundle
         with ZipFile(payload) as archive:
-            assert name not in archive.namelist()
-            expected_paths = set(entries) - {name}
+            assert set(sources).isdisjoint(archive.namelist())
+            expected_paths = set(entries) - set(sources)
             assert set(archive.namelist()) == expected_paths | {native.state.MANIFEST_NAME}
             assert all(archive.read(item) == entries[item] for item in expected_paths)
             filtered = json.loads(archive.read(native.state.MANIFEST_NAME))
-            assert filtered['files'] == [entry for entry in integrity['files'] if entry['path'] != name]
+            assert filtered['files'] == [entry for entry in integrity['files'] if entry['path'] not in sources]
         return original_restore(root, payload, expected)
 
     native.restore = verify_transport
