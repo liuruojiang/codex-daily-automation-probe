@@ -1,14 +1,14 @@
 name: Dec 10 Microcap sealed-stage continuation
 on:
   push:
-    branches: [codex/microcap-dec10-sealed-stage-continuation]
+    branches: [dot/dec10-microcap-selection-exact-diagnostics]
     paths: [.github/workflows/microcap-d10-reviewed-compute.yml]
 permissions:
   contents: read
   actions: read
 jobs:
   compute:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Resume Dec 10 Microcap with the exact remaining source objects'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Continue the Dec 10 solver with a bounded native failure receipt'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -191,8 +191,52 @@ jobs:
           }
       - name: Calculate fixed-date candidate with original native archive solver
         run: |
+          set +e
           python -B scoped-consumer/scripts/top100_delivery.py evaluate-archive --expected-date "$TARGET" \
-            --candidate-sha "$CONSUMER" --scoped-config "$PWD/scoped-prepare/consumer-config.json" > "$RUNNER_TEMP/dec10-candidate-run.json"
+            --candidate-sha "$CONSUMER" --scoped-config "$PWD/scoped-prepare/consumer-config.json" \
+            > "$RUNNER_TEMP/dec10-candidate-run.json" 2> "$RUNNER_TEMP/dec10-candidate-stderr.txt"
+          solver_exit=$?
+          set -e
+          SOLVER_EXIT="$solver_exit" python -B - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          t=Path(os.environ['RUNNER_TEMP'])
+          out=t/'dec10-candidate-run.json'
+          err=t/'dec10-candidate-stderr.txt'
+          p=Path('scoped-consumer/outputs/top100_archive_evaluation.json')
+          def metadata(path):
+              if not path.is_file(): return {}
+              try: j=json.loads(path.read_bytes())
+              except (ValueError, TypeError):
+                  j={}
+                  lines=path.read_text(errors='replace').splitlines()
+                  for line in reversed(lines):
+                      try: candidate=json.loads(line)
+                      except ValueError: continue
+                      if isinstance(candidate,dict):
+                          j=candidate
+                          break
+              return j if isinstance(j,dict) else {}
+          def safe(err):
+              s=' '.join(str(err).split())
+              s=re.sub(r'https?://\S+|(?:/[^ /\t]+){3,}', '[path]',s)
+              s=re.sub(r'(?i)(token|secret|password|cookie|authorization|api[_-]?key)\s*[:=]\s*\S+',r'\1=[redacted]',s)
+              s=re.sub(r'(?i)\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+','[redacted]',s)
+              s=re.sub(r'\b\d{6}(?:\.(?:SZ|SH|BJ))?\b','[issuer]',s,flags=re.I)
+              return s[:450]
+          outputs={}
+          for name,j in (('cli',metadata(out)),('evaluation',metadata(p))):
+              outputs[name]={k:j[k] for k in ('ok','status','scope','expected_date','current_signal_ready','formal_release_verified') if isinstance(j.get(k),(str,bool)) and (k!='scope' or len(j[k])<120)}
+              outputs[name]['errors']=[safe(x) for x in (j.get('errors') if isinstance(j.get('errors'),list) else [])[:8]]
+          lines=err.read_text(errors='replace').splitlines() if err.is_file() else []
+          errors=[safe(x) for x in lines if re.match(r'^(AssertionError|ValueError|RuntimeError|ImportError|ModuleNotFoundError|FileNotFoundError|OSError|KeyError|MemoryError|PermissionError):',x)]
+          manifest_bytes=p.read_bytes() if p.is_file() else b''
+          result={'stage':'fixed_date_archive_selection','input_session':'2026-12-10','exit_code':int(os.environ['SOLVER_EXIT']),
+                  'output':outputs,'exception_tail':errors[-6:],'formal_publication':False,
+                  'evaluation_sha256':hashlib.sha256(manifest_bytes).hexdigest() if manifest_bytes else None}
+          (t/'dec10-selection-exact-diagnostic.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+          PY
+          if (( solver_exit != 0 )); then exit "$solver_exit"; fi
           python -B - <<'PY'
           import hashlib,json,os
           from pathlib import Path
@@ -204,6 +248,14 @@ jobs:
           (Path(os.environ['RUNNER_TEMP'])/'dec10-candidate-summary.json').write_text(json.dumps(m))
           print(json.dumps(m))
           PY
+      - name: Preserve the bounded solver outcome
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dec10-selection-exact-diagnostic
+          path: ${{ runner.temp }}/dec10-selection-exact-diagnostic.json
+          if-no-files-found: ignore
+          retention-days: 5
       - name: Seal verified candidate inputs and results to the desktop recipient
         id: private_candidate
         if: always()
