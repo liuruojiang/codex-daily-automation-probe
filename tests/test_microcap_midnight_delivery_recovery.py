@@ -127,6 +127,25 @@ def test_completed_one_off_workflow_is_retired_and_uses_shared_concurrency():
     assert workflow["concurrency"]["group"] == "microcap-realtime-digest"
 
 
+def test_member_overnight_route_keeps_current_checkpoint_and_original_smtp_transaction():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/microcap-member-daily.yml").read_text(encoding="utf-8"))
+    assert workflow[True]["workflow_dispatch"]["inputs"]["catch_up_date"]["default"] == ""
+    steps = {step["name"]: step for step in workflow["jobs"]["send"]["steps"] if "name" in step}
+    assert workflow["concurrency"]["group"] == "microcap-realtime-digest"
+    session = steps["Resolve independent completed session"]["run"]
+    assert "validate_catch_up_date(catch_up,now" in session
+    assert "validate_catch_up_completed(catch_up,latest_completed_session()" in session
+    assert "os.environ['GITHUB_ACTOR']!=os.environ['GITHUB_REPOSITORY_OWNER']" in session
+    assert '--catch-up-date "$CATCH_UP"' in steps["Check delivery marker"]["run"]
+    restore = steps["Restore small member checkpoint"]["run"].split('if [[ -n "$CATCH_UP" ]]', 1)[1].split("exit", 1)[0]
+    assert '--not-after-date "$CATCH_UP" --expected-date "$CATCH_UP"' in restore
+    assert '--current-only' in restore and '--seed-config' not in restore
+    assert "steps.session.outputs.catch_up == ''" in steps["Publish verified member checkpoint"]["if"]
+    assert "data['status']!='OK'" in steps["Build member digest"]["run"]
+    assert "data['catch_up_date']=os.environ['CATCH_UP']" in steps["Build member digest"]["run"]
+    assert "steps.intent.outcome == 'success'" in steps["Send Gmail"]["if"]
+
+
 def test_explicit_catch_up_uses_original_normal_marker_and_preserves_intent_guard(monkeypatch):
     monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
     monkeypatch.setenv("EXTERNAL_SCHEDULE", "false")

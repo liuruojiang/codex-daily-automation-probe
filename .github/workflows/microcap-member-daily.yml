@@ -21,6 +21,10 @@ on:
       external_schedule:
         type: boolean
         default: false
+      catch_up_date:
+        description: 'Explicit overnight delivery of the already published December 11 close'
+        type: string
+        default: ''
       reviewed_result_url:
         type: string
         default: ''
@@ -227,6 +231,7 @@ jobs:
           EXTERNAL_SCHEDULE: ${{ inputs.external_schedule }}
           DISPATCH_KEY: ${{ inputs.dispatch_key }}
           CLOUD_PREPARE: ${{ inputs.cloud_prepare }}
+          CATCH_UP: ${{ inputs.catch_up_date }}
           ROUTE_DATE: ${{ inputs.portfolio_nav_replay_date || inputs.reconcile_delivery_date || inputs.reconcile_delivery_phase || inputs.reconcile_receipt_id || inputs.reviewed_result_url || inputs.reviewed_result_sha256 }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
@@ -236,12 +241,30 @@ jobs:
           import os,sys
           sys.path.insert(0, '../automation/scripts')
           from microcap_dispatch_dates import daily_target
-          today=datetime.now(ZoneInfo('Asia/Shanghai')).date()
+          now=datetime.now(ZoneInfo('Asia/Shanghai'))
+          today=now.date()
           sessions={x.date() if hasattr(x,'date') else x for x in sessions_for_day(today)}
           print('trading='+str(today in sessions).lower())
           mode=os.environ['MODE']
           prepare=os.environ['CLOUD_PREPARE']=='true'
           key=os.environ['DISPATCH_KEY']
+          catch_up=os.environ['CATCH_UP']
+          if catch_up:
+              from check_microcap_delivery import validate_catch_up_date
+              from check_microcap_refresh_target import validate_catch_up_completed
+              if (catch_up!='2026-12-11' or today.isoformat()!='2026-12-12' or now.hour>=2
+                      or os.environ['GITHUB_REF']!='refs/heads/main'
+                      or os.environ['GITHUB_ACTOR']!=os.environ['GITHUB_REPOSITORY_OWNER']
+                      or prepare or key or os.environ['ROUTE_DATE']
+                      or os.environ['PERSIST_CHECKPOINT']=='true'):
+                  raise ValueError('Overnight delivery is restricted to the original Dec 11 confirmed close')
+              validate_catch_up_date(catch_up,now,publication_mode=mode,correction=False,
+                                     validation_only=os.environ['VALIDATE']=='true',test_id='')
+              validate_catch_up_completed(catch_up,latest_completed_session().isoformat())
+              print('catch_up='+catch_up)
+              print('date='+catch_up)
+              raise SystemExit(0)
+          print('catch_up=')
           scoped_realtime=key.startswith('microcap-intraday-')
           if prepare or scoped_realtime:
               expected=f'microcap-{"prepare" if prepare else "intraday"}-{today.isoformat()}'
@@ -266,15 +289,18 @@ jobs:
           PY
       - name: Check delivery marker
         id: gate
-        if: steps.session.outputs.trading == 'true' && inputs.cloud_prepare != true
+        if: (steps.session.outputs.trading == 'true' || steps.session.outputs.catch_up != '') && inputs.cloud_prepare != true
         env:
           MODE: ${{ inputs.publication_mode }}
           VALIDATE: ${{ inputs.validation_only }}
           EXTERNAL_SCHEDULE: ${{ inputs.external_schedule }}
+          CATCH_UP: ${{ steps.session.outputs.catch_up }}
+          DATE: ${{ steps.session.outputs.date }}
         run: |
           args=()
           if [[ "$VALIDATE" == 'true' ]]; then args+=(--validation-only); fi
-          python automation/scripts/check_microcap_delivery.py --publication-mode "$MODE" --delivery-date '${{ steps.session.outputs.date }}' "${args[@]}"
+          if [[ -n "$CATCH_UP" ]]; then args+=(--catch-up-date "$CATCH_UP"); else args+=(--delivery-date "$DATE"); fi
+          python automation/scripts/check_microcap_delivery.py --publication-mode "$MODE" "${args[@]}"
       - name: Recover delivery marker from accepted SMTP receipt
         if: inputs.validation_only != true && steps.gate.outputs.recover_marker == 'true'
         run: |
@@ -288,15 +314,23 @@ jobs:
           path: delivery-marker/run-url.txt
       - name: Restore small member checkpoint
         id: restore
-        if: steps.session.outputs.trading == 'true' && (inputs.cloud_prepare == true || (steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == ''))
+        if: (steps.session.outputs.trading == 'true' || steps.session.outputs.catch_up != '') && (inputs.cloud_prepare == true || (steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == ''))
         env:
           DATE: ${{ steps.session.outputs.date }}
           ANCHOR: ${{ steps.session.outputs.anchor }}
           STRATEGY_SHA: ${{ steps.runtime.outputs.sha }}
+          CATCH_UP: ${{ steps.session.outputs.catch_up }}
         run: |
           bound=()
-          if [[ -n "$ANCHOR" ]]; then bound+=(--expected-date "$ANCHOR"); fi
           mkdir -p cloud-member-entry
+          if [[ -n "$CATCH_UP" ]]; then
+            python -B automation/scripts/restore_microcap_member_checkpoint.py \
+              --strategy-sha "$STRATEGY_SHA" --not-after-date "$CATCH_UP" --expected-date "$CATCH_UP" \
+              --current-only --out checkpoint > cloud-member-entry/restore.json
+            test -s checkpoint/checkpoint.json
+            exit
+          fi
+          if [[ -n "$ANCHOR" ]]; then bound+=(--expected-date "$ANCHOR"); fi
           python -B automation/scripts/restore_microcap_member_checkpoint.py \
             --strategy-sha "$STRATEGY_SHA" --seed-config automation/config/microcap_member_checkpoint.json \
             --not-after-date "${ANCHOR:-$DATE}" --out checkpoint "${bound[@]}" > cloud-member-entry/restore.json
@@ -371,7 +405,7 @@ jobs:
       - name: Publish verified member checkpoint
         id: checkpoint_upload
         continue-on-error: true
-        if: (inputs.validation_only != true || inputs.persist_checkpoint == true) && steps.checkpoint.outputs.ready == 'true'
+        if: steps.session.outputs.catch_up == '' && (inputs.validation_only != true || inputs.persist_checkpoint == true) && steps.checkpoint.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.checkpoint.outputs.artifact_name }}
@@ -389,6 +423,7 @@ jobs:
         env:
           CHECKPOINT_VERIFY_OUTCOME: ${{ steps.checkpoint.outcome }}
           CHECKPOINT_UPLOAD_OUTCOME: ${{ steps.checkpoint_upload.outcome }}
+          CATCH_UP: ${{ steps.session.outputs.catch_up }}
         run: |
           mkdir -p artifacts
           python - <<'PY'
@@ -403,6 +438,18 @@ jobs:
           Path('artifacts/delivery_result.json').write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf8')
           PY
           python -B automation/scripts/build_microcap_member_digest.py --result artifacts/delivery_result.json --context-root daily-result --context-checkpoint checkpoint/checkpoint.json --expected-date '${{ steps.session.outputs.date }}' --out artifacts
+          if [[ -n "$CATCH_UP" ]]; then
+            python -B - <<'PY'
+          import json,os
+          from pathlib import Path
+          path=Path('artifacts/metadata.json')
+          data=json.loads(path.read_bytes())
+          if data['status']!='OK':
+              raise ValueError('Overnight correction requires the complete Microcap close report')
+          data['catch_up_date']=os.environ['CATCH_UP']
+          path.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+          PY
+          fi
       - name: Choose independent complete or partial send transaction
         id: transaction
         if: steps.gate.outputs.should_send == 'true'
