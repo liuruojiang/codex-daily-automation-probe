@@ -266,6 +266,150 @@ def test_delivery_requires_both_native_formal_gates_before_period_export(prepare
     assert 'refresh-all' in refresh and '--scoped-config' in refresh
 
 
+@pytest.fixture
+def earned_recovery(tmp_path,monkeypatch):
+    consumer=tmp_path/'consumer'
+    outputs=consumer/'outputs'
+    outputs.mkdir(parents=True)
+    out=tmp_path/'delivery'
+    out.mkdir()
+    target='2026-12-11'
+    prior='2026-12-09'
+    rebalance='2026-12-10'
+    config=tmp_path/'consumer-config.json'
+    config.write_bytes(b'{}')
+    plan=tmp_path/'plan.json'
+    plan.write_bytes(encode(dict(parent_not_after_date=prior,required_rebalance_dates=[rebalance])))
+    stream=outputs/'accepted-test-stream.csv'
+    manifest=outputs/'top100_delivery_manifest.json'
+    calls=[]
+    failures=set()
+
+    def checkpoint(path,day):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        value=dict(period_status='current',as_of_date=day)
+        for key in ('period','history','turnover','version_state','prices'):
+            member=path.parent/(key+'.data')
+            member.write_bytes(key.encode())
+            value[key]=dict(path=member.name,sha256=sha(member.read_bytes()))
+        path.write_bytes(encode(value))
+
+    current=tmp_path/'parent'/'checkpoint.json'
+    checkpoint(current,prior)
+
+    def run(label,argv):
+        calls.append(label)
+        if label in failures:
+            raise RuntimeError('software fixture failure: '+label)
+        if label=='refresh':
+            stream.write_bytes(b'accepted synthetic test stream')
+            manifest.write_bytes(encode(dict(ok=True,status='complete',scope='whole_workspace_delivery',
+                expected_date=target,inputs={},artifacts={'outputs/'+stream.name:sha(stream.read_bytes())})))
+        elif label in ('bootstrap-period','handoff'):
+            checkpoint(Path(argv[argv.index('--out')+1])/'checkpoint.json',target)
+        elif label=='pack-formal':
+            Path(argv[argv.index('--bundle')+1]).write_bytes(b'packed software fixture')
+        command=out/'commands'/label
+        command.mkdir(parents=True,exist_ok=True)
+        process,stdout,stderr=(command/name for name in ('process.json','stdout.log','stderr.log'))
+        process.write_bytes(encode(dict(exit_code=0)))
+        stdout.write_bytes(b'confirmed')
+        stderr.write_bytes(b'')
+        return dict(process=process,stdout=stdout,stderr=stderr)
+
+    def witness(_consumer,_current,_candidate,directory,_logs,**_kwargs):
+        directory.mkdir(exist_ok=True)
+        path=directory/'witness.json'
+        path.write_bytes(b'original software witness')
+        return path
+
+    monkeypatch.setattr(runner,'build_precision_witness',witness)
+    preparation=dict(files={'sources.zip':'b'*64,config.name:sha(config.read_bytes())},
+                     bundle='sources.zip',scope_sha256='c'*64,consumer_config=config.name)
+    args=dict(consumer=consumer,target=target,consumer_sha='a'*40,preparation=preparation,config=config,
+              current_checkpoint=current,out=out,recovery_plan=plan,run=run)
+    return args,calls,failures,stream
+
+
+def test_earned_member_handoff_precedes_full_pack_and_pack_retry(earned_recovery,monkeypatch):
+    args,calls,failures,_=earned_recovery
+    out=args['out']
+    small=runner.deliver_recovery(**args,handoff_only=True)
+    assert calls==['refresh','check','bootstrap-period','handoff','verify-handoff']
+    assert small['status']=='native_formal_member_handoff_verified_not_published'
+    assert 'formal_archive' not in small
+    assert small['checkpoint_sha256']==sha((out/'handoff/checkpoint.json').read_bytes())
+    assert all(sha((out/'stage-receipts'/(label+'.json')).read_bytes())==digest
+               for label,digest in small['stage_receipts'].items())
+    original_small=(out/'member-result.json').read_bytes()
+    assert not (out/'formal-state.zip').exists()
+    assert not (out/'result.json').exists()
+
+    def forbidden_witness(*_args,**_kwargs):
+        pytest.fail('pack-only regenerated the original handoff witness')
+
+    monkeypatch.setattr(runner,'build_precision_witness',forbidden_witness)
+    calls.clear()
+    failures.add('pack-formal')
+    with pytest.raises(RuntimeError,match='software fixture failure: pack-formal'):
+        runner.deliver_recovery(**args,pack_only=True)
+    assert not (out/'result.json').exists()
+    assert (out/'member-result.json').read_bytes()==original_small
+
+    failures.clear()
+    value=runner.deliver_recovery(**args,pack_only=True)
+    assert calls==['pack-formal','pack-formal']
+    assert value['status']=='native_formal_handoff_verified_not_published'
+    assert value['checkpoint_sha256']==small['checkpoint_sha256']
+    assert value['formal_archive_sha256']==sha((out/'formal-state.zip').read_bytes())
+    assert (out/'result.json').read_bytes()==encode(value)
+    assert (out/'member-result.json').read_bytes()==original_small
+
+    runner.deliver_recovery(**args,pack_only=True)
+    assert calls==['pack-formal','pack-formal']
+
+
+@pytest.mark.parametrize('label',['refresh','check','bootstrap-period','handoff','verify-handoff'])
+def test_pack_only_never_runs_a_missing_earned_stage(earned_recovery,label):
+    args,calls,_,_=earned_recovery
+    runner.deliver_recovery(**args,handoff_only=True)
+    (args['out']/'stage-receipts'/(label+'.json')).unlink()
+    calls.clear()
+    with pytest.raises(ValueError,match='original successful scoped stage: '+label):
+        runner.deliver_recovery(**args,pack_only=True)
+    assert calls==[]
+
+
+def test_pack_only_rejects_changed_original_consumer_bytes(earned_recovery):
+    args,calls,_,stream=earned_recovery
+    runner.deliver_recovery(**args,handoff_only=True)
+    stream.write_bytes(b'different software fixture')
+    calls.clear()
+    with pytest.raises(ValueError,match='Successful scoped stage output changed'):
+        runner.deliver_recovery(**args,pack_only=True)
+    assert calls==[]
+
+
+def test_pack_only_rejects_changed_original_handoff_witness(earned_recovery):
+    args,calls,_,_=earned_recovery
+    runner.deliver_recovery(**args,handoff_only=True)
+    (args['out']/'precision-witness/witness.json').write_bytes(b'changed witness')
+    calls.clear()
+    with pytest.raises(ValueError,match='differs from the original earned artifacts'):
+        runner.deliver_recovery(**args,pack_only=True)
+    assert calls==[]
+
+
+def test_unsplit_recovery_keeps_archive_first_and_legacy_receipt(earned_recovery):
+    args,calls,_,_=earned_recovery
+    value=runner.deliver_recovery(**args)
+    assert calls==['refresh','check','pack-formal','bootstrap-period','handoff','verify-handoff']
+    assert not (args['out']/'member-result.json').exists()
+    assert list(value)==['schema','status','target','consumer_sha','checkpoint','checkpoint_sha256',
+                         'recovery_rebalances','formal_archive','paths_relative_to_result_directory',
+                         'formal_archive_sha256','email_sent','orders_placed']
+
+
 def test_bound_precision_witness_is_forwarded_to_native_handoff(prepared,monkeypatch):
     args=delivery_args(prepared)
     witness=args['out'].parent/'bound-witness.json'

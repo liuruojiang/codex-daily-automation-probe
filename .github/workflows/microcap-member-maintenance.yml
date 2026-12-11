@@ -544,6 +544,7 @@ jobs:
         run: |
           args=()
           if [[ "${{ steps.resume.outputs.restored }}" == 'true' ]]; then args+=(--resume-state '${{ steps.resume.outputs.manifest }}'); fi
+          if [[ "${{ steps.config.outputs.dec10_sources }}" == 'true' ]]; then args+=(--handoff-only); fi
           python -B automation/scripts/run_microcap_scoped_rebalance.py deliver --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --prepared scoped-prepare/prepared.json --current-checkpoint scoped-previous/checkpoint.json --date "$TARGET" --out scoped-delivery --recovery-plan scoped-recovery-plan.json "${args[@]}"
       - uses: actions/checkout@v6
         if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true'
@@ -588,16 +589,42 @@ jobs:
           path: scoped-delivery/handoff/*
           if-no-files-found: error
           retention-days: 90
+      - name: Stage checked consumer files before packing the whole state
+        id: checked_consumer
+        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true' && steps.checkpoint_upload.outcome == 'success'
+        continue-on-error: true
+        env:
+          TARGET: ${{ steps.schedule.outputs.date }}
+          RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
+        run: |
+          python -B automation/scripts/stage_microcap_checked_consumer.py --consumer scoped-consumer --delivery scoped-delivery --target "$TARGET" --runtime "$RUNTIME_SHA" --out "$RUNNER_TEMP/microcap-checked-consumer"
+      - name: Preserve checked consumer files before packing the whole state
+        if: steps.checked_consumer.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-checked-consumer-${{ steps.schedule.outputs.date }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/microcap-checked-consumer
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
       - name: Pack verified scoped whole state
         if: steps.schedule.outputs.run == 'true' && (steps.plan.outputs.run == 'true' || steps.orphan.outputs.should_publish == 'true')
         env:
           TARGET: ${{ steps.schedule.outputs.date }}
+          RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
+          DATED_HANDOFF: ${{ steps.config.outputs.dec10_sources }}
           ORPHAN_PUBLISH: ${{ steps.orphan.outputs.should_publish }}
           ORPHAN_BUNDLE: ${{ steps.orphan.outputs.bundle }}
         run: |
           if [[ "$ORPHAN_PUBLISH" == 'true' ]]; then
             cp "$ORPHAN_BUNDLE" "$RUNNER_TEMP/microcap-whole-delivery-state.zip"
           else
+            if [[ "$DATED_HANDOFF" == 'true' ]]; then
+              args=(--pack-only)
+              if [[ "${{ steps.resume.outputs.restored }}" == 'true' ]]; then args+=(--resume-state '${{ steps.resume.outputs.manifest }}'); fi
+              python -B automation/scripts/run_microcap_scoped_rebalance.py deliver --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --prepared scoped-prepare/prepared.json --current-checkpoint scoped-previous/checkpoint.json --date "$TARGET" --out scoped-delivery --recovery-plan scoped-recovery-plan.json "${args[@]}"
+            fi
             test -f scoped-delivery/formal-state.zip
             cp scoped-delivery/formal-state.zip "$RUNNER_TEMP/microcap-whole-delivery-state.zip"
           fi

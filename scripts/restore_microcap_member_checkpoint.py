@@ -24,8 +24,10 @@ from restore_microcap_verified_state import StripCrossOriginAuthRedirectHandler
 from build_microcap_member_digest import REVISIONS
 from member_checkpoint_policy import load_read_policy, validate_checkpoint_core
 
+SCOPED_WORKFLOW = ".github/workflows/microcap-member-maintenance.yml"
+SCOPED_REPOSITORY = "liuruojiang/codex-daily-automation-probe"
 WORKFLOWS = {".github/workflows/microcap-member-daily.yml", ".github/workflows/microcap-member-bootstrap.yml",
-             ".github/workflows/microcap-member-maintenance.yml"}
+             SCOPED_WORKFLOW}
 MAX_BYTES = 64 * 1024 * 1024
 V2_PREFIX = 'microcap-member-checkpoint-v2-'
 MAX_LEGACY_READS = 8
@@ -236,6 +238,142 @@ def publication_accepted(jobs, *, allow_reconciliation=False):
     return None
 
 
+def _timestamp(value):
+    if not isinstance(value, str):
+        raise ValueError('Missing GitHub timestamp')
+    stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if stamp.tzinfo is None:
+        raise ValueError('GitHub timestamp lacks an offset')
+    return stamp
+
+
+def _publication_window(job, sequence):
+    steps = {name: [step for step in job.get('steps', []) if step.get('name') == name] for name in sequence}
+    if any(len(found) != 1 or found[0].get('status') != 'completed'
+           or found[0].get('conclusion') != 'success' for found in steps.values()):
+        return None
+    try:
+        start = _timestamp(job.get('started_at'))
+        windows = {}
+        for name, (step,) in steps.items():
+            began, ended = _timestamp(step.get('started_at')), _timestamp(step.get('completed_at'))
+            if not start <= began <= ended:
+                return None
+            windows[name] = (began, ended)
+            start = ended
+        return windows
+    except ValueError:
+        return None
+
+
+def _artifact_during(item, run, base, window, limit):
+    binding = item.get('workflow_run') or {}
+    number = item.get('id')
+    if (type(number) is not int or number <= 0 or item.get('expired') is not False
+            or binding.get('id') != run['id'] or binding.get('head_branch') != 'main'
+            or binding.get('head_sha') != run['head_sha']
+            or binding.get('repository_id') != run['repository']['id']
+            or binding.get('head_repository_id') != run['head_repository']['id']
+            or item.get('archive_download_url') != f"{base}/artifacts/{number}/zip"
+            or re.fullmatch('sha256:[0-9a-f]{64}', str(item.get('digest', ''))) is None
+            or type(item.get('size_in_bytes')) is not int or not 0 < item['size_in_bytes'] <= limit):
+        return False
+    try:
+        return window[0] <= _timestamp(item.get('created_at')) <= window[1]
+    except ValueError:
+        return False
+
+
+def _early_publication_intent(base, token, repository, sha, ceiling, run, artifact):
+    """Prove this live run's upload with its exact attempt and pre-upload journal."""
+    declared = artifact.get('_declared') or {}
+    day = declared.get('as_of_date')
+    run_id, attempt = run.get('id'), run.get('run_attempt')
+    repository_info, head_info = run.get('repository') or {}, run.get('head_repository') or {}
+    if (repository != SCOPED_REPOSITORY or not day or day != ceiling or declared.get('period_status') != 'current'
+            or run.get('event') != 'workflow_dispatch' or run.get('path') != SCOPED_WORKFLOW
+            or run.get('display_title') != 'microcap-dispatch:microcap-recovery-v1-' + day
+            or repository_info.get('full_name') != repository or head_info.get('full_name') != repository
+            or type(repository_info.get('id')) is not int or repository_info['id'] <= 0
+            or repository_info['id'] != head_info.get('id')
+            or re.fullmatch('[0-9a-f]{40}', str(run.get('head_sha', ''))) is None
+            or type(run_id) is not int or run_id <= 0 or type(attempt) is not int or attempt <= 0):
+        return None
+    close = _timestamp(day + 'T15:00:00+08:00')
+    try:
+        started = _timestamp(run.get('run_started_at'))
+    except ValueError:
+        return None
+    if started < close or started.astimezone(close.tzinfo).date() != close.date():
+        return None
+    jobs = checkpoint_json(api_request(f'{base}/runs/{run_id}/attempts/{attempt}/jobs?per_page=100', token))
+    if jobs.get('total_count') != len(jobs['jobs']) or len(jobs['jobs']) > 100:
+        return None
+    scoped = [job for job in jobs['jobs'] if job.get('name') == 'scoped']
+    if len(scoped) != 1:
+        return None
+    job = scoped[0]
+    if (job.get('run_id') != run_id or job.get('run_attempt') != attempt or job.get('head_sha') != run['head_sha']
+            or job.get('status') not in ('in_progress', 'completed')):
+        return None
+    intent_step = 'Preserve checkpoint publication intent before upload'
+    publish_step = 'Publish verified member checkpoint'
+    windows = _publication_window(job, (
+        'Earn original formal rebalance and next-session handoff',
+        'Verify exact dated handoff with the existing E1 daily reader',
+        'Describe verified scoped member checkpoint', intent_step, publish_step,
+    ))
+    if not windows or min(window[0] for window in windows.values()) < started:
+        return None
+    if not _artifact_during(artifact, run, base, windows[publish_step], MAX_BYTES):
+        return None
+    objects = checkpoint_json(api_request(f'{base}/runs/{run_id}/artifacts?per_page=100', token))
+    if objects.get('total_count') != len(objects['artifacts']) or len(objects['artifacts']) > 100:
+        return None
+    current_prefix = f'{V2_PREFIX}{sha}-{day}-current-'
+    matching = [item for item in objects['artifacts'] if str(item.get('name', '')).startswith(current_prefix)
+                and _artifact_during(item, run, base, windows[publish_step], MAX_BYTES)]
+    identity = ('id', 'name', 'digest', 'size_in_bytes', 'created_at', 'archive_download_url', 'workflow_run')
+    if len(matching) != 1 or any(matching[0].get(key) != artifact.get(key) for key in identity):
+        return None
+    intent_name = 'microcap-scoped-checkpoint-intent-v1-' + sha
+    intents = [item for item in objects['artifacts'] if item.get('name') == intent_name
+               and _artifact_during(item, run, base, windows[intent_step], 1024**2)]
+    if len(intents) != 1:
+        return None
+    intent_item = intents[0]
+    raw = retry_checkpoint_read(lambda: download(intent_item, token), 'checkpoint publication intent request')
+    if len(raw) != intent_item['size_in_bytes'] or hashlib.sha256(raw).hexdigest() != intent_item['digest'][7:]:
+        raise ValueError('Early checkpoint publication intent original size/digest differs')
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        entries = archive.infolist()
+        intent_files = {'checkpoint-publication-intent.json', f'checkpoint-publication-intent-run-{run_id}.json'}
+        if (len(entries) != 1 or entries[0].filename not in intent_files
+                or entries[0].file_size > 512 * 1024 or stat.S_ISLNK(entries[0].external_attr >> 16)):
+            return None
+        intent = json.loads(archive.read(entries[0]))
+    if (intent.get('schema') != 'microcap_scoped_publication_intent_v1'
+            or intent.get('status') != 'armed_before_single_upload' or intent.get('kind') != 'checkpoint'
+            or intent.get('source_run_id') != run_id or intent.get('source_run_attempt') != attempt
+            or intent.get('producer_commit') != run['head_sha']
+            or intent.get('target') != day or intent.get('namespace') != sha or intent.get('artifact_name') != artifact['name']):
+        return None
+    return intent
+
+
+def _verify_early_publication_payload(raw, intent, run, base, token):
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        files = {entry.filename: archive.read(entry) for entry in archive.infolist() if not entry.is_dir()}
+    if ({name: hashlib.sha256(data).hexdigest() for name, data in files.items()} != intent.get('files')
+            or {name: len(data) for name, data in files.items()} != intent.get('sizes')):
+        raise ValueError('Early checkpoint differs from its current-attempt publication intent')
+    # A concurrent rerun could invalidate a formerly current attempt.
+    current = checkpoint_json(api_request(f"{base}/runs/{run['id']}", token))
+    if (current.get('status') not in ('in_progress', 'completed')
+            or any(current.get(key) != run.get(key) for key in ('id', 'run_attempt', 'head_sha', 'head_branch', 'path', 'event', 'display_title'))):
+        raise ValueError('Early checkpoint run attempt changed while reading publication')
+
+
 def fetch_latest(repository: str, token: str, sha: str, not_after_date=None, *, current_on=None):
     if re.fullmatch(r"[0-9a-f]{40}", sha) is None:
         raise ValueError("Member checkpoint requires exact strategy SHA")
@@ -274,10 +412,9 @@ def fetch_latest(repository: str, token: str, sha: str, not_after_date=None, *, 
         if best_key is not None and key is not None and key<best_key:break
         run_id=artifact['workflow_run']['id']
         run=checkpoint_json(api_request(f"{base}/runs/{run_id}",token))
-        if run.get('head_branch')!='main' or run.get('status')!='completed' or run.get('path','').split('@',1)[0] not in WORKFLOWS:continue
-        jobs=checkpoint_json(api_request(f"{base}/runs/{run_id}/jobs?per_page=100",token))['jobs']
+        if run.get('head_branch')!='main' or run.get('path','').split('@',1)[0] not in WORKFLOWS:continue
         strict_reconciliation=(declared is not None
-            and run.get('path','').split('@',1)[0]=='.github/workflows/microcap-member-maintenance.yml'
+            and run.get('path','').split('@',1)[0]==SCOPED_WORKFLOW
             and run.get('event')=='workflow_dispatch'
             and run.get('repository',{}).get('full_name')==repository
             and run.get('head_repository',{}).get('full_name')==repository
@@ -286,7 +423,15 @@ def fetch_latest(repository: str, token: str, sha: str, not_after_date=None, *, 
             and artifact.get('workflow_run',{}).get('head_branch')=='main'
             and re.fullmatch('sha256:[0-9a-f]{64}',str(artifact.get('digest',''))) is not None
             and type(artifact.get('size_in_bytes')) is int and 0<artifact['size_in_bytes']<=MAX_BYTES)
-        publication=publication_accepted(jobs,allow_reconciliation=strict_reconciliation)
+        intent = None
+        if run.get('status') == 'completed':
+            jobs=checkpoint_json(api_request(f"{base}/runs/{run_id}/jobs?per_page=100",token))['jobs']
+            publication=publication_accepted(jobs,allow_reconciliation=strict_reconciliation)
+        elif run.get('status') == 'in_progress' and strict_reconciliation:
+            intent = _early_publication_intent(base, token, repository, sha, ceiling, run, artifact)
+            publication = 'current_attempt_scoped_checkpoint_published' if intent is not None else None
+        else:
+            continue
         if publication is None:continue
         if artifact.get('archive_download_url')!=f"{base}/artifacts/{artifact['id']}/zip":
             raise ValueError('Unexpected member checkpoint download URL')
@@ -297,6 +442,9 @@ def fetch_latest(repository: str, token: str, sha: str, not_after_date=None, *, 
             if len(raw)!=artifact['size_in_bytes'] or hashlib.sha256(raw).hexdigest()!=artifact['digest'][7:]:
                 raise ValueError('Reconciled server checkpoint original size/digest differs')
             artifact=dict(artifact,_publication_acceptance=publication)
+        if intent is not None and (len(raw) != artifact['size_in_bytes']
+                                   or hashlib.sha256(raw).hexdigest() != artifact['digest'][7:]):
+            raise ValueError('Early checkpoint original size/digest differs')
         try:
             identity=checkpoint_identity(raw,namespace=sha)
             if ceiling and identity['as_of_date']>ceiling:raise ValueError('Checkpoint is later than permitted market session')
@@ -306,6 +454,9 @@ def fetch_latest(repository: str, token: str, sha: str, not_after_date=None, *, 
             rejected.append(dict(artifact_id=artifact['id'],reason=str(exc)))
             print('Rejected malformed checkpoint: '+json.dumps(rejected[-1]),file=sys.stderr)
             continue
+        if intent is not None:
+            _verify_early_publication_payload(raw, intent, run, base, token)
+            artifact = dict(artifact, _publication_acceptance=publication)
         semantic_key=(identity['as_of_date'],identity['period_status']=='current')
         if best_key is None or semantic_key>best_key:
             accepted=[];best_key=semantic_key

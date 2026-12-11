@@ -57,6 +57,26 @@ def test_explicit_recovery_is_allowed_without_changing_legacy_defaults():
     assert "startsWith(inputs.dispatch_key, 'microcap-accept-v1-')" in concurrency['group']
 
 
+def test_dated_member_publication_does_not_wait_for_whole_archive():
+    sequence = [step.get('name') for step in steps()]
+    required = [
+        'Earn original formal rebalance and next-session handoff',
+        'Verify exact dated handoff with the existing E1 daily reader',
+        'Preserve checkpoint publication intent before upload',
+        'Publish verified member checkpoint',
+        'Preserve checked consumer files before packing the whole state',
+        'Pack verified scoped whole state',
+        'Publish verified scoped whole state',
+    ]
+    assert [name for name in sequence if name in required] == required
+    early = named(required[0])['run']
+    assert '--handoff-only' in early and 'steps.config.outputs.dec10_sources' in early
+    later = named('Pack verified scoped whole state')
+    assert '--pack-only' in later['run'] and later['env']['DATED_HANDOFF'] == '${{ steps.config.outputs.dec10_sources }}'
+    assert named('Stage checked consumer files before packing the whole state')['continue-on-error'] is True
+    assert named(required[4])['continue-on-error'] is True
+
+
 @pytest.mark.parametrize('task',['rebalance','rebalance_recovery'])
 def test_same_D_current_noop_skips_every_expensive_or_publishing_step(task):
     values=state(task,run='false')

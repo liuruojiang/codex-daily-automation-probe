@@ -772,7 +772,12 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
         return value
 
 
-def deliver(*, consumer, target, consumer_sha, prepared, current_checkpoint, out, recovery_plan=None, resume_state=None, run=None):
+def deliver(*, consumer, target, consumer_sha, prepared, current_checkpoint, out, recovery_plan=None,
+            resume_state=None, handoff_only=False, pack_only=False, run=None):
+    if handoff_only and pack_only:
+        raise ValueError('Choose one scoped recovery delivery phase')
+    if (handoff_only or pack_only) and recovery_plan is None:
+        raise ValueError('Split delivery requires a dated recovery plan')
     consumer, out = Path(consumer).resolve(), Path(out).resolve()
     if recovery_plan is None and out.exists() and any(out.iterdir()):
         raise ValueError('Delivery output must be new; prior evidence is preserved')
@@ -798,7 +803,8 @@ def deliver(*, consumer, target, consumer_sha, prepared, current_checkpoint, out
         if recovery_plan is not None:
             return deliver_recovery(consumer=consumer,target=target,consumer_sha=consumer_sha,
                     preparation=preparation,config=config,current_checkpoint=current_checkpoint,
-                    out=out,recovery_plan=recovery_plan,run=run)
+                    out=out,recovery_plan=recovery_plan,run=run,
+                    handoff_only=handoff_only,pack_only=pack_only)
         refreshed=run('refresh',[sys.executable,'-B',native/'top100_delivery.py','refresh-all','--scoped-config',config])
         run('check',[sys.executable,'-B',native/'top100_delivery.py','check'])
         # Only both original formal gates can authorize exporting a new period.
@@ -816,7 +822,8 @@ def deliver(*, consumer, target, consumer_sha, prepared, current_checkpoint, out
         return value
 
 
-def deliver_recovery(*,consumer,target,consumer_sha,preparation,config,current_checkpoint,out,recovery_plan,run):
+def deliver_recovery(*,consumer,target,consumer_sha,preparation,config,current_checkpoint,out,recovery_plan,run,
+                     handoff_only=False,pack_only=False):
     from microcap_scoped_stage_resume import StageResume, formal_objects, checkpoint_objects
     current_checkpoint=Path(current_checkpoint).resolve()
     current=json.loads(current_checkpoint.read_bytes())
@@ -834,26 +841,51 @@ def deliver_recovery(*,consumer,target,consumer_sha,preparation,config,current_c
                  controller_sources={name:sha((SCRIPTS/name).read_bytes().replace(b'\r\n',b'\n')) for name in (
                      'run_microcap_scoped_rebalance.py','microcap_scoped_stage_resume.py',
                      'microcap_recovery_handoff.py','microcap_handoff_witness.py')})
-    stages=StageResume(out,consumer,context,run,input_roles=dict(parent_checkpoint=current_checkpoint,consumer_config=config))
+    member_receipt=out/'member-result.json'
+    if pack_only and (not member_receipt.is_file() or member_receipt.is_symlink()):
+        raise ValueError('Pack-only requires the original completed scoped member handoff')
+
+    def pack_only_run(label, argv):
+        if label != 'pack-formal':
+            raise ValueError('Pack-only requires the original successful scoped stage: '+label)
+        return run(label, argv)
+
+    stages=StageResume(out,consumer,context,pack_only_run if pack_only else run,
+                       input_roles=dict(parent_checkpoint=current_checkpoint,consumer_config=config))
     native=consumer/'scripts'
     refreshed=stages.call('refresh',[sys.executable,'-B',native/'top100_delivery.py','refresh-all','--scoped-config',config],
                           lambda:formal_objects(consumer,target))
     stages.call('check',[sys.executable,'-B',native/'top100_delivery.py','check'],lambda:formal_objects(consumer,target))
-    # Preserve the already earned whole state before a small handoff/publication
-    # can fail. The workflow publishes this exact archive; it does not repack it.
-    # Native pack stamps its archive manifest anew without rewriting this
-    # original refresh/check manifest. Keep both identities for exact resumption.
+    # Native pack creates its own archive manifest. Preserve the original
+    # refresh/check manifest separately and bind both identities on resume.
     original_manifest=out/'formal-manifest-original.json'
-    save_once(original_manifest,(consumer/'outputs/top100_delivery_manifest.json').read_bytes())
+    manifest_bytes=(consumer/'outputs/top100_delivery_manifest.json').read_bytes()
+    if pack_only:
+        if not original_manifest.is_file() or original_manifest.is_symlink() or original_manifest.read_bytes()!=manifest_bytes:
+            raise ValueError('Pack-only requires the original unchanged native delivery manifest')
+    else:
+        save_once(original_manifest,manifest_bytes)
     formal_archive=out/'formal-state.zip'
-    stages.call('pack-formal',[sys.executable,'-B',native/'top100_cloud_delivery.py','pack',
-                '--root',consumer,'--v23-root',consumer,'--v25-root',consumer,
-                '--bundle',formal_archive,'--expected-date',target],[formal_archive,original_manifest])
+
+    def pack_formal():
+        stages.call('pack-formal',[sys.executable,'-B',native/'top100_cloud_delivery.py','pack',
+                    '--root',consumer,'--v23-root',consumer,'--v25-root',consumer,
+                    '--bundle',formal_archive,'--expected-date',target],[formal_archive,original_manifest])
+
+    if not (handoff_only or pack_only):
+        pack_formal()
     candidate=out/'candidate/checkpoint.json'
     stages.call('bootstrap-period',[sys.executable,'-B',SCRIPTS/'microcap_recovery_handoff.py','bootstrap',
                 '--root',consumer,'--target',target,'--out',candidate.parent],lambda:checkpoint_objects(candidate))
-    logs=[refreshed[k] for k in ('stdout','stderr')]
-    witness=build_precision_witness(consumer,current_checkpoint,candidate,out/'precision-witness',logs,allow_gap=True)
+    witness_directory=out/'precision-witness'
+    if pack_only:
+        original_witness=witness_directory/'witness.json'
+        if original_witness.is_symlink():
+            raise ValueError('Pack-only requires the original precision witness file')
+        witness=original_witness if original_witness.is_file() else None
+    else:
+        logs=[refreshed[k] for k in ('stdout','stderr')]
+        witness=build_precision_witness(consumer,current_checkpoint,candidate,witness_directory,logs,allow_gap=True)
     options=['--hedge-precision-witness',witness] if witness else []
     handoff=out/'handoff/checkpoint.json'
     stages.call('handoff',[sys.executable,'-B',SCRIPTS/'microcap_recovery_handoff.py','recover',
@@ -861,8 +893,25 @@ def deliver_recovery(*,consumer,target,consumer_sha,preparation,config,current_c
                 '--target',target,'--out',handoff.parent,*options],lambda:checkpoint_objects(handoff))
     stages.call('verify-handoff',[sys.executable,'-B',native/'member_period_handoff.py','verify',
                 '--checkpoint',handoff],lambda:checkpoint_objects(handoff))
+    checkpoint_sha=sha(handoff.read_bytes())
+    if handoff_only or pack_only:
+        labels=('refresh','check','bootstrap-period','handoff','verify-handoff')
+        member_value=dict(schema='microcap_scoped_member_handoff_v1',status='native_formal_member_handoff_verified_not_published',
+                          target=target,consumer_sha=consumer_sha,checkpoint='handoff/checkpoint.json',
+                          checkpoint_sha256=checkpoint_sha,recovery_rebalances=plan['required_rebalance_dates'],
+                          paths_relative_to_result_directory=True,email_sent=False,orders_placed=False,
+                          formal_manifest_sha256=sha(manifest_bytes),
+                          stage_receipts={label:sha((out/'stage-receipts'/(label+'.json')).read_bytes()) for label in labels},
+                          precision_witness_sha256=sha(witness.read_bytes()) if witness else None)
+        if handoff_only:
+            save_once(member_receipt,encode(member_value))
+            return member_value
+        if member_receipt.read_bytes()!=encode(member_value):
+            raise ValueError('Pack-only member handoff differs from the original earned artifacts')
+        pack_formal()
+
     value=dict(schema='microcap_scoped_rebalance_handoff_v1',status='native_formal_handoff_verified_not_published',
-               target=target,consumer_sha=consumer_sha,checkpoint='handoff/checkpoint.json',checkpoint_sha256=sha(handoff.read_bytes()),
+               target=target,consumer_sha=consumer_sha,checkpoint='handoff/checkpoint.json',checkpoint_sha256=checkpoint_sha,
                recovery_rebalances=plan['required_rebalance_dates'],formal_archive='formal-state.zip',paths_relative_to_result_directory=True,
                formal_archive_sha256=sha(formal_archive.read_bytes()),email_sent=False,orders_placed=False)
     save_once(out/'result.json',encode(value))
@@ -882,9 +931,14 @@ def main():
     parser.add_argument('--dec10-dispatch-key')
     parser.add_argument('--dec11-source-archive',type=Path)
     parser.add_argument('--dec11-notice-archive',type=Path)
+    delivery_mode=parser.add_mutually_exclusive_group()
+    delivery_mode.add_argument('--handoff-only',action='store_true',help='Earn the small member handoff without packing whole state')
+    delivery_mode.add_argument('--pack-only',action='store_true',help='Pack an already earned dated member handoff')
     for name in ('producer','state','pool','prepared','current-checkpoint','resume-notice-generation','warm-source-config','warm-notice-prefix-config','recovery-plan','resume-state','delivery-out'):
         parser.add_argument('--'+name,type=Path)
     args=parser.parse_args()
+    if (args.handoff_only or args.pack_only) and (args.action!='deliver' or args.recovery_plan is None):
+        parser.error('--handoff-only and --pack-only require dated delivery with --recovery-plan')
     if args.action not in ('boundary','prepare') and (args.dec10_source_archive is not None or args.dec10_dispatch_key is not None):
         parser.error('Dec 10 source-only arguments belong to boundary or prepare')
     if (args.dec11_source_archive is not None or args.dec11_notice_archive is not None) and args.action!='prepare':
@@ -905,7 +959,8 @@ def main():
             dec11_source_archive=args.dec11_source_archive,dec11_notice_archive=args.dec11_notice_archive,**dec10)
     else:
         if args.prepared is None or args.current_checkpoint is None:parser.error('deliver requires --prepared --current-checkpoint')
-        result=deliver(**common,prepared=args.prepared,current_checkpoint=args.current_checkpoint,resume_state=args.resume_state)
+        result=deliver(**common,prepared=args.prepared,current_checkpoint=args.current_checkpoint,resume_state=args.resume_state,
+                       handoff_only=args.handoff_only,pack_only=args.pack_only)
     print(json.dumps(result))
 
 
