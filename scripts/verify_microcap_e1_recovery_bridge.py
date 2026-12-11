@@ -1,4 +1,4 @@
-"""Verify the original B703 package with the pinned E1 daily reader before publication."""
+"""Verify the reviewed dated package with the pinned E1 daily reader before publication."""
 import argparse
 from hashlib import sha256
 import json
@@ -17,7 +17,7 @@ def verify(reader, checkpoint, runtime_config):
     if (actual!=RETURN_GUARD_RUNTIME or config.get('schema')!='member_daily_runtime_v1'
             or (config.get('strategy_sha'),config.get('core_strategy_sha'))!=(actual,actual)
             or json.loads(checkpoint.read_bytes()).get('strategy_sha')!=DEC10_FORMAL_PRODUCER):
-        raise ValueError('B703 bridge needs the exact existing E1 daily checkout and configuration')
+        raise ValueError('Dated recovery needs the exact existing E1 daily checkout and configuration')
     validate_checkpoint_directory(checkpoint,DEC10_FORMAL_READ_POLICY)
     sys.path.insert(0,str(reader))
     from scripts import member_daily_signal as daily, member_period_handoff as handoff
@@ -27,7 +27,7 @@ def verify(reader, checkpoint, runtime_config):
     document,_,_,_,history,turnover,saved=daily.load_checkpoint(checkpoint)
     versions=saved['versions']
     if set(versions)!=set(daily.VERSIONS):
-        raise ValueError('B703 bridge requires all three E1 native model states')
+        raise ValueError('Dated recovery requires all three E1 native model states')
     for version,module in daily.native_modules().items():
         calculated,_=daily.calculate_native(version,module,history,turnover)
         actual_state=calculated.iloc[0]

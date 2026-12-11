@@ -16,6 +16,7 @@ import pytest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
 import maintain_microcap_local as local
+from refresh_microcap_notice_retry import PAGINATION_CHANGED, retry_scoped_notice_days
 
 FLOOR=datetime.fromisoformat('2026-11-12T09:00:00+08:00')
 TARGET='2026-11-12'
@@ -168,3 +169,48 @@ def test_page_path_escape_is_rejected_before_reading_a_foreign_source(case):
     manifest['pages'][0]['response']='../outside.json';local.atomic(path,local.encode(manifest))
     with pytest.raises(ValueError,match='page path differs'):select(case)
     assert not case.out.exists()
+
+
+@pytest.mark.parametrize("stable_after_failure", [True, False])
+def test_real_collector_retries_only_the_changed_day_and_retains_raw_pages(case, stable_after_failure):
+    incremental = case.modules["st_notice_incremental"]
+    notice_error = case.modules["st_notice_evidence"].StNoticeEvidenceError
+    generation = case.parent / "refresh_scoped_test"
+    calls, phases = [], []
+    original_complete = {}
+
+    class Session:
+        def get(self, _url, *, params, timeout):
+            day, page = params["begin_time"], int(params["page_index"])
+            calls.append((day, page))
+            if day == TARGET and not original_complete:
+                original_complete.update(snapshot(generation / DAYS[0]))
+            changing = day == TARGET and (not stable_after_failure or calls.count((TARGET, 1)) == 1)
+            hits = 100 + page if changing else 0
+            payload = dict(success=1, data=dict(total_hits=hits, page_index=page, page_size=100, list=[]))
+            return SimpleNamespace(status_code=200, content=local.encode(payload), raise_for_status=lambda: None)
+
+    def run():
+        return retry_scoped_notice_days(incremental.collect_days, notice_error, phases.append, generation,
+                                        DAYS[0], TARGET, session=Session(), required_asof=FLOOR)
+
+    if stable_after_failure:
+        assert [day["date"] for day in run()] == DAYS
+        failed = list(generation.glob("failed-pagination-*"))
+        assert calls == [(DAYS[0], 1), (TARGET, 1), (TARGET, 2), (TARGET, 1)]
+        assert incremental.verify_day(generation / TARGET, TARGET, required_asof=FLOOR)["total_hits"] == 0
+    else:
+        with pytest.raises(notice_error, match=PAGINATION_CHANGED):
+            run()
+        failed = [*generation.glob("failed-pagination-*"), generation / TARGET]
+        assert calls == [(DAYS[0], 1)] + [(TARGET, 1), (TARGET, 2)] * 3
+    assert len(failed) == (1 if stable_after_failure else 3)
+    for path in failed:
+        files = snapshot(path)
+        assert "manifest.json" not in files and "page_0001.json" in files
+        receipt = json.loads(files["page_0002.receipt.json"])
+        assert receipt["detail"] == PAGINATION_CHANGED and receipt["sha256"] == local.sha(files["page_0002.json"])
+    assert original_complete and snapshot(generation / DAYS[0]) == original_complete
+    assert [phase for phase in phases if phase.startswith("retry_notice_pagination_")] == (
+        ["retry_notice_pagination_1_of_2"] if stable_after_failure else
+        ["retry_notice_pagination_1_of_2", "retry_notice_pagination_2_of_2"])

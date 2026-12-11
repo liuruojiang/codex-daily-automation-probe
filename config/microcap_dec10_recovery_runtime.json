@@ -1,8 +1,8 @@
 {
   "schema": "microcap_scoped_rebalance_runtime_v1",
   "enabled": true,
-  "runtime_sha": "b70362d7152eae656a599950226c62ec26e06522",
-  "producer_sha": "7d6f253505e70be70b2b90bffe007d33bf089168",
+  "runtime_sha": "5264e467ff211d1d09e177bf57a79d67ac5ea5d9",
+  "producer_sha": "b0e8b550c42b1c0ff4a0dacbeca9d74df8dbad4a",
   "whole_seed": {
     "url": "https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261208-ac8d7f4e/microcap-whole-delivery-state-20261208-ac8d7f4e.zip",
     "sha256": "0271306e6107d65f44b9e68121f78ef9495884119f37b304ec3d3d3e0a91ea38",

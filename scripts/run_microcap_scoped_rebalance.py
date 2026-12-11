@@ -253,6 +253,18 @@ def warm_dec10_sources(step, archive, workspace, run):
     return validate_dec10_source_report(report,step)
 
 
+def warm_dec11_sources(archive,workspace,out,run):
+    name='receipts/dec11-sealed-stock-admission.json'
+    cmd=run('warm-sealed-dec11-stock-inputs',[sys.executable,'-B',SCRIPTS/'microcap_dec11_sealed_stock_inputs.py',
+                                             Path(archive).resolve(),'--workspace',workspace])
+    report=json.loads(Path(cmd['stdout']).read_text(encoding='utf-8').strip().splitlines()[-1])
+    if (Path(report['receipt']).resolve()!=out/name or report.get('stages')!=897 or report.get('objects')!=77821
+            or report.get('recovered_observations')!=28
+            or report.get('requires_native_readback') is not True or sha((out/name).read_bytes())!=report.get('sha256')):
+        raise ValueError('Dec 11 sealed stock evidence admission receipt differs')
+    return {name:report['sha256']}
+
+
 def dec10_resume_for_delivery(manifest,target):
     if manifest is None or target!=DEC10_NEXT_SESSION:
         return manifest
@@ -474,10 +486,14 @@ def register_staged(consumer, target, config_path, expected_sha):
                 config_sha256=sha(raw),final_strategy_delivery=False)
 
 
-def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resume_notice_generation=None, warm_source_config=None, warm_notice_prefix_config=None, recovery_plan=None, resume_state=None, run=None,dec10_source_archive=None,dec10_dispatch_key=None):
+def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resume_notice_generation=None, warm_source_config=None, warm_notice_prefix_config=None, recovery_plan=None, resume_state=None, run=None,dec10_source_archive=None,dec10_dispatch_key=None,dec11_source_archive=None,dec11_notice_archive=None):
     consumer, producer, state, out = validate_paths(consumer, producer, state, out)
     workspace=dec10_source_workspace(dec10_source_archive,dec10_dispatch_key,consumer,producer,state,out,
                                      target,consumer_sha,recovery_plan)
+    if (dec11_source_archive is not None)!=(workspace is not None and target==DEC10_NEXT_SESSION):
+        raise ValueError('Dec 11 dated preparation requires its exact source-only warm archive')
+    if dec11_notice_archive is not None and (dec11_source_archive is None or resume_notice_generation is not None):
+        raise ValueError('Dec 11 reviewed notice input requires the dated recovery and one generation')
     if workspace is not None:
         resume_state=dec10_resume_for_delivery(resume_state,target)
     out.mkdir(parents=True, exist_ok=True)
@@ -611,8 +627,18 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
                     require_dec10_capital_observation(producer,target,run)
                 else:
                     warm_files.update(install_dec10_capital_observation(producer,out,run))
+                if dec11_source_archive is not None:
+                    warm_files.update(warm_dec11_sources(dec11_source_archive,workspace,out,run))
+                if dec11_notice_archive is not None:
+                    from microcap_dec11_sealed_stock_inputs import admit_notice_generation
+                    resume_notice_generation,notice=admit_notice_generation(dec11_notice_archive,producer)
+                    name='receipts/dec11-reviewed-notice-source.json'
+                    raw=encode(notice)
+                    save_once(out/name,raw)
+                    warm_files[name]=sha(raw)
         resume = ['--resume-notice-generation',Path(resume_notice_generation).resolve()] if resume_notice_generation else []
-        run('maintain',[sys.executable,'-B',SCRIPTS/'maintain_microcap_local.py','run',*common,*resume])
+        run('maintain',[sys.executable,'-B',SCRIPTS/'refresh_microcap_notice_retry.py','scoped-maintain',
+                        SCRIPTS/'maintain_microcap_local.py','run',*common,*resume])
         directory = state/'runs'/target
         if not completed(directory,producer,target):
             raise ValueError('Native source maintenance has no complete verified receipt')
@@ -768,11 +794,15 @@ def main():
     parser.add_argument('--sha256')
     parser.add_argument('--dec10-source-archive',type=Path)
     parser.add_argument('--dec10-dispatch-key')
+    parser.add_argument('--dec11-source-archive',type=Path)
+    parser.add_argument('--dec11-notice-archive',type=Path)
     for name in ('producer','state','pool','prepared','current-checkpoint','resume-notice-generation','warm-source-config','warm-notice-prefix-config','recovery-plan','resume-state','delivery-out'):
         parser.add_argument('--'+name,type=Path)
     args=parser.parse_args()
     if args.action not in ('boundary','prepare') and (args.dec10_source_archive is not None or args.dec10_dispatch_key is not None):
         parser.error('Dec 10 source-only arguments belong to boundary or prepare')
+    if (args.dec11_source_archive is not None or args.dec11_notice_archive is not None) and args.action!='prepare':
+        parser.error('Dec 11 source-only archive belongs to prepare')
     if args.action=='register':
         if args.config is None or not args.sha256:parser.error('register requires --config --sha256')
         print(json.dumps(register_staged(args.consumer,args.date,args.config,args.sha256)))
@@ -785,7 +815,8 @@ def main():
     elif args.action=='prepare':
         if any(getattr(args,n) is None for n in ('producer','state','pool')):parser.error('prepare requires --producer --state --pool')
         result=prepare(**common,producer=args.producer,state=args.state,pool=args.pool,resume_notice_generation=args.resume_notice_generation,
-            warm_source_config=args.warm_source_config,warm_notice_prefix_config=args.warm_notice_prefix_config,resume_state=args.resume_state,**dec10)
+            warm_source_config=args.warm_source_config,warm_notice_prefix_config=args.warm_notice_prefix_config,resume_state=args.resume_state,
+            dec11_source_archive=args.dec11_source_archive,dec11_notice_archive=args.dec11_notice_archive,**dec10)
     else:
         if args.prepared is None or args.current_checkpoint is None:parser.error('deliver requires --prepared --current-checkpoint')
         result=deliver(**common,prepared=args.prepared,current_checkpoint=args.current_checkpoint,resume_state=args.resume_state)

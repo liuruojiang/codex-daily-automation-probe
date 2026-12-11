@@ -17,7 +17,7 @@
     "data/st_notice_boundary_reviews/reviewed_20261210_dec08/AN202612101832576364.pdf": "2eb3d8e3d6f92fe43006c49015ed2f156d684487100db41c04a066784d9bf07a",
     "scripts/exchange_calendar.py": "8c5f82f72fee80b8ffb5ca381bb894bdf82eeb267678800ba972bf9bad64abcb",
     "scripts/scoped_name_capture.py": "0c78e4c6f514c6a58d265c0c839fa071b60d326a0733107bf3a9d78b42f05856",
-    "scripts/share_change_source.py": "2f3d74f1dc8a331876e963b299844e4c2a99f926866c40241d091440eea4c7e0",
+    "scripts/share_change_source.py": "6e3de54d314bd1752d7190db24e6a227be9134ce99ef9f2efffb6e78965a205c",
     "scripts/share_unchanged_tail.py": "80ca426b78cfda4e63fc32be0157be188ebbe31d68e2f9758664b2d7d2342491",
     "scripts/sina_share_history.py": "fe726fa2ba56a8321d2ded915ed8c20d71a1666b4eef375ab3707a6c0380c702",
     "scripts/st_history_scope.py": "e4ee3b06d91ba562c68354217def93d1d72482924138963ff34a706b9c15a063",
@@ -43,6 +43,6 @@
   "formal_deployment_or_seed_activation": false,
   "max_candidates": 300,
   "role": "source_preparation_only",
-  "runtime_sha": "7d6f253505e70be70b2b90bffe007d33bf089168",
+  "runtime_sha": "b0e8b550c42b1c0ff4a0dacbeca9d74df8dbad4a",
   "schema": "microcap_local_source_runtime_v1"
 }

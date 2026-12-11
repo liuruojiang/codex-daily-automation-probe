@@ -64,7 +64,7 @@ DEC10_FORMAL_READ_POLICY = {
     **DEC01_ARCHIVE_READ_POLICY,
     'policy': 'published_return_guard_reads_dec10_formal_recovery_v1',
     'rebalance_producer_shas': [*DEC01_ARCHIVE_READ_POLICY['rebalance_producer_shas'],
-                               'b70362d7152eae656a599950226c62ec26e06522'],
+                               '5264e467ff211d1d09e177bf57a79d67ac5ea5d9'],
 }
 
 

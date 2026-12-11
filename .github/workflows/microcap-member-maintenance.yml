@@ -43,6 +43,10 @@ on:
         description: 'scoped_readback only. Explicit approved dated archive runtime SHA'
         type: string
         default: ''
+      reviewed_notice_asset_id:
+        description: 'Dec 11 recovery only. Release asset ID of the exact reviewed notice ZIP'
+        type: string
+        default: ''
 permissions:
   contents: read
   actions: write
@@ -370,7 +374,7 @@ jobs:
             python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" "${installed_check[@]}" --exact-release-date "$EXACT_NATIVE_SEED_DATE"
           elif [[ ( "$TASK" == 'rebalance' || "$TASK" == 'rebalance_recovery' ) && -n "$EXACT_NATIVE_SEED_DATE" ]]; then
             python -B automation/scripts/microcap_scoped_whole_recovery.py "${args[@]}" --minimum-release-date "$EXACT_NATIVE_SEED_DATE"
-          elif [[ "$RUNTIME_SHA" == 'b70362d7152eae656a599950226c62ec26e06522' ]]; then
+          elif [[ "$RUNTIME_SHA" == '5264e467ff211d1d09e177bf57a79d67ac5ea5d9' ]]; then
             if [[ "$TASK" != 'rebalance_recovery' ||
                   "$DISPATCH_KEY" != "microcap-recovery-v1-$TARGET" ||
                   ( -n "$REQUESTED" && "$REQUESTED" != "$TARGET" ) || "$RECOVERY_R" != '2026-12-10' ||
@@ -491,6 +495,22 @@ jobs:
         run: |
           python -B automation/scripts/microcap_scoped_settings.py --config "$SCOPED_CONFIG" --roster-bundle scoped-weekly-roster.zip
           python -B automation/scripts/microcap_scoped_roster.py restore --bundle scoped-weekly-roster.zip --sha256 "$ROSTER_SHA256" --date "$TARGET" --out scoped-weekly-roster
+      - name: Retrieve exact Dec 11 source evidence from the original failed run
+        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true' && steps.schedule.outputs.date == '2026-12-11'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16499771827/zip > "$RUNNER_TEMP/dec11-public-source.zip"
+      - name: Retrieve the reviewed Dec 11 notice generation
+        if: inputs.reviewed_notice_asset_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ inputs.reviewed_notice_asset_id }}
+          TARGET: ${{ steps.schedule.outputs.date }}
+          DATED: ${{ steps.config.outputs.dec10_sources }}
+          PLAN_RUN: ${{ steps.plan.outputs.run }}
+        run: |
+          [[ "$ASSET" =~ ^[1-9][0-9]{0,15}$ && "$TARGET" == '2026-12-11' && "$DATED" == 'true' && "$PLAN_RUN" == 'true' ]]
+          gh api -H 'Accept: application/octet-stream' "repos/liuruojiang/codex-daily-automation-probe/releases/assets/$ASSET" > "$RUNNER_TEMP/dec11-reviewed-notice.zip"
       - name: Prepare current close sources for exactly 300 candidates
         if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')
         env:
@@ -499,10 +519,13 @@ jobs:
           MICROCAP_WARM_ROSTER_MANIFEST: scoped-weekly-roster/latest.json
           DEC10_SOURCES: ${{ steps.config.outputs.dec10_sources }}
           DISPATCH_KEY: ${{ inputs.dispatch_key }}
+          REVIEWED_NOTICE_ASSET: ${{ inputs.reviewed_notice_asset_id }}
         run: |
           args=()
           if [[ "${{ steps.resume.outputs.restored }}" == 'true' ]]; then args+=(--resume-state '${{ steps.resume.outputs.manifest }}'); fi
           if [[ "$DEC10_SOURCES" == 'true' ]]; then args+=(--dec10-source-archive "$RUNNER_TEMP/dec10-public-source.zip" --dec10-dispatch-key "$DISPATCH_KEY"); fi
+          if [[ "$DEC10_SOURCES" == 'true' && "$TARGET" == '2026-12-11' ]]; then args+=(--dec11-source-archive "$RUNNER_TEMP/dec11-public-source.zip"); fi
+          if [[ -n "$REVIEWED_NOTICE_ASSET" ]]; then args+=(--dec11-notice-archive "$RUNNER_TEMP/dec11-reviewed-notice.zip"); fi
           python -B automation/scripts/run_microcap_scoped_rebalance.py prepare --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --producer scoped-source-state/runtime --state scoped-source-state --pool "$MICROCAP_WARM_ROSTER_MANIFEST" --date "$TARGET" --out scoped-prepare --warm-source-config automation/config/microcap_local_maintenance.json --warm-notice-prefix-config automation/config/microcap_notice_prefix.json --recovery-plan scoped-recovery-plan.json "${args[@]}"
       - name: Restore previous daily member checkpoint
         if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')
@@ -527,7 +550,7 @@ jobs:
           ref: e1e014b9af50eadaa9b52d6f881e3e0855ac4846
           path: scoped-member-reader
           persist-credentials: false
-      - name: Verify exact B703 handoff with the existing E1 daily reader
+      - name: Verify exact dated handoff with the existing E1 daily reader
         if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true'
         run: |
           python -B automation/scripts/verify_microcap_e1_recovery_bridge.py \
