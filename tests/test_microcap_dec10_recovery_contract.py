@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -18,6 +19,69 @@ import run_microcap_scoped_rebalance as scoped
 import verify_microcap_e1_recovery_bridge as bridge
 from microcap_dispatch_dates import recovery_target
 from member_checkpoint_policy import DEC10_FORMAL_READ_POLICY, validate_read_policy
+
+
+def test_completed_dated_resume_requires_native_notice_readback(tmp_path, monkeypatch):
+    import microcap_dec11_sealed_stock_inputs as sealed_notice
+
+    target = contract.NEXT_SESSION
+    floor = datetime.fromisoformat(target+'T09:00:00+08:00')
+    state, out = tmp_path/'state', tmp_path/'prepare'
+    producer, run_dir = state/'runtime', state/'runs'/target
+    symbols = ['000001']
+    scope = 'a'*64
+    archive = tmp_path/'reviewed.zip'
+    archive.write_bytes(b'notice fixture')
+    archive_sha = scoped.sha(archive.read_bytes())
+    monkeypatch.setattr(sealed_notice, 'NOTICE_ARCHIVE_SHA', archive_sha)
+    generation = f'.microcap_index_cache/st_notice_sources/refresh_dec11_reviewed_{archive_sha[:16]}/'
+    notice_files = {generation+'page.json': scoped.sha(b'page')}
+    native_sources = {'scripts/stock_input_contract.py': 'b'*64}
+    result = dict(status='complete', symbols=symbols, context=dict(
+        observation_floor=floor.isoformat(), observation_owner_date=target,
+        runtime_sha=contract.PRODUCER, native_sources=native_sources))
+    files = {
+        'scoped-prepare/receipts/dec10-reviewed-605177.json': {},
+        'scoped-prepare/receipts/dec10-sealed-stock-inputs.json': {},
+        'scoped-prepare/receipts/dec11-sealed-stock-admission.json': {},
+        'scoped-prepare/receipts/dec11-reviewed-notice-source.json': dict(
+            files={'page.json': notice_files[generation+'page.json']}, archive_sha256=archive_sha, target=target),
+        'scoped-prepare/receipts/notice-prefix-fixture.json': {},
+        'scoped-prepare/receipts/notice-forward-fixture.json': {},
+        f'scoped-source-state/runs/{target}/result.json': result,
+        f'scoped-source-state/runs/{target}/notice.json': {'files': notice_files},
+    }
+    originals = []
+    for name, value in files.items():
+        raw = scoped.encode(value)
+        root = out if name.startswith('scoped-prepare/') else run_dir
+        path = root/name.removeprefix('scoped-prepare/') if root == out else root/Path(name).name
+        scoped.atomic(path, raw)
+        originals.append(dict(original=name, sha256=scoped.sha(raw)))
+    admission = dict(same_target=True, producer_sources_admitted=True, objects=originals)
+    monkeypatch.setattr(scoped, 'observation_floor', lambda: floor)
+
+    def checked(directory, root, date, *, required_asof, expected_symbols, expected_scope):
+        assert (directory,root,date,required_asof,expected_symbols,expected_scope) == (
+            run_dir,producer,target,floor,symbols,scope)
+        return True
+
+    monkeypatch.setattr(scoped, 'completed', checked)
+    reported_files = notice_files
+
+    def readback(label, argv):
+        assert (label,argv[-3:]) == ('readback-resumed-notice',[producer,target,floor.isoformat()])
+        stdout, process = out/'readback.stdout', out/'readback.process'
+        scoped.atomic(stdout, scoped.encode(dict(files=reported_files,native_sources=native_sources)))
+        scoped.atomic(process, scoped.encode({'exit_code':0}))
+        return dict(stdout=stdout, process=process)
+
+    args = producer,state,out,target,contract.PRODUCER,symbols,scope,archive,readback
+    assert scoped.reuse_completed_dated_sources(dict(admission,same_target=False), *args) is None
+    assert 'readback.stdout' in scoped.reuse_completed_dated_sources(admission, *args)
+    reported_files = {}
+    with pytest.raises(ValueError, match='Native readback differs'):
+        scoped.reuse_completed_dated_sources(admission, *args)
 
 
 @pytest.mark.parametrize('field,wrong', [

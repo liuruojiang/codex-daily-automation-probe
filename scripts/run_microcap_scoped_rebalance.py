@@ -19,7 +19,7 @@ from prepare_microcap_local import atomic, encode, fetch_snapshot, sha, writer_l
 from microcap_dec10_recovery_contract import CONSUMER as DEC10_CONSUMER, PRODUCER as DEC10_PRODUCER
 from microcap_dec10_recovery_contract import DATE as DEC10_R, NEXT_SESSION as DEC10_NEXT_SESSION
 from microcap_dec10_recovery_contract import require_plan as require_dec10_plan, require_request as require_dec10_request
-from maintain_microcap_local import bound, load_pool, validate_runtime, hashes
+from maintain_microcap_local import bound, load_pool, validate_runtime, hashes, observation_floor
 from microcap_scoped_inputs import read_bundle
 from microcap_local_due import completed
 from microcap_handoff_witness import build as build_precision_witness
@@ -113,6 +113,19 @@ root=Path(sys.argv[1]).resolve()
 sys.path.insert(0,str(root))
 from scripts.share_change_source import verify_share_cache
 print(json.dumps(verify_share_cache(root=root,symbol='605177',as_of=sys.argv[2])))
+'''
+DEC11_NOTICE_READBACK = r'''
+import json,sys
+from datetime import datetime
+from pathlib import Path
+root=Path(sys.argv[1]).resolve()
+sys.path.insert(0,str(root))
+from scripts.st_notice_refresh import FRESHNESS, freshness_source_files
+from scripts.stock_input_contract import source_fingerprint
+proof=json.loads((root/FRESHNESS).read_bytes())
+if proof['target']!=sys.argv[2] or datetime.fromisoformat(proof['required_asof'])<datetime.fromisoformat(sys.argv[3]):
+    raise ValueError('Restored notice proof belongs to a different observation window')
+print(json.dumps(dict(files=freshness_source_files(root),native_sources=source_fingerprint(root))))
 '''
 DEC11_CAPITAL_RECEIPT = 'receipts/dec11-605177-capital-ancestry.json'
 DEC10_CAPITAL_ANCESTOR = '4cd340d7216dc2e25333f1f7c80a405ccdf08fc109efd84ce9fabb00f3dac201'
@@ -439,6 +452,70 @@ def ensure_resumed_receiver_stage(consumer,target,out,value,symbols,run):
     return manifest, identity
 
 
+def reuse_completed_dated_sources(admission, producer, state, out, target, runtime, symbols, scope_sha,
+                                  notice_archive, run):
+    if (not admission or admission.get('same_target') is not True
+            or admission.get('producer_sources_admitted') is not True
+            or target != DEC10_NEXT_SESSION or runtime != DEC10_PRODUCER):
+        return None
+    directory = state/'runs'/target
+    result_path = directory/'result.json'
+    if not result_path.is_file():
+        return None
+    result_raw = result_path.read_bytes()
+    result = json.loads(result_raw)
+    if result.get('status') != 'complete':
+        return None
+
+    from microcap_dec11_sealed_stock_inputs import NOTICE_ARCHIVE_SHA
+    sealed = {item['original']:item['sha256'] for item in admission['objects']}
+    run_prefix = f'scoped-source-state/runs/{target}/'
+    floor = observation_floor()
+    context = result['context']
+    if (floor.date().isoformat() != target or context.get('observation_floor') != floor.isoformat()
+            or context.get('observation_owner_date') != target or context.get('runtime_sha') != runtime
+            or result['symbols'] != symbols or sealed.get(run_prefix+'result.json') != sha(result_raw)
+            or not completed(directory, producer, target, required_asof=floor,
+                             expected_symbols=symbols, expected_scope=scope_sha)):
+        raise ValueError('Admitted dated source result does not close the current stock and observation scope')
+
+    receipt_prefix = 'scoped-prepare/receipts/'
+    receipt_names = {key.removeprefix('scoped-prepare/') for key in sealed if key.startswith(receipt_prefix)}
+    carried = {
+        'receipts/dec10-reviewed-605177.json', 'receipts/dec10-sealed-stock-inputs.json',
+        'receipts/dec11-sealed-stock-admission.json', 'receipts/dec11-reviewed-notice-source.json',
+    }
+    for prefix in ('receipts/notice-prefix-', 'receipts/notice-forward-'):
+        matches = {name for name in receipt_names if name.startswith(prefix)}
+        if not matches:
+            raise ValueError('Admitted dated source result lacks its historical notice preparation receipts')
+        carried.update(matches)
+    files = hashes(out, carried)
+    if any(sealed.get('scoped-prepare/'+name) != digest for name,digest in files.items()):
+        raise ValueError('Admitted dated source preparation receipt changed')
+    notice = json.loads((out/'receipts/dec11-reviewed-notice-source.json').read_bytes())
+    if (notice_archive is None or sha(Path(notice_archive).read_bytes()) != NOTICE_ARCHIVE_SHA
+            or notice['archive_sha256'] != NOTICE_ARCHIVE_SHA or notice['target'] != target):
+        raise ValueError('Admitted dated sources do not bind the requested reviewed notice generation')
+
+    recorded_notice = (directory/'notice.json').read_bytes()
+    if sealed.get(run_prefix+'notice.json') != sha(recorded_notice):
+        raise ValueError('Admitted dated native notice receipt changed')
+    evidence = run('readback-resumed-notice',[sys.executable,'-B','-c',DEC11_NOTICE_READBACK,producer,target,floor.isoformat()])
+    verification = json.loads(Path(evidence['stdout']).read_bytes())
+    notice_files = verification['files']
+    generation = f'.microcap_index_cache/st_notice_sources/refresh_dec11_reviewed_{NOTICE_ARCHIVE_SHA[:16]}/'
+    if (notice_files != json.loads(recorded_notice)['files']
+            or verification['native_sources'] != context['native_sources']
+            or not notice['files']
+            or any(notice_files.get(generation+name) != digest for name,digest in notice['files'].items())):
+        raise ValueError('Native readback differs from the admitted dated notice and producer')
+    for key in ('stdout','process'):
+        path = Path(evidence[key]).resolve()
+        files[path.relative_to(out).as_posix()] = sha(path.read_bytes())
+    return files
+
+
 def register_consumer_config(consumer, target, manifest, bundle_sha, config_raw):
     """Publish a routing hint only for this independently staged bundle."""
     if (len(bundle_sha) != 64 or any(ch not in '0123456789abcdef' for ch in bundle_sha)
@@ -506,7 +583,8 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
             native=preflight(consumer,target,consumer_sha,out,run,recovery_plan)
         admission=admission_record(delivery_out,target)
         roster, symbols, scope_sha = load_pool(pool,target)
-        if validate_runtime(producer,consumer)==DEC10_PRODUCER and workspace is None:
+        runtime = validate_runtime(producer,consumer)
+        if runtime==DEC10_PRODUCER and workspace is None:
             raise ValueError('Dec 10 producer is restricted to its exact dated source recovery')
         def warm_notice_prefix():
             if warm_notice_prefix_config is None:
@@ -557,6 +635,8 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
                 if not path.is_relative_to(out):raise ValueError('Notice forward command evidence escaped preparation')
                 result[path.relative_to(out).as_posix()]=sha(path.read_bytes())
             return result
+        reused = reuse_completed_dated_sources(admission,producer,state,out,target,runtime,symbols,scope_sha,
+                                               dec11_notice_archive,run)
         saved = out/'prepared.json'
         if saved.exists():
             value, config_path = validate_prepared(saved,consumer,target,consumer_sha,admission)
@@ -565,8 +645,9 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
             if workspace is not None:
                 require_dec10_capital_observation(producer,target,run)
             manifest, bundle_sha = ensure_resumed_receiver_stage(consumer,target,out,value,symbols,run)
-            warm_notice_prefix()
-            select_notice_forward_checkpoint()
+            if reused is None:
+                warm_notice_prefix()
+                select_notice_forward_checkpoint()
             register_consumer_config(consumer,target,manifest,bundle_sha,config_path.read_bytes())
             return value
         if workspace is not None and not (out/'early-boundaries.json').is_file():
@@ -577,7 +658,8 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
         common = ['--root',producer,'--protected-root',consumer,'--state-root',state,'--pool',Path(pool).resolve(),'--as-of',target]
         if workspace is not None:
             common.extend(['--dec10-dispatch-key',dec10_dispatch_key])
-        run('bootstrap',[sys.executable,'-B',SCRIPTS/'maintain_microcap_local.py','bootstrap',*common])
+        if reused is None:
+            run('bootstrap',[sys.executable,'-B',SCRIPTS/'maintain_microcap_local.py','bootstrap',*common])
         warm=dict(status='no_local_source_bundle_configured');warm_files={}
         if warm_source_config is not None and workspace is None:
             from microcap_scoped_settings import download_sources
@@ -604,11 +686,14 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
                 for path in (Path(receipt['stdout']).resolve(),Path(receipt['process']).resolve()):
                     if not path.is_relative_to(out):raise ValueError('Producer import command evidence escaped preparation')
                     warm_files[path.relative_to(out).as_posix()]=sha(path.read_bytes())
-        # The reviewed ST prefix is an independent sidecar.  A reused bootstrap
-        # or stock warm cache must not bypass it or imply D12 notice freshness.
-        warm_files.update(warm_notice_prefix())
-        warm_files.update(select_notice_forward_checkpoint())
-        if workspace is not None:
+        # Warming stocks alone never proves notice freshness. Only a read back
+        # of the sealed same-session result permits skipping old notice setup.
+        if reused is not None:
+            warm_files.update(reused)
+        else:
+            warm_files.update(warm_notice_prefix())
+            warm_files.update(select_notice_forward_checkpoint())
+        if workspace is not None and reused is None:
             name='receipts/dec10-sealed-stock-inputs.json'
             marker=out/name
             with ExitStack() as locks:
@@ -637,8 +722,9 @@ def prepare(*, consumer, producer, state, out, pool, target, consumer_sha, resum
                     save_once(out/name,raw)
                     warm_files[name]=sha(raw)
         resume = ['--resume-notice-generation',Path(resume_notice_generation).resolve()] if resume_notice_generation else []
-        run('maintain',[sys.executable,'-B',SCRIPTS/'refresh_microcap_notice_retry.py','scoped-maintain',
-                        SCRIPTS/'maintain_microcap_local.py','run',*common,*resume])
+        if reused is None:
+            run('maintain',[sys.executable,'-B',SCRIPTS/'refresh_microcap_notice_retry.py','scoped-maintain',
+                            SCRIPTS/'maintain_microcap_local.py','run',*common,*resume])
         directory = state/'runs'/target
         if not completed(directory,producer,target):
             raise ValueError('Native source maintenance has no complete verified receipt')
