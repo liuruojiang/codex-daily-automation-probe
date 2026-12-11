@@ -454,7 +454,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - uses: actions/checkout@v6
-        if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')
+        if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && steps.checked_dec11_resume.outputs.ready != 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')
         with:
           repository: liuruojiang/microcap
           ref: ${{ steps.config.outputs.producer_sha }}
@@ -467,12 +467,12 @@ jobs:
             /.gitattributes
             /AGENTS.md
       - name: Retrieve the original Dec 10 public partial source archive
-        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true'
+        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true' && steps.checked_dec11_resume.outputs.ready != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16434449621/zip > "$RUNNER_TEMP/dec10-public-source.zip"
       - name: Capture original R boundaries before source collection
-        if: steps.plan.outputs.run == 'true'
+        if: steps.plan.outputs.run == 'true' && steps.checked_dec11_resume.outputs.ready != 'true'
         env:
           TARGET: ${{ steps.schedule.outputs.date }}
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
@@ -484,13 +484,13 @@ jobs:
           if [[ "$DEC10_SOURCES" == 'true' ]]; then args+=(--dec10-source-archive "$RUNNER_TEMP/dec10-public-source.zip" --dec10-dispatch-key "$DISPATCH_KEY"); fi
           python -B automation/scripts/run_microcap_scoped_rebalance.py boundary --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --producer scoped-source-state/runtime --state scoped-source-state --date "$TARGET" --out scoped-prepare --delivery-out scoped-delivery --recovery-plan scoped-recovery-plan.json "${args[@]}"
       - name: Seal original R boundary recovery evidence
-        if: steps.plan.outputs.run == 'true'
+        if: steps.plan.outputs.run == 'true' && steps.checked_dec11_resume.outputs.ready != 'true'
         env:
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
           PRODUCER_SHA: ${{ steps.config.outputs.producer_sha }}
         run: python -B automation/scripts/restore_microcap_rebalance_recovery.py seal --root . --consumer-sha "$RUNTIME_SHA" --producer-sha "$PRODUCER_SHA" --plan scoped-recovery-plan.json --phase boundaries --out scoped-boundary-manifest.json
       - name: Preserve original R boundary recovery evidence
-        if: steps.plan.outputs.run == 'true'
+        if: steps.plan.outputs.run == 'true' && steps.checked_dec11_resume.outputs.ready != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: microcap-scoped-boundaries-v1-${{ steps.config.outputs.runtime_sha }}
@@ -508,7 +508,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Restore original verified weekly maintenance roster
-        if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')
+        if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && steps.checked_dec11_resume.outputs.ready != 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')
         env:
           TARGET: ${{ steps.schedule.outputs.date }}
           ROSTER_SHA256: ${{ steps.config.outputs.roster_sha256 }}
@@ -517,12 +517,12 @@ jobs:
           python -B automation/scripts/microcap_scoped_settings.py --config "$SCOPED_CONFIG" --roster-bundle scoped-weekly-roster.zip
           python -B automation/scripts/microcap_scoped_roster.py restore --bundle scoped-weekly-roster.zip --sha256 "$ROSTER_SHA256" --date "$TARGET" --out scoped-weekly-roster
       - name: Retrieve exact Dec 11 source evidence from the original failed run
-        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true' && steps.schedule.outputs.date == '2026-12-11'
+        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true' && steps.schedule.outputs.date == '2026-12-11' && steps.checked_dec11_resume.outputs.ready != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16499771827/zip > "$RUNNER_TEMP/dec11-public-source.zip"
       - name: Retrieve the reviewed Dec 11 notice generation
-        if: inputs.reviewed_notice_asset_id != ''
+        if: inputs.reviewed_notice_asset_id != '' && steps.checked_dec11_resume.outputs.ready != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           ASSET: ${{ inputs.reviewed_notice_asset_id }}
@@ -533,7 +533,7 @@ jobs:
           [[ "$ASSET" =~ ^[1-9][0-9]{0,15}$ && "$TARGET" == '2026-12-11' && "$DATED" == 'true' && "$PLAN_RUN" == 'true' ]]
           gh api -H 'Accept: application/octet-stream' "repos/liuruojiang/codex-daily-automation-probe/releases/assets/$ASSET" > "$RUNNER_TEMP/dec11-reviewed-notice.zip"
       - name: Prepare current close sources for exactly 300 candidates
-        if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')
+        if: steps.schedule.outputs.run == 'true' && steps.plan.outputs.run == 'true' && steps.checked_dec11_resume.outputs.ready != 'true' && (inputs.task == 'rebalance' || inputs.task == 'rebalance_recovery')
         env:
           TARGET: ${{ steps.schedule.outputs.date }}
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
@@ -560,11 +560,18 @@ jobs:
         env:
           TARGET: ${{ steps.schedule.outputs.date }}
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
+          SEALED_MEMBER: ${{ steps.checked_dec11_resume.outputs.ready }}
+          SEAL: ${{ steps.resume.outputs.manifest }}
         run: |
+          if [[ "$SEALED_MEMBER" == 'true' ]]; then
+            python -B automation/scripts/continue_microcap_dec11_sealed_member.py \
+              --consumer scoped-consumer --manifest "$SEAL" --parent scoped-previous/checkpoint.json \
+              --parent-receipt scoped-parent-restore.json --output scoped-delivery
+            exit
+          fi
           args=()
           if [[ "${{ steps.resume.outputs.restored }}" == 'true' ]]; then args+=(--resume-state '${{ steps.resume.outputs.manifest }}'); fi
           if [[ "${{ steps.config.outputs.dec10_sources }}" == 'true' ]]; then args+=(--handoff-only); fi
-          if [[ "${{ steps.checked_dec11_resume.outputs.ready }}" == 'true' ]]; then args+=(--exact-dec11-prefix-review); fi
           python -B automation/scripts/run_microcap_scoped_rebalance.py deliver --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --prepared scoped-prepare/prepared.json --current-checkpoint scoped-previous/checkpoint.json --date "$TARGET" --out scoped-delivery --recovery-plan scoped-recovery-plan.json "${args[@]}"
       - uses: actions/checkout@v6
         if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true'
@@ -611,7 +618,7 @@ jobs:
           retention-days: 90
       - name: Stage checked consumer files before packing the whole state
         id: checked_consumer
-        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true' && steps.checkpoint_upload.outcome == 'success'
+        if: steps.plan.outputs.run == 'true' && steps.config.outputs.dec10_sources == 'true' && steps.checkpoint_upload.outcome == 'success' && steps.checked_dec11_resume.outputs.ready != 'true'
         continue-on-error: true
         env:
           TARGET: ${{ steps.schedule.outputs.date }}
@@ -634,16 +641,16 @@ jobs:
           TARGET: ${{ steps.schedule.outputs.date }}
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
           DATED_HANDOFF: ${{ steps.config.outputs.dec10_sources }}
+          SEALED_MEMBER: ${{ steps.checked_dec11_resume.outputs.ready }}
           ORPHAN_PUBLISH: ${{ steps.orphan.outputs.should_publish }}
           ORPHAN_BUNDLE: ${{ steps.orphan.outputs.bundle }}
         run: |
           if [[ "$ORPHAN_PUBLISH" == 'true' ]]; then
             cp "$ORPHAN_BUNDLE" "$RUNNER_TEMP/microcap-whole-delivery-state.zip"
           else
-            if [[ "$DATED_HANDOFF" == 'true' ]]; then
+            if [[ "$DATED_HANDOFF" == 'true' && "$SEALED_MEMBER" != 'true' ]]; then
               args=(--pack-only)
               if [[ "${{ steps.resume.outputs.restored }}" == 'true' ]]; then args+=(--resume-state '${{ steps.resume.outputs.manifest }}'); fi
-              if [[ "${{ steps.checked_dec11_resume.outputs.ready }}" == 'true' ]]; then args+=(--exact-dec11-prefix-review); fi
               python -B automation/scripts/run_microcap_scoped_rebalance.py deliver --consumer scoped-consumer --consumer-sha "$RUNTIME_SHA" --prepared scoped-prepare/prepared.json --current-checkpoint scoped-previous/checkpoint.json --date "$TARGET" --out scoped-delivery --recovery-plan scoped-recovery-plan.json "${args[@]}"
             fi
             test -f scoped-delivery/formal-state.zip
@@ -686,6 +693,7 @@ jobs:
           TARGET: ${{ steps.schedule.outputs.date }}
           TASK: ${{ inputs.task }}
           EARNED: ${{ steps.plan.outputs.run }}
+          SEALED_MEMBER: ${{ steps.checked_dec11_resume.outputs.ready }}
         run: |
           python -B - <<'PY'
           import os
@@ -698,7 +706,7 @@ jobs:
               import json
               archive = json.loads(Path("../../scoped-restore.json").read_bytes())
               assert archive["status"] == "scoped_whole_restore_verified"
-          elif os.environ["EARNED"] == "true":
+          elif os.environ["EARNED"] == "true" and os.environ["SEALED_MEMBER"] != "true":
               import json
               original = json.loads(Path("../../scoped-delivery/result.json").read_bytes())
               assert original["status"] == "native_formal_handoff_verified_not_published"
@@ -723,7 +731,7 @@ jobs:
       - name: Stage original Microcap NAV after successful whole-state publication
         id: earned_nav_returns
         continue-on-error: true
-        if: steps.plan.outputs.run == 'true' && steps.whole_publication.outputs.should_publish == 'true'
+        if: steps.plan.outputs.run == 'true' && steps.whole_publication.outputs.should_publish == 'true' && steps.checked_dec11_resume.outputs.ready != 'true'
         env:
           WHOLE_ARTIFACT: ${{ steps.whole_upload.outputs.artifact-id }}
         run: |
@@ -740,7 +748,7 @@ jobs:
           retention-days: 90
       - name: Seal resumable scoped recovery state
         id: sealed
-        if: always() && steps.plan.outputs.run == 'true'
+        if: always() && steps.plan.outputs.run == 'true' && steps.checked_dec11_resume.outputs.ready != 'true'
         env:
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
           PRODUCER_SHA: ${{ steps.config.outputs.producer_sha }}
@@ -787,7 +795,8 @@ jobs:
             scoped-prepare/runtime-activation.json.restore-*.json
             scoped-prepare/boundaries
             scoped-delivery
-            ${{ steps.sealed.outputs.ready == 'true' && '!scoped-delivery/formal-state.zip' || '' }}
+            ${{ (steps.sealed.outputs.ready == 'true' || steps.checked_dec11_resume.outputs.ready == 'true') && '!scoped-delivery/formal-state.zip' || '' }}
+            ${{ steps.checked_dec11_resume.outputs.ready == 'true' && '!scoped-delivery/dec11-archive-certificate.zip' || '' }}
           if-no-files-found: warn
           retention-days: 90
       - name: Require a published dated recovery plan

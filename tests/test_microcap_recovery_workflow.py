@@ -78,14 +78,23 @@ def test_dated_member_publication_does_not_wait_for_whole_archive():
     assert named(required[4])['continue-on-error'] is True
 
 
-def test_exact_checked_continuation_skips_duplicate_old_seed_restore():
+def test_exact_checked_continuation_reuses_certified_archive_and_keeps_independent_publication():
     values = state()
+    values['steps.config.outputs.dec10_sources'] = 'true'
     restore = named('Restore verified scoped whole delivery')
     assert enters(restore, values)
     values['steps.checked_dec11_resume.outputs.ready'] = 'true'
     assert not enters(restore, values)
-    assert '--exact-dec11-prefix-review' in named('Earn original formal rebalance and next-session handoff')['run']
-    assert '--exact-dec11-prefix-review' in named('Pack verified scoped whole state')['run']
+    for step in ('Capture original R boundaries before source collection',
+                 'Prepare current close sources for exactly 300 candidates'):
+        assert not enters(named(step), values)
+    handoff = named('Earn original formal rebalance and next-session handoff')
+    assert enters(handoff, values)
+    assert 'continue_microcap_dec11_sealed_member.py' in handoff['run']
+    assert '--parent-receipt scoped-parent-restore.json' in handoff['run']
+    assert enters(named('Verify exact dated handoff with the existing E1 daily reader'), values)
+    assert enters(named('Reconcile exact checkpoint publication before writing'), values)
+    assert '"$SEALED_MEMBER" != \'true\'' in named('Pack verified scoped whole state')['run']
 
 
 def test_checked_pack_nav_acceptance_keeps_native_gate_and_skips_whole_publication():
