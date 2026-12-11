@@ -8,7 +8,7 @@ permissions:
   actions: read
 jobs:
   compute:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Resume Dec 10 Microcap from sealed stock stage inputs'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Resume Dec 10 Microcap and retain verified candidate'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -48,14 +48,27 @@ jobs:
           python-version: '3.14.4'
       - name: Install dependencies from the existing scoped workflow
         run: python -m pip install 'numpy==2.4.3' 'pandas==2.3.3' requests matplotlib 'akshare==1.18.46' 'baostock==0.9.1'
-      - name: Independently restore original archive and activate only the eight reviewed source paths
+      - name: Restore all original bytes using the matched independent acceptance and activate only the eight reviewed sources
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python -B automation/scripts/microcap_scoped_whole_recovery.py --root scoped-consumer \
-            --bundle "$RUNNER_TEMP/dec08.zip" --receipt "$RUNNER_TEMP/dec08-restore.json" \
-            --runtime-sha "$BASELINE" --not-after-date "$TARGET" --exact-release-date 2026-12-08 --verify-installed-files \
-            --fallback-url https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261208-ac8d7f4e/microcap-whole-delivery-state-20261208-ac8d7f4e.zip \
-            --fallback-sha256 0271306e6107d65f44b9e68121f78ef9495884119f37b304ec3d3d3e0a91ea38 > "$RUNNER_TEMP/dec08-restore-result.json" || { cat "$RUNNER_TEMP/dec08-restore-result.json"; exit 1; }
-          python -B automation/scripts/check_microcap_scoped_archive.py --root scoped-consumer --receipt "$RUNNER_TEMP/dec08-restore.json" --out "$RUNNER_TEMP/dec08-acceptance.json" > "$RUNNER_TEMP/archive-check.json" || { cat "$RUNNER_TEMP/archive-check.json"; exit 1; }
+          set -euo pipefail
+          gh api /repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16248827646 --jq '.workflow_run.id' | grep -Fx 48226156129
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/liuruojiang/codex-daily-automation-probe/actions/artifacts/16248827646/zip" -o "$RUNNER_TEMP/accepted-dec08.zip"
+          PYTHONPATH="$PWD/automation/scripts" python -B - <<'PY'
+          import os
+          from pathlib import Path
+          from microcap_reviewed_runtime_recovery import read_archive_acceptance
+          from microcap_scoped_whole_recovery import recover
+          t=Path(os.environ['RUNNER_TEMP'])
+          baseline=os.environ['BASELINE']
+          expected='0271306e6107d65f44b9e68121f78ef9495884119f37b304ec3d3d3e0a91ea38'
+          p=read_archive_acceptance(t/'accepted-dec08.zip','7ef8fa136550d94f90b2494d220962f378cbc4ff23bf9c633f33f85ed038741d')
+          assert p['runtime_sha']==p['source_manifest_release_sha']==baseline and p['seed_date']=='2026-12-08' and p['bundle_sha256']==expected
+          actual=recover(root=Path('scoped-consumer'),runtime_sha=baseline,not_after=os.environ['TARGET'],bundle=t/'dec08.zip',receipt=t/'dec08-restore.json',token='',fallback_url='https://github.com/liuruojiang/codex-daily-automation-probe/releases/download/microcap-scoped-whole-20261208-ac8d7f4e/microcap-whole-delivery-state-20261208-ac8d7f4e.zip',fallback_sha256=expected,exact_release_date='2026-12-08',verify_installed_files=True,prior_acceptance=p)
+          assert actual['prior_archive_acceptance_sha256']==p['proof_sha256'] and actual['native_restore']['ok'] is True
+          print('Rechecked exact original archive, all installed bytes, and 16 independently accepted stream identities')
+          PY
           python -B automation/scripts/activate_microcap_scoped_runtime.py --help
           PYTHONPATH="$PWD/automation/scripts" python -B - <<'PY'
           import os
@@ -186,6 +199,23 @@ jobs:
           (Path(os.environ['RUNNER_TEMP'])/'dec10-candidate-summary.json').write_text(json.dumps(m))
           print(json.dumps(m))
           PY
+      - name: Seal verified candidate inputs and results to the desktop recipient
+        id: private_candidate
+        if: always()
+        run: |
+          if [[ ! -f scoped-prepare/prepared.json ]]; then exit 0; fi
+          python -m pip install 'cryptography==51.0.1'
+          python -B automation/scripts/microcap_dec10_private_candidate.py seal . "$RUNNER_TEMP/dec10-candidate.sealed"             automation/config/microcap_dec10_candidate_delivery_public.pem
+          test -f "$RUNNER_TEMP/dec10-candidate.sealed"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Retain only encrypted candidate material
+        if: always() && steps.private_candidate.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: dec10-private-candidate-sealed
+          path: ${{ runner.temp }}/dec10-candidate.sealed
+          if-no-files-found: error
+          retention-days: 5
       - name: Preserve exact failing stage even if native preparation stopped
         if: always()
         run: |
@@ -208,7 +238,7 @@ jobs:
           prep_logs=Path("scoped-prepare/commands")
           phases={folder:len(list(prep_logs.glob(folder+"-*/process.json")))
                   for folder in ("warm-sealed-stock-inputs","maintain","stage")}
-          master={"target":"2026-12-10","warehouse_source_run":48593456319,"warehouse_artifact":16434449621,
+          master={"target":"2026-12-10","source_run":48593456319,"source_artifact":16434449621,
                   "status":result.get("status") or progress.get("status") or "no_native_result",
                   "processed":result.get("processed",progress.get("processed")),
                   "complete":result.get("complete",progress.get("complete")),
