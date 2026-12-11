@@ -1,14 +1,14 @@
-name: Dec 10 reviewed microcap compute candidate
+name: Dec 10 Microcap sealed-stage continuation
 on:
   push:
-    branches: [dot/microcap-d10-exact-runtime-review]
+    branches: [codex/microcap-dec10-sealed-stage-continuation]
     paths: [.github/workflows/microcap-d10-reviewed-compute.yml]
 permissions:
   contents: read
   actions: read
 jobs:
   compute:
-    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Exercise the exact reviewed Dec 10 candidate through the unchanged notice checks'
+    if: github.repository == 'liuruojiang/codex-daily-automation-probe' && github.event.head_commit.message == 'Resume Dec 10 Microcap from sealed stock stage inputs'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -86,6 +86,10 @@ jobs:
           edit('microcap_notice_prefix.py','CONSUMER_READERS = frozenset({CONSUMER','DEC10_REVIEWED_READER = "'+sink+'"\nCONSUMER_READERS = frozenset({DEC10_REVIEWED_READER,CONSUMER')
           edit('run_microcap_scoped_rebalance.py','from scripts.top100_delivery import verify_release','from scripts.top100_delivery import verify_candidate_release')
           edit('run_microcap_scoped_rebalance.py','release=verify_release(root)','release=verify_candidate_release(root,actual)')
+          # Insert source hydration after native bootstrap and source warming, before native proof readback.
+          maintain_line="        run('maintain',"
+          warm_step="        run('warm-sealed-stock-inputs',[sys.executable,'-B',SCRIPTS/'microcap_dec10_sealed_stage_inputs.py','hydrate',__import__('os').environ['MICROCAP_DEC10_SEALED_SOURCE']])\n"
+          edit('run_microcap_scoped_rebalance.py',maintain_line,warm_step+maintain_line)
           profile=json.loads((c/'microcap_local_producer_runtime_20261210_candidate.json').read_bytes())
           assert profile['runtime_sha']==new and profile['role']=='source_preparation_only' and profile['max_candidates']==300
           shutil.copyfile(c/'microcap_local_producer_runtime_20261210_candidate.json',c/'microcap_local_producer_runtime.json')
@@ -102,7 +106,7 @@ jobs:
           python -B automation/scripts/microcap_scoped_settings.py --config automation/config/microcap_scoped_rebalance.json --roster-bundle scoped-weekly-roster.zip
           python -B automation/scripts/microcap_scoped_roster.py restore --bundle scoped-weekly-roster.zip \
             --sha256 beb36503d4273676b3b8dbd662611abaf09ffed7196e3c697ff224a58dfa07d0 --date "$TARGET" --out scoped-weekly-roster
-      - name: Preserve only the sealed original raw quote inputs for the two reviewed symbols
+      - name: Restore original boundary pages and sealed raw inputs for the two reviewed symbols
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -142,11 +146,12 @@ jobs:
                       with out.open('xb') as fp: fp.write(raw)
               print('restored exact raw quote evidence files:',len(selected))
           PY
-          rm "$RUNNER_TEMP/dec10-source.zip"
-      - name: Prepare and stage the original-date 300-stock universe through native validators
+          python -B automation/scripts/microcap_dec10_sealed_stage_inputs.py boundaries "$RUNNER_TEMP/dec10-source.zip"
+      - name: Revalidate sealed stock stages and recover missing native inputs only
         env:
           MICROCAP_WARM_ROSTER_MANIFEST: scoped-weekly-roster/latest.json
         run: |
+          export MICROCAP_DEC10_SEALED_SOURCE="$RUNNER_TEMP/dec10-source.zip"
           command=(python -B automation/scripts/run_microcap_scoped_rebalance.py prepare --consumer scoped-consumer --consumer-sha "$CONSUMER" \
             --producer scoped-source-state/runtime --state scoped-source-state --pool "$MICROCAP_WARM_ROSTER_MANIFEST" --date "$TARGET" --out scoped-prepare \
             --warm-source-config automation/config/microcap_local_maintenance.json --warm-notice-prefix-config automation/config/microcap_notice_prefix.json)
@@ -181,6 +186,46 @@ jobs:
           (Path(os.environ['RUNNER_TEMP'])/'dec10-candidate-summary.json').write_text(json.dumps(m))
           print(json.dumps(m))
           PY
+      - name: Preserve exact failing stage even if native preparation stopped
+        if: always()
+        run: |
+          python -B - <<'PY'
+          import json,os,re
+          from pathlib import Path
+          work=Path("scoped-source-state/runs/2026-12-10")
+          def load(path):
+              return json.loads(path.read_bytes()) if path.is_file() else {}
+          result=load(work/"result.json")
+          progress=load(work/"progress.json")
+          notice=load(work/"notice.json")
+          def clean(detail):
+              problem=str(detail.get("error",""))
+              problem=re.sub(r'https?://\S+|/home/runner/\S+', '[source redacted]', problem)
+              return {"status":detail.get("status"),"error_type":detail.get("error_type"),"error":problem[:360]}
+          source_failures=result.get("failures") or progress.get("failures", {})
+          failures={code:{stage:clean(detail) for stage,detail in stages.items()}
+                    for code,stages in source_failures.items() if re.fullmatch(r'\d{6}', code)}
+          prep_logs=Path("scoped-prepare/commands")
+          phases={folder:len(list(prep_logs.glob(folder+"-*/process.json")))
+                  for folder in ("warm-sealed-stock-inputs","maintain","stage")}
+          master={"target":"2026-12-10","warehouse_source_run":48593456319,"warehouse_artifact":16434449621,
+                  "status":result.get("status") or progress.get("status") or "no_native_result",
+                  "processed":result.get("processed",progress.get("processed")),
+                  "complete":result.get("complete",progress.get("complete")),
+                  "reused_stages":result.get("reused_stages",progress.get("reused_stages")),
+                  "notice":clean(notice),"current_names_status":result.get("current_names_status"),
+                  "metadata_status":result.get("metadata_status"),"failures":failures,
+                  "phase_receipt_counts":phases,"formal_publication":False}
+          (Path(os.environ["RUNNER_TEMP"])/"dec10-sealed-stage-result.json").write_text(json.dumps(master,ensure_ascii=False,indent=2))
+          PY
+      - name: Upload minimal native continuation outcome
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dec10-sealed-stage-result
+          path: ${{ runner.temp }}/dec10-sealed-stage-result.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Keep only non-sensitive candidate proof
         uses: actions/upload-artifact@v7
         with:
