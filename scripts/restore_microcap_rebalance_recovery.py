@@ -319,12 +319,25 @@ def discover(token, runtime_sha, *, current_run_id=None, phases=None, excluded_a
     return None
 
 
-def recover(*, runtime_sha, producer_sha, not_after, out, token, current_run_id=None, orphan_only=False):
+def recover(*, runtime_sha, producer_sha, not_after, out, token, current_run_id=None,
+            orphan_only=False, dec11_checked_seal=False):
     from microcap_dec10_recovery_contract import CONSUMER, PRODUCER, NEXT_SESSION
 
     out = Path(out).resolve()
     if out.exists():
         raise RecoveryError('preserve_existing_recovery_destination')
+    if dec11_checked_seal:
+        from microcap_dec11_packed_nav import (
+            ARTIFACT_BYTES, ARTIFACT_ID, ARTIFACT_SHA, ATTEMPT, RUN_ID, SOURCE_HEAD, checked_source,
+        )
+        if (runtime_sha, producer_sha, not_after) != (CONSUMER, PRODUCER, NEXT_SESSION) or orphan_only:
+            raise RecoveryError('checked_dec11_seal_requires_the_exact_dated_recovery')
+        url = checked_source(api_json, token)
+        item = dict(id=ARTIFACT_ID, phase='state', archive_download_url=url,
+                    digest=f'sha256:{ARTIFACT_SHA}', size_in_bytes=ARTIFACT_BYTES,
+                    original_run=dict(id=RUN_ID, run_attempt=ATTEMPT, head_sha=SOURCE_HEAD))
+        return _recover_candidate(item=item, runtime_sha=runtime_sha, producer_sha=producer_sha,
+                                  not_after=not_after, out=out, token=token, orphan_only=False)
     # On the dated recovery, a timed-out attempt can publish a newer boundary
     # without publishing its attempted state. Keep the earlier sealed source state.
     prefer_state = (runtime_sha, producer_sha, not_after) == (CONSUMER, PRODUCER, NEXT_SESSION)
@@ -1139,6 +1152,7 @@ def main():
     read.add_argument('--out', type=Path, required=True)
     read.add_argument('--github-output', type=Path)
     read.add_argument('--orphan-only', action='store_true')
+    read.add_argument('--dec11-checked-seal', action='store_true')
     pub = sub.add_parser('publication')
     pub.add_argument('--kind', choices=('checkpoint','whole'), required=True)
     pub.add_argument('--checkpoint', type=Path)
@@ -1163,7 +1177,7 @@ def main():
         result = recover(runtime_sha=args.runtime_sha, producer_sha=args.producer_sha,
             not_after=args.not_after_date, out=args.out, token=os.environ.get('GITHUB_TOKEN'),
             current_run_id=int(os.environ['GITHUB_RUN_ID']) if os.environ.get('GITHUB_RUN_ID') else None,
-            orphan_only=args.orphan_only)
+            orphan_only=args.orphan_only, dec11_checked_seal=args.dec11_checked_seal)
         if args.github_output:
             with args.github_output.open('a', encoding='utf-8') as output:
                 output.write('restored=' + str(result['restored']).lower() + '\n')

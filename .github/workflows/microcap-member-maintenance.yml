@@ -326,9 +326,14 @@ jobs:
           TARGET: ${{ steps.schedule.outputs.date }}
           RUNTIME_SHA: ${{ steps.config.outputs.runtime_sha }}
           PRODUCER_SHA: ${{ steps.config.outputs.producer_sha }}
+          DATED: ${{ steps.config.outputs.dec10_sources }}
         run: |
           args=()
-          if [[ "${{ steps.plan.outputs.run }}" != 'true' ]]; then args+=(--orphan-only); fi
+          if [[ "${{ steps.plan.outputs.run }}" != 'true' ]]; then
+            args+=(--orphan-only)
+          elif [[ "$DATED" == 'true' && "$TARGET" == '2026-12-11' ]]; then
+            args+=(--dec11-checked-seal)
+          fi
           python -B automation/scripts/restore_microcap_rebalance_recovery.py recover --runtime-sha "$RUNTIME_SHA" --producer-sha "$PRODUCER_SHA" --not-after-date "$TARGET" --out scoped-resume --github-output "$GITHUB_OUTPUT" "${args[@]}"
       - name: Validate preserved earned whole archive without refreshing
         id: orphan

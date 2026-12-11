@@ -42,6 +42,31 @@ def test_dated_recovery_prefers_complete_state_over_a_new_boundary(tmp_path, mon
     assert calls == ([{'state'}] if has_state else [{'state'}, {'boundaries'}])
 
 
+def test_checked_dec11_retry_ignores_newer_weak_seals(tmp_path, monkeypatch):
+    import microcap_dec11_packed_nav as sealed
+
+    url = 'https://api.github.com/repos/fixture/artifact/zip'
+    monkeypatch.setattr(sealed, 'checked_source', lambda reader, token: url)
+
+    def discover(*args, **kwargs):
+        pytest.fail('The exact checked retry may not use latest artifact discovery')
+
+    def recover_candidate(*, item, orphan_only, **kwargs):
+        assert item['archive_download_url'] == url
+        assert item['digest'] == f'sha256:{sealed.ARTIFACT_SHA}'
+        assert item['original_run']['id'] == sealed.RUN_ID
+        assert not orphan_only
+        return {'artifact_id': item['id']}
+
+    monkeypatch.setattr(m, 'discover', discover)
+    monkeypatch.setattr(m, '_recover_candidate', recover_candidate)
+    inputs = dict(runtime_sha=sealed.CONSUMER, producer_sha=sealed.PRODUCER,
+                  out=tmp_path/'out', token='fixture', dec11_checked_seal=True)
+    assert m.recover(not_after=sealed.DATE, **inputs)['artifact_id'] == sealed.ARTIFACT_ID
+    with pytest.raises(m.RecoveryError, match='exact_dated_recovery'):
+        m.recover(not_after='2026-12-10', **inputs)
+
+
 def put(root, name, value):
     path = root / name; path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(value if isinstance(value, bytes) else encode(value))
