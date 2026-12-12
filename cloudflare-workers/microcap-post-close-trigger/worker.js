@@ -69,6 +69,14 @@ async function readDecisionArchive(endpoint, headers, artifact, request) {
   return {...JSON.parse(decoder.decode(bytes)), artifact: artifact.id, archive: hash};
 }
 
+function openingEpochMicros(value) {
+  const match = typeof value === "string" && value.match(/T\d\d:\d\d:\d\d(?:\.(\d+))?(?:Z|[+-]\d\d:\d\d)$/);
+  const millis = Date.parse(value);
+  if (!match || !Number.isSafeInteger(millis * 1000)) throw Error("invalid opening timestamp");
+  const fraction = (match[1] ?? "").padEnd(6, "0");
+  return millis * 1000 + Number(fraction.slice(3, 6));
+}
+
 export async function openingInput(repo, headers, session, request = fetch) {
   const endpoint = "https://api.github.com/repos/" + repo + "/actions/";
   async function read(suffix) {
@@ -100,18 +108,18 @@ export async function openingInput(repo, headers, session, request = fetch) {
         !/^\d{4}-\d{2}-\d{2}$/.test(decision.day) || decision.day >= session ||
         decision.next_session !== session || !/^[0-9a-f]{64}$/.test(packet.digest))
       throw Error("decision identity");
-    const started = Date.parse(decision.day + "T15:10:00+08:00");
-    const deadline = Date.parse(decision.day + "T23:00:00+08:00");
-    const published = Date.parse(artifact.created_at);
-    const observed = Date.parse(decision.observed);
+    const started = openingEpochMicros(decision.day + "T15:10:00+08:00");
+    const deadline = openingEpochMicros(decision.day + "T23:00:00+08:00");
+    const published = openingEpochMicros(artifact.created_at);
+    const observed = openingEpochMicros(decision.observed);
     if (!Number.isFinite(published) || !Number.isFinite(observed) ||
-        published < observed - 1000 || observed < started) throw Error("decision chronology");
+        published < observed - 1_000_000 || observed < started) throw Error("decision chronology");
     if (decision.state === "READY" && (published > deadline || observed > deadline)) {
       rejected = true;
       continue;
     }
     const claimed = decision.day >= "2026-12-24";
-    const carryAt = deadline + (claimed ? 5 * 60000 : 0);
+    const carryAt = deadline + (claimed ? 5 * 60_000_000 : 0);
     if (decision.state !== "READY" && !(decision.state === "CARRY" && observed >= carryAt &&
         published >= carryAt && Array.isArray(decision.target) && decision.target.length === 0))
       throw Error("decision outcome");
@@ -126,13 +134,13 @@ export async function openingInput(repo, headers, session, request = fetch) {
       const steps = job.steps ?? [];
       for (const step of steps) {
         if (step.name !== "Publish sealed opening decision" || step.conclusion !== "success" ||
-            !(published >= Date.parse(step.started_at) - 1000 && published <= Date.parse(step.completed_at) + 1000))
+            !(published >= openingEpochMicros(step.started_at) - 1_000_000 && published <= openingEpochMicros(step.completed_at) + 1_000_000))
           continue;
         if (claimed && !steps.some(reserve => reserve.name === "Reserve production decision once" &&
           reserve.conclusion === "success" && Number.isInteger(reserve.number) &&
           Number.isInteger(step.number) && reserve.number < step.number &&
-          Date.parse(reserve.completed_at) <= Date.parse(step.started_at))) continue;
-        uploads.push(Date.parse(step.completed_at));
+          openingEpochMicros(reserve.completed_at) <= openingEpochMicros(step.started_at))) continue;
+        uploads.push(openingEpochMicros(step.completed_at));
       }
     }
     if (uploads.length !== 1) throw Error("decision publication or durable reservation step unverified");

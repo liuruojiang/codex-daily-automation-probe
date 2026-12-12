@@ -2,7 +2,7 @@
 from datetime import date,datetime,time,timedelta,timezone
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal as D,ROUND_HALF_UP,DecimalException
-import base64,binascii,json,hashlib,re,csv,io
+import base64,binascii,json,hashlib,re,csv,io,os
 from urllib.request import Request,urlopen
 from pathlib import Path
 
@@ -255,6 +255,13 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
     transition=None;marks=None
     if due(last,cal):
         check(not p.get('next_rebalance_date') or p['next_rebalance_date']==str(last),"wrong boundary")
+        archived_negative_sha256 = None
+        if isinstance(opening_packet, dict) and opening_packet.get("schema") == "microcap_original_opening_archive_v2":
+            check(historical, "Archived opening envelope is historical only")
+            from authenticate_microcap_opening import archived_negative
+            envelope = opening_packet
+            opening_packet = archived_negative(envelope, str(last), day, os.getenv("OPENING_ARCHIVE_HMAC_V1",""))
+            archived_negative_sha256 = envelope["packet_sha256"]
         a = packet(opening_packet, day, str(last), prior)
         negative_receipt = opening_packet in ('ABSENT', 'UNAVAILABLE') if isinstance(opening_packet, str) else False
         # Historical callers may pass an explicit per-R negative result from the
@@ -295,6 +302,8 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
                         opening_evidence_issues=issues,
                         blocked_entries=sorted(set(target)-set(syms(members))),
                         retained_exits=sorted(set(syms(members))-set(target)))
+        if archived_negative_sha256 is not None:
+            transition["archived_signed_negative_sha256"] = archived_negative_sha256
         future=next((str(x) for x in cal if x>=d and due(x,cal)),None)
         p=dict(schema="member_period_v1",protocol=MODE,bootstrap_sha256=BASE,package_id=fp(transition),
                anchor_day=str(last),member_as_of=str(last) if state=='READY' else p['member_as_of'],effective_from=day,

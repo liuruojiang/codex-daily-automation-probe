@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
 import os
 import re
 
@@ -33,6 +35,29 @@ def verify_signature(secret, proof, dispatch_key, packet, history):
     recent = json.loads(history)
     if not isinstance(recent, dict) or len(recent) > 6:
         raise ValueError("Invalid dated opening history")
+
+
+def archived_negative(envelope, signal_day, session, secret):
+    """Recover only the state inside the verified original R packet."""
+    if (envelope.get("schema") != "microcap_original_opening_archive_v2" or
+            envelope.get("key_version") != "archive-hmac-v1" or envelope.get("signal_day") != signal_day or
+            envelope.get("session") != session or envelope.get("dispatch_key") != "microcap-intraday-" + session or
+            envelope.get("by_session") != "{}"):
+        raise ValueError("Archived opening envelope date, history or key version differs")
+    raw = envelope["packet"]
+    if not isinstance(raw, str) or hashlib.sha256(raw.encode()).hexdigest() != envelope.get("packet_sha256"):
+        raise ValueError("Archived opening packet bytes differ")
+    verify_signature(secret, envelope["proof"], envelope["dispatch_key"], raw, envelope["by_session"])
+    item = json.loads(raw)
+    if item.get("opening_session") != session or "decision" in item or item.get("state") not in ("ABSENT","UNAVAILABLE"):
+        raise ValueError("Archived opening packet is not an explicit signed negative for R")
+    day = date.fromisoformat(session)
+    tz = ZoneInfo("Asia/Shanghai")
+    frozen_at = datetime.fromisoformat(item["as_of"])
+    if (frozen_at.utcoffset() is None or
+            not datetime.combine(day,time(9,10),tz) <= frozen_at < datetime.combine(day,time(9,25),tz)):
+        raise ValueError("Archived negative is outside the frozen R window")
+    return item["state"]
 
 
 if __name__ == "__main__":
