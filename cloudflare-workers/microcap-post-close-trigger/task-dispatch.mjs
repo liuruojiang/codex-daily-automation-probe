@@ -8,7 +8,7 @@ function github(env,def,request) {
   const call = (suffix, options={}) => request(endpoint+suffix, {
     headers: {Accept:"application/vnd.github+json","Content-Type":"application/json",
       Authorization:"Bearer "+env[key],"User-Agent":"registered-clock","X-GitHub-Api-Version":"2026-03-10"},
-    signal:AbortSignal.timeout(15000),redirect:"error",...options
+    signal:AbortSignal.timeout(15000),redirect:"manual",...options
   });
   const valid = (row,item) => row.event === "workflow_dispatch" && row.head_branch === "main" &&
     row.repository?.full_name === repo && row.path === ".github/workflows/"+def.workflow &&
@@ -58,7 +58,7 @@ export async function executeSlot(event,env,step,request=fetch,now=Date.now) {
         if (!env[key]) throw Error("Unbound target");
         const res=await request("https://api.github.com/repos/"+repo+"/actions/workflows/"+t.workflow,{
           headers:{Authorization:"Bearer "+env[key],"User-Agent":"registered-clock"},
-          signal:AbortSignal.timeout(15000),redirect:"error"});
+          signal:AbortSignal.timeout(15000),redirect:"manual"});
         if(!res.ok) throw Error("Workflow lookup failed: "+t.id+" "+res.status);
         const row=await res.json();
         if(row.state!=="active" || row.path!==".github/workflows/"+t.workflow)

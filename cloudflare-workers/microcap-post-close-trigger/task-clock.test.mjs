@@ -18,6 +18,7 @@ const run = {id:123,event:"workflow_dispatch",head_branch:"main",display_title:i
 const step = {do:(_,opts,fn)=>fn(), sleep:async()=>{}};
 const get = rows => ({workflow_runs:rows,total_count:rows.length});
 const send = (queue,methods=[],e=event,time=stamp)=>executeSlot(e,env,step,async(url,opts)=>{
+  assert.equal(opts.redirect,"manual");
   methods.push(opts.method||"GET");
   const row=queue.shift();
   if (row instanceof Error) throw row;
@@ -102,6 +103,7 @@ test("a silent primary, disabled workflow, or stale registry is visible even on 
   const signal={instanceId:id,payload:{pulse:stamp}};
   const calls=[];
   const request=async(url,opts)=>{
+    assert.equal(opts.redirect,"manual");
     calls.push(opts.method||"GET");
     return {ok:true,json:async()=>({state:"active",path:".github/workflows/"+url.split("/").at(-1)})};
   };
