@@ -1,0 +1,164 @@
+// One scheduled tick can start several independently durable slots.
+// Both clocks use exactly the same instance ID. No inbound HTTP interface.
+const MINUTE = 60_000;
+const clocks = new Map();
+const days = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+export const PRIMARY = "*/5 * * * *";
+export const SECONDARY = "2,7,12,17,22,27,32,37,42,47,52,57 * * * *";
+export const targets = new Map([
+  ["allocation", ["liuruojiang/multi-asset-allocation","ASHARE_GITHUB_TOKEN"]],
+  ["automation", ["liuruojiang/codex-daily-automation-probe","GITHUB_TOKEN"]],
+]);
+
+function local(timeZone, stamp) {
+  if (!clocks.has(timeZone)) clocks.set(timeZone, new Intl.DateTimeFormat("en-US", {
+    timeZone, weekday:"short",year:"numeric",month:"2-digit",day:"2-digit",
+    hour:"2-digit",minute:"2-digit",hourCycle:"h23"
+  }));
+  return Object.fromEntries(clocks.get(timeZone).formatToParts(stamp).map(x => [x.type,x.value]));
+}
+
+export function registry(raw) {
+  const tasks = JSON.parse(raw);
+  if (!Array.isArray(tasks) || !tasks.length) throw Error("Missing registered tasks");
+  const ids = new Set(), routes = new Set();
+  for (const t of tasks) {
+    const route = t.target + "/" + t.workflow;
+    if (t.id === "pulse" || !/^[a-z][a-z0-9-]{1,48}$/.test(t.id) || ids.has(t.id) || routes.has(route) ||
+        typeof t.enabled !== "boolean" || !targets.has(t.target) ||
+        !/^[a-zA-Z0-9_-]+\.ya?ml$/.test(t.workflow) ||
+        typeof t.title !== "string" || !t.title.includes("{slot}") ||
+        !t.calendar || !Array.isArray(t.days) || !t.days.length || !t.days.every(d => days.includes(d)) ||
+        !Object.keys(t.times).length || !Object.values(t.inputs).includes("{slot}") ||
+        !Object.values(t.inputs).every(v => ["boolean","string","number"].includes(typeof v)))
+      throw Error("Invalid or conflicting task: " + t.id);
+    local(t.calendar,0);
+    for (const [zone,times] of Object.entries(t.times)) {
+      local(zone,0);
+      if (!Array.isArray(times) || !times.length || new Set(times).size !== times.length ||
+          !times.every(time=>/^([01]\d|2[0-3]):[0-5][05]$/.test(time))) throw Error("Invalid slot: " + t.id);
+    }
+    ids.add(t.id); routes.add(route);
+  }
+  return tasks;
+}
+
+export function plan(task, stamp) {
+  if (!task.enabled || !Number.isSafeInteger(stamp) || stamp % (5*MINUTE)) return null;
+  const d = local(task.calendar, stamp);
+  if (!task.days.includes(d.weekday)) return null;
+  if (!Object.entries(task.times).some(([zone,times]) => {
+    const wall = local(zone,stamp);
+    return times.includes(wall.hour + ":" + wall.minute);
+  })) return null;
+  const date = [d.year,d.month,d.day].join("-");
+  const slot = new Date(stamp).toISOString().replace(".000Z","Z");
+  const expand = v => typeof v === "string" ? v.replaceAll("{slot}",slot).replaceAll("{date}",date) : v;
+  const inputs = Object.fromEntries(Object.entries(task.inputs).map(([k,v])=>[k,expand(v)]));
+  return {id:task.id+"-"+stamp, task:task.id, stamp, slot, date, title:expand(task.title), inputs};
+}
+
+export function admit(event, env, now) {
+  const {task,stamp} = event.payload;
+  const def = registry(env.TASK_REGISTRY).find(t=>t.id===task);
+  const item = def && plan(def,stamp);
+  if (!Number.isFinite(now) || !item || item.id !== event.instanceId || now < stamp || now >= stamp + 9*MINUTE)
+    throw Error("Unknown, disabled or expired task slot");
+  return {def,item};
+}
+
+async function ensure(binding, item, mode) {
+  const {id,task,stamp} = item;
+  if (mode !== "audit") {
+    try {
+      await binding.create({id,params:{task,stamp}});
+      return {id,mode,result:"created"};
+    } catch (err) {
+      // The create acknowledgement may have been lost. Never issue a second write here.
+      try {
+        const previous = await (await binding.get(id)).status();
+        if (["queued","running","waiting","complete"].includes(previous.status))
+          return {id,mode,result:previous.status};
+      } catch {}
+      throw Error(id + " failed to start or reconcile", {cause:err});
+    }
+  }
+  const state = await (await binding.get(id)).status();
+  if (state.status !== "complete" || state.output?.id !== id ||
+      !Number.isSafeInteger(state.output?.run_id) || state.output?.conclusion !== "success")
+    throw Error(id + " needs review: " + state.status);
+  return {id,mode,result:"github_success",run_id:state.output.run_id};
+}
+
+export async function fingerprint(tasks) {
+  const bytes = new TextEncoder().encode(JSON.stringify(tasks));
+  const data = await crypto.subtle.digest("SHA-256",bytes);
+  return Array.from(new Uint8Array(data),x=>x.toString(16).padStart(2,"0")).join("");
+}
+
+// A primary-only hourly pulse lets the independent recovery clock detect a missing
+// primary even on non-business days. The probe cannot enter the dispatch path.
+export async function pulse(binding,tasks,stamp,check) {
+  const id="pulse-"+stamp;
+  const hash=await fingerprint(tasks);
+  if (!check) {
+    try {
+      await binding.create({id,params:{pulse:stamp}});
+      return {id,mode:"pulse",result:"created"};
+    } catch (error) {
+      const status=await (await binding.get(id)).status();
+      if (!["queued","running","complete"].includes(status.status)) throw error;
+      return {id,mode:"pulse",result:status.status};
+    }
+  }
+  const state=await (await binding.get(id)).status();
+  if (state.status!=="complete" || state.output?.pulse!==stamp || state.output?.hash!==hash)
+    throw Error("Missing primary or mismatched registry: "+id);
+  return {id,mode:"pulse",result:"healthy"};
+}
+
+export async function tick(env, schedule, secondary, now = Date.now()) {
+  const clock = new Date(schedule?.scheduledTime).getTime();
+  const offset = secondary ? 2 : 0;
+  if (schedule?.cron !== (secondary ? SECONDARY : PRIMARY) || !Number.isFinite(clock) ||
+      clock % (5*MINUTE) !== offset*MINUTE || now < clock || now >= clock+5*MINUTE)
+    throw Error("Invalid or stale clock event");
+  const tasks = registry(env.TASK_REGISTRY);
+  const work = [];
+  for (const t of tasks) {
+    for (const lag of secondary ? [2,27] : [0]) {
+      const item = plan(t,clock-lag*MINUTE);
+      if (item) work.push(ensure(env.TASK_SLOT,item,lag===27?"audit":secondary?"rescue":"primary"));
+    }
+  }
+  const hour = clock - (secondary ? 7 : 0)*MINUTE;
+  if (hour % (60*MINUTE)===0) work.push(pulse(env.TASK_SLOT,tasks,hour,secondary));
+  const results = await Promise.allSettled(work);
+  const failed = results.filter(x=>x.status==="rejected");
+  if (failed.length) throw Error(failed.map(x=>String(x.reason)).join(", "));
+  return results.map(x=>x.value);
+}
+
+export function routeClock(legacy, secondary=false) {
+  return async (controller,env,ctx) => {
+    if (controller.cron !== (secondary ? SECONDARY : PRIMARY)) {
+      if (secondary) throw Error("Unexpected recovery clock");
+      return legacy.scheduled(controller,env,ctx);
+    }
+    const stamp = Math.floor(controller.scheduledTime/MINUTE)*MINUTE;
+    const utc = new Date(stamp).toISOString().slice(11,16);
+    const work = tick(env,{cron:controller.cron,scheduledTime:stamp},secondary);
+    ctx.waitUntil(work.then(async rows=>{
+      if (rows.length) console.log(JSON.stringify({clock:secondary?"recovery":"primary",stamp,rows}));
+      if (secondary && rows.length) {
+        await env.RECOVERY_CLOCK.create({id:"audit-"+stamp,params:{stamp,rows}});
+      }
+    }));
+    if (!secondary && (utc==="23:30" || utc==="01:00")) {
+      return legacy.scheduled({
+        cron:utc==="23:30"?"30 23 * * *":"0 1 * * *",scheduledTime:stamp,
+        noRetry:()=>controller.noRetry()
+      },env,ctx);
+    }
+  };
+}

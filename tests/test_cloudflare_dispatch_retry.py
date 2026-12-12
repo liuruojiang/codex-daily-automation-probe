@@ -135,10 +135,10 @@ def test_unknown_cron_never_sends(cron):
 def test_actual_config_keeps_existing_clocks_and_groups_late_portfolio_checks():
     config = json.loads((WORKER.parent / "wrangler.jsonc").read_text(encoding="utf-8"))
     assert config["name"] == "china-post-close-digests"
-    assert len(config["triggers"]["crons"]) == 5
+    assert len(config["triggers"]["crons"]) == 4
     assert set(config["triggers"]["crons"]) == {
         "0 8,12 * * MON-FRI", "30,40,50 9,10,11,12,13 * * MON-FRI",
-        "30 23 * * *", "0 1 * * *",
+        "*/5 * * * *",
         "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI",
     }
     assert config["vars"]["SUBA_ENABLED"] == "true"
@@ -154,7 +154,8 @@ def test_actual_config_keeps_existing_clocks_and_groups_late_portfolio_checks():
 def test_a_share_and_fix12_worker_transport_regressions():
     assert NODE, "Node is required for the A-share and FIX12 Worker transport audit"
     subprocess.run([NODE, "--test", str(WORKER.with_name("worker.test.mjs")),
-                    str(WORKER.with_name("icim-nav-continuation.test.mjs"))],
+                    str(WORKER.with_name("icim-nav-continuation.test.mjs")),
+                    str(WORKER.with_name("task-clock.test.mjs"))],
                    capture_output=True, encoding="utf-8", timeout=15, check=True)
 
 

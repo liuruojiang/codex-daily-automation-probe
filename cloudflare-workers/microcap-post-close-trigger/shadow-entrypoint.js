@@ -122,4 +122,13 @@ export class QuantCloudSlot extends WorkflowEntrypoint {
     return outcomes.map(value => value.value);
   }
 }
-export default worker;
+import { routeClock } from "./task-clock.mjs";
+import { executeSlot } from "./task-dispatch.mjs";
+
+export class RegisteredTaskSlot extends WorkflowEntrypoint {
+  async run(event, step) {
+    return executeSlot(event, this.env, step);
+  }
+}
+
+export default { ...worker, scheduled: routeClock(worker) };

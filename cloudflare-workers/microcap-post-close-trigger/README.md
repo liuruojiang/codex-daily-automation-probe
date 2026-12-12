@@ -89,3 +89,31 @@ is verified. Setting it to true suppresses the original GitHub scheduled
 producer; owner recovery remains available. To roll back, first return the
 private scheduled producer to service by setting its flag to false, then
 restore the preceding Worker version.
+
+## Registered tasks and recovery
+
+Deploy the main Worker from the current main branch of this directory only.
+The two daily routes at 23:30 UTC and 01:00 UTC share the five-minute clock.
+They keep their original inputs. The three other cron expressions are unchanged.
+A separate deployment from wrangler.recovery.jsonc owns the fifth cron.
+Keep both Worker names, the task Workflow and the private TASK_REGISTRY binding.
+Never replace the shared script from another repository or a stale checkout.
+
+A registered task uses a fixed repository alias, a main-branch workflow,
+a per-slot run title, a weekday calendar, IANA time zones, five-minute times
+and static inputs with {date} or {slot}. The two clocks read the same private
+registry. The recovery Worker holds no GitHub token. Each original task and UTC
+timestamp has one Workflow ID. At +2 minutes the second clock reconciles it.
+At +27 minutes it checks the GitHub result. The owning workflow must handle
+business deadlines, unknown external outcomes and duplicate suppression.
+An hourly read-only probe checks workflow availability. At seven minutes past
+the hour the second clock checks the probe and registry fingerprint.
+Inspect both Worker errors and the registered-clock-recovery records. These
+records do not certify downstream email delivery.
+
+Run the registered-clock tests and existing dispatch tests before release.
+Compare the live config against main and preserve secrets. Publish the primary
+first, check its four crons and existing workflow bindings, then deploy recovery.
+Check the combined five triggers and a fresh pulse. When rolling back, disable
+recovery's cron before restoring the old primary configuration. Restoring just
+an old code version does not restore its cron expressions.
