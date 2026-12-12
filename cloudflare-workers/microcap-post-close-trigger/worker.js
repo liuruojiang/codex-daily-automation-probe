@@ -185,8 +185,11 @@ async function readFrozenOpening(env, day, preserveNegative = false) {
     if (status !== "complete" || output?.session !== day ||
         !(Date.parse(output?.as_of) >= Date.parse(day + "T09:10:00+08:00") &&
           Date.parse(output?.as_of) < Date.parse(day + "T09:25:00+08:00"))) return undefined;
-    if (typeof output.packet === "object" && output.packet?.decision.next_session === day)
-      return {...output.packet, opening_session: day, as_of: output.as_of};
+    const packet = output.packet;
+    if (packet?.decision?.next_session === day) {
+      if (packet.decision.state === "READY" && !Array.isArray(packet.opening_quotes?.rows)) return undefined;
+      return {...packet, opening_session: day, as_of: output.as_of};
+    }
     if (!["ABSENT", "UNAVAILABLE"].includes(output.packet)) return undefined;
     return preserveNegative
       ? {state: output.packet, opening_session: day, as_of: output.as_of}
@@ -287,20 +290,42 @@ function splitTencentLine(line) {
 }
 
 
+function failedOpeningCapture(frozen, reason, timestamp) {
+  const begin = Date.parse(frozen.session + "T09:30:00+08:00");
+  if (!Number.isFinite(timestamp) || timestamp < begin || beijingDay(timestamp) !== frozen.session)
+    throw Error("Opening quote failure cannot be dated to the original session");
+  const opening_quotes = {observed_at: new Date(timestamp).toISOString(), rows: [], batch_sha256: [], reason};
+  return {...frozen, packet: {...frozen.packet, opening_quotes}};
+}
+
+export async function sealOpeningQuotes(frozen, step, now = Date.now, request = fetch) {
+  if (frozen.packet?.decision?.state !== "READY") return frozen;
+  const captureAt = new Date(frozen.session + "T09:35:00+08:00");
+  try {
+    if (now() < captureAt.getTime()) await step.sleepUntil("Wait for regular opening quotes", captureAt);
+    return await step.do("Capture the single opening quote record", {
+      retries: {limit: 0, delay: "1 second"}, timeout: "45 seconds",
+    }, () => captureOpeningQuotes(frozen, now, request));
+  } catch {
+    // The runtime may time out the entire step, outside the capture callback.
+    return step.do("Record failed opening quote step", {
+      retries: {limit: 0, delay: "1 second"}, timeout: "10 seconds",
+    }, () => failedOpeningCapture(frozen, "opening quote workflow step failed", now()));
+  }
+}
+
 export async function captureOpeningQuotes(frozen, now = Date.now, request = fetch) {
-  if (typeof frozen.packet !== "object" || frozen.packet?.decision?.state !== "READY") return frozen;
+  if (frozen.packet?.decision?.state !== "READY") return frozen;
   const begin = Date.parse(frozen.session + "T09:30:00+08:00");
   const end = Date.parse(frozen.session + "T09:45:00+08:00");
-  const stamp = () => new Date(now()).toISOString();
-  const recordFailure = reason => ({
-    ...frozen,
-    packet: {...frozen.packet, opening_quotes: {observed_at: stamp(), rows: [], batch_sha256: [], reason}},
-  });
-  if (now() < begin || now() >= end) return recordFailure("outside opening quote window");
+  const started = now();
+  if (started < begin || started >= end)
+    return failedOpeningCapture(frozen, "outside opening quote window", started);
   const {prior, target} = frozen.packet.decision;
   const valid = codes => Array.isArray(codes) && new Set(codes).size === 100 && codes.length === 100 &&
     codes.every(code => /^(?:00[0-3]|30[01]|60[0135]|688)\d{3}$/.test(code));
-  if (!valid(prior) || !valid(target)) return recordFailure("decision does not contain valid members");
+  if (!valid(prior) || !valid(target))
+    return failedOpeningCapture(frozen, "decision does not contain valid members", now());
   const codes = [...new Set([...prior, ...target])].sort();
   const groups = [codes.slice(0, 100), codes.slice(100)].filter(group => group.length);
   try {
@@ -334,11 +359,12 @@ export async function captureOpeningQuotes(frozen, now = Date.now, request = fet
       }
       return {digest, observed};
     }));
-    if (now() >= end) return recordFailure("opening quote capture finished after cutoff");
-    return {...frozen, packet: {...frozen.packet, opening_quotes: {observed_at: stamp(),
+    const completed = now();
+    if (completed >= end) return failedOpeningCapture(frozen, "opening quote capture finished after cutoff", completed);
+    return {...frozen, packet: {...frozen.packet, opening_quotes: {observed_at: new Date(completed).toISOString(),
       rows: evidence.flatMap(part => part.observed), batch_sha256: evidence.map(part => part.digest)}}};
   } catch {
-    return recordFailure("opening quote transport or identity failed");
+    return failedOpeningCapture(frozen, "opening quote transport or identity failed", now());
   }
 }
 

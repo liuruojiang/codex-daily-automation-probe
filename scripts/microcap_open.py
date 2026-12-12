@@ -137,8 +137,6 @@ def market(codes, day, mode, out, *, member_quotes=None):
 
 def sealed_opening(archive, expected, day):
     """Decode the single market-open observation sealed by the clock."""
-    if archive is None:
-        return {},dict.fromkeys(expected,'opening observation unavailable')
     from authenticate_microcap_opening import opening_quote_evidence
     observed=opening_quote_evidence(archive,day,max_rows=len(expected))
     start=datetime.fromisoformat(day+'T09:30:00+08:00')
@@ -273,8 +271,6 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
         if state=='READY':
             target=a['decision']['target']
             evidence=a.get('opening_quotes')
-            if historical and evidence is None:
-                raise ValueError('Historical READY needs the original opening quote evidence field')
             available,issues=sealed_opening(evidence,set(prior)|set(target),day)
             activity=(set(prior)-set(target))|(set(target)-set(prior))
             issues={code:reason for code,reason in issues.items() if code in activity}
@@ -284,7 +280,7 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
                 return [dict(rank=i+1,symbol=k,name=available[k][0] if k in available else old_names.get(k,k),
                              target_weight=.01) for i,k in enumerate(codes)]
 
-            no_open_evidence = evidence is None or not evidence["rows"]
+            no_open_evidence = not evidence["rows"]
             if not no_open_evidence:
                 marks_input=confirmed_marks(executable_sides(prior,target,available)[1],available,day,out) if mode=='close_confirmed' else None
                 after,sells,buys,factor,marks=settled_rotation(prior,target,quotes,available,day,mode,out,

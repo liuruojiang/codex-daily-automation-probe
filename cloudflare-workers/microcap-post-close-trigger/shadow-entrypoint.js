@@ -1,7 +1,7 @@
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
 import { runNavContinuation } from "./icim-nav-continuation.js";
-import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow, requireLeguleguDailyReceipt, quantCloudSlot, quantCloudRequests, dispatchQuantCloudSlot, icimPreopenSlot, findIcimPreopen, dispatchIcimPreopen, quantReadOnlyRepairSlot, repairQuantReadOnly, quantCutoverAuditSlot, runQuantCutoverAudit, openingFreezeSlot, freezeOpening, captureOpeningQuotes } from "./worker.js";
+import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow, requireLeguleguDailyReceipt, quantCloudSlot, quantCloudRequests, dispatchQuantCloudSlot, icimPreopenSlot, findIcimPreopen, dispatchIcimPreopen, quantReadOnlyRepairSlot, repairQuantReadOnly, quantCutoverAuditSlot, runQuantCutoverAudit, openingFreezeSlot, freezeOpening, sealOpeningQuotes } from "./worker.js";
 
 const DISPATCH_KEY = "icim-legulegu-shadow-20261207";
 const INSTANCE = DISPATCH_KEY + "-r2";
@@ -83,12 +83,7 @@ export class QuantCloudSlot extends WorkflowEntrypoint {
       const sealed = await step.do("Freeze the opening decision", {
         retries: {limit: 0, delay: "1 second"}, timeout: "3 minutes",
       }, () => freezeOpening(this.env, freeze));
-      if (sealed.packet?.decision?.state !== "READY") return sealed;
-      const captureAt = new Date(freeze.day + "T09:35:00+08:00");
-      if (Date.now() < captureAt.getTime()) await step.sleepUntil("Wait for regular opening quotes", captureAt);
-      return step.do("Capture the single opening quote record", {
-        retries: {limit: 0, delay: "1 second"}, timeout: "45 seconds",
-      }, () => captureOpeningQuotes(sealed));
+      return sealOpeningQuotes(sealed, step);
     }
     const audit = quantCutoverAuditSlot(stamp);
     if (audit && event.instanceId === audit.id) {
