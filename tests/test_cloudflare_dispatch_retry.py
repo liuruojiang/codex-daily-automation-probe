@@ -155,7 +155,8 @@ def test_a_share_and_fix12_worker_transport_regressions():
     assert NODE, "Node is required for the A-share and FIX12 Worker transport audit"
     subprocess.run([NODE, "--test", str(WORKER.with_name("worker.test.mjs")),
                     str(WORKER.with_name("icim-nav-continuation.test.mjs")),
-                    str(WORKER.with_name("task-clock.test.mjs"))],
+                    str(WORKER.with_name("task-clock.test.mjs")),
+                    str(WORKER.with_name("task-clock-audit.test.mjs"))],
                    capture_output=True, encoding="utf-8", timeout=15, check=True)
 
 

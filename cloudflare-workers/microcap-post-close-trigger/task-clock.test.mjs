@@ -1,27 +1,33 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {readFileSync} from "node:fs";
-import {PRIMARY,SECONDARY,routeClock,fingerprint,registry,plan,tick,targets} from "./task-clock.mjs";
+import {PRIMARY,SECONDARY,routeClock,fingerprint,definitionFingerprint,registry,plan,tick,targets} from "./task-clock.mjs";
 import {executeSlot} from "./task-dispatch.mjs";
 
 const stamp = Date.parse("2026-12-11T23:05:00Z");
-const task = {id:"clock-one",enabled:true,target:"automation",workflow:"local-example.yml",
+const task = {id:"clock-one",enabled:true,target:"automation",workflow:"local-example.yml",job:"report",
   title:"Example {slot}",calendar:"America/New_York",days:["Fri"],
   times:{"Asia/Shanghai":["07:05"]},inputs:{date:"{date}",external_slot:"{slot}"}};
 const other = {...task,id:"clock-two",workflow:"independent.yml",target:"allocation"};
 const item = plan(task,stamp);
-const event = {instanceId:item.id,payload:{task:task.id,stamp},timestamp:new Date(stamp)};
+const event = {instanceId:item.id,payload:{task:task.id,stamp,definition:await definitionFingerprint(task)},timestamp:new Date(stamp)};
 const env = {TASK_REGISTRY:JSON.stringify([task,other]),GITHUB_TOKEN:"test-only"};
 const run = {id:123,event:"workflow_dispatch",head_branch:"main",display_title:item.title,
   path:".github/workflows/"+task.workflow,created_at:item.slot,status:"completed",conclusion:"success",
+  run_attempt:1,head_sha:"a".repeat(40),
   repository:{full_name:targets.get(task.target)[0]}};
 const step = {do:(_,opts,fn)=>fn(), sleep:async()=>{}};
 const get = rows => ({workflow_runs:rows,total_count:rows.length});
-const send = (queue,methods=[],e=event,time=stamp)=>executeSlot(e,env,step,async(url,opts)=>{
+const job = {id:456,name:task.job,run_id:run.id,run_attempt:run.run_attempt,head_sha:run.head_sha,
+  status:"completed",conclusion:"success"};
+const jobs = (...rows) => ({jobs:rows,total_count:rows.length});
+const send = (queue,methods=[],e=event,time=stamp,paths=[])=>executeSlot(e,env,step,async(url,opts)=>{
   assert.equal(opts.redirect,"manual");
   methods.push(opts.method||"GET");
+  paths.push(new URL(url));
   const row=queue.shift();
   if (row instanceof Error) throw row;
+  if (typeof row==="number") return {ok:row>=200 && row<300,status:row};
   return {ok:true,status:200,json:async()=>row};
 },()=>time);
 function clock(binding,lag) {
@@ -51,7 +57,7 @@ test("missed primary, simultaneous tasks, repeated rescue and read-only audit",a
   const binding={
     create:async({id})=>{
       if(seen.has(id)) throw Error("exists");
-      seen.set(id,{status:"complete",output:{id,run_id:10,conclusion:"success"}});
+      seen.set(id,{status:"complete",output:{id,run_id:10,run_attempt:1,job:task.job,job_id:25,conclusion:"success"}});
     },
     get:async(id)=>({status:async()=>id.startsWith("pulse-")?
       {status:"complete",output:{pulse:Number(id.slice(6)),hash:await fingerprint([task,other])}}:seen.get(id)})
@@ -74,30 +80,90 @@ test("one failing task cannot block a sibling",async()=>{
 });
 test("lost response only reconciles through reads",async()=>{
   const calls=[];
-  assert.equal((await send([get([]),new Error("timeout"),get([run]),run],calls)).run_id,123);
-  assert.deepEqual(calls,["GET","POST","GET","GET"]);
+  assert.equal((await send([get([]),get([]),new Error("timeout"),get([run]),run,jobs(job)],calls)).run_id,123);
+  assert.deepEqual(calls,["GET","GET","POST","GET","GET","GET"]);
   const missing=[];
-  await assert.rejects(send([get([]),new Error("lost"),get([])],missing));
-  assert.deepEqual(missing,["GET","POST","GET"]);
+  await assert.rejects(send([get([]),get([]),new Error("lost"),get([])],missing));
+  assert.deepEqual(missing,["GET","GET","POST","GET"]);
+});
+test("write step adopts a newly visible run and fails closed on a fresh read error",async()=>{
+  const calls=[];
+  assert.equal((await send([get([]),get([run]),run,jobs(job)],calls)).run_id,run.id);
+  assert.deepEqual(calls,["GET","GET","GET","GET"]);
+  const rejected=[];
+  await assert.rejects(send([get([]), 502],rejected),/Run lookup failed: 502/);
+  assert.deepEqual(rejected,["GET","GET"]);
 });
 test("prior runs suppress POST, invalid state or identity never passes",async()=>{
   const calls=[];
-  await send([get([run]),run],calls);
-  assert.deepEqual(calls,["GET","GET"]);
+  await send([get([run]),run,jobs(job)],calls);
+  assert.deepEqual(calls,["GET","GET","GET"]);
   for(const bad of [{head_branch:"old"},{repository:{}},{display_title:"other"},{path:"other"},
       {event:"schedule"},{id:777},{conclusion:"failure"},{conclusion:"skipped"}])
-    await assert.rejects(send([get([]),{workflow_run_id:123},{...run,...bad}]));
-  for (const lookup of [get([run,run]),{...get([]),total_count:120},new Error("lookup unavailable")]) {
+    await assert.rejects(send([get([]),get([]),{workflow_run_id:123},{...run,...bad}]));
+  for (const lookup of [get([run,run]),get([{...run,path:run.path+"@refs/pull/1/merge"}]),
+    {...get([]),total_count:120},new Error("lookup unavailable")]) {
     const recorded=[];
     await assert.rejects(send([lookup],recorded));
     assert.deepEqual(recorded,["GET"]);
   }
 });
+test("exact run and job can sit on page two; incomplete pages fail before dispatch",async()=>{
+  const otherRuns=Array.from({length:100},(_,index)=>({id:1000+index,display_title:"Another slot"}));
+  const otherJobs=Array.from({length:100},(_,index)=>({id:2000+index,name:"Another job"}));
+  const runPage={workflow_runs:otherRuns,total_count:101};
+  const calls=[], paths=[];
+  const result=await send([runPage,{workflow_runs:[run],total_count:101},run,
+    {jobs:otherJobs,total_count:101},{jobs:[job],total_count:101}],calls,event,stamp,paths);
+  assert.equal(result.run_id,123);
+  assert.deepEqual(calls,["GET","GET","GET","GET","GET"]);
+  assert.deepEqual(paths.map(url=>url.searchParams.get("page")),["1","2",null,"1","2"]);
+  for (const invalid of [{workflow_runs:[run],total_count:102},{workflow_runs:[],total_count:101},
+    {workflow_runs:[otherRuns[0]],total_count:101}]) {
+    const methods=[];
+    await assert.rejects(send([runPage,invalid],methods),/Run/);
+    assert.deepEqual(methods,["GET","GET"]);
+  }
+  const capped=[];
+  await assert.rejects(send([{...runPage,total_count:1000}],capped),/Incomplete Run lookup/);
+  assert.deepEqual(capped,["GET"]);
+  const duplicateTitle={...otherRuns[0],display_title:item.title};
+  await assert.rejects(send([{...runPage,workflow_runs:[duplicateTitle,...otherRuns.slice(1)]},
+    {workflow_runs:[run],total_count:101}]),/Duplicate slot/);
+});
+test("workflow success requires its own completed job on the exact attempt",async()=>{
+  const paths=[];
+  const completed={...run,run_attempt:2,path:run.path+"@refs/heads/main"};
+  const required={...job,run_attempt:2};
+  const output=await send([get([completed]),completed,jobs(required)],[],event,stamp,paths);
+  assert.deepEqual(output,{id:item.id,run_id:123,run_attempt:2,job:"report",job_id:456,conclusion:"success"});
+  assert.match(paths.at(-1).pathname,/\/runs\/123\/attempts\/2\/jobs$/);
+  for (const invalid of [jobs(),jobs(job),jobs({...required,head_sha:"b".repeat(40)}),
+    jobs({...required,id:0}), jobs({...required,run_id:456}), jobs({...required,conclusion:"skipped"}),jobs(required,required),
+    {...jobs(required),total_count:101}]) {
+    await assert.rejects(send([get([completed]),completed,invalid]),/job/i);
+  }
+});
+test("explicit rejections preserve HTTP status and uncertain outcomes only use GET",async()=>{
+  for (const status of [401,403,404,422]) {
+    const calls=[];
+    await assert.rejects(send([get([]),get([]),status],calls),new RegExp("HTTP "+status));
+    assert.deepEqual(calls,["GET","GET","POST"]);
+  }
+  for (const status of [204,408,429,502]) {
+    const calls=[];
+    await send([get([]),get([]),status,get([run]),run,jobs(job)],calls);
+    assert.deepEqual(calls,["GET","GET","POST","GET","GET","GET"]);
+  }
+});
 test("bad or expired instance cannot submit",async()=>{
   const calls=[];
   await assert.rejects(send([],calls,{...event,instanceId:"forged"}));
-  await assert.rejects(send([get([])],calls,event,stamp+9*60000));
-  assert.deepEqual(calls,["GET"]);
+  await assert.rejects(send([],calls,{...event,payload:{...event.payload,definition:"stale"}}),
+    /Task definition changed/);
+  assert.deepEqual(calls,[]);
+  await assert.rejects(send([get([]),get([])],calls,event,stamp+9*60000),/expired task slot/);
+  assert.deepEqual(calls,["GET","GET"]);
 });
 test("a silent primary, disabled workflow, or stale registry is visible even on idle days",async()=>{
   const stamp=Date.parse("2026-12-11T23:10:00Z");
@@ -113,14 +179,15 @@ test("a silent primary, disabled workflow, or stale registry is visible even on 
   const output=await executeSlot(signal,{...env,ASHARE_GITHUB_TOKEN:"test"},step,request);
   assert.deepEqual(calls,["GET","GET"]);
   const binding={get:async()=>({status:async()=>({status:"complete",output})})};
-  assert.equal((await check(binding))[0].result,"healthy");
+  assert.equal((await check(binding)).find(row=>row.mode==="pulse").result,"healthy");
   await assert.rejects(check({get:async()=>{throw Error("missed")}}));
   output.hash="stale";
   await assert.rejects(check(binding));
   await assert.rejects(executeSlot(signal,{...env,ASHARE_GITHUB_TOKEN:"test"},step,
     async()=>({ok:true,json:async()=>({state:"disabled_manually"})})));
 });
-test("all previous daily routes run once, other cron expressions pass through unchanged",async()=>{
+test("all previous daily routes run once, other cron expressions pass through unchanged",async(t)=>{
+  t.mock.method(console,"log",()=>{});
   const seen=[];
   const initial=Date.parse("2026-12-12T00:00:00Z");
   const handle=routeClock({scheduled:c=>seen.push([c.cron,c.scheduledTime])});

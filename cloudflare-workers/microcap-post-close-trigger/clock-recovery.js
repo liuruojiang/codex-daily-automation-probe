@@ -5,7 +5,10 @@ import { routeClock } from "./task-clock.mjs";
 export class RecoveryClock extends WorkflowEntrypoint {
   async run(event, step) {
     const {stamp,rows} = event.payload;
-    if (event.instanceId !== "audit-"+stamp || !Array.isArray(rows)) throw Error("Invalid audit");
+    if (!Number.isSafeInteger(stamp) || event.instanceId !== "audit-"+stamp ||
+        !Array.isArray(rows) || !rows.length ||
+        !rows.every(row => typeof row?.id === "string" && typeof row.mode === "string" &&
+          typeof row.result === "string")) throw Error("Invalid audit");
     return step.do("Record reconciliation",async()=>({stamp,rows}));
   }
 }

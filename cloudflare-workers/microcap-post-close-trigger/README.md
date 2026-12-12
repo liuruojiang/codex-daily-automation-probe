@@ -100,11 +100,12 @@ Keep both Worker names, the task Workflow and the private TASK_REGISTRY binding.
 Never replace the shared script from another repository or a stale checkout.
 
 A registered task uses a fixed repository alias, a main-branch workflow,
-a per-slot run title, a weekday calendar, IANA time zones, five-minute times
+the required job name, a per-slot run title, a weekday calendar, IANA time zones, five-minute times
 and static inputs with {date} or {slot}. The two clocks read the same private
 registry. The recovery Worker holds no GitHub token. Each original task and UTC
-timestamp has one Workflow ID. At +2 minutes the second clock reconciles it.
-At +27 minutes it checks the GitHub result. The owning workflow must handle
+timestamp has one Workflow ID. At +2 and +7 minutes the second clock
+reconciles it within the same deadline. At +27 minutes it checks the GitHub
+run and required job. A run still in flight is checked again at +37 minutes. The first occurrence of a repeated wall time is used. The owning workflow must handle
 business deadlines, unknown external outcomes and duplicate suppression.
 A read-only probe checks workflow availability every ten minutes. Two minutes
 later the second clock checks the probe and registry fingerprint.
