@@ -1,3 +1,47 @@
+// Only the sealed decision crosses into the existing member report workflow.
+export async function openingInput(repo, headers, session, request=fetch) {
+  const api="https://api.github.com/repos/"+repo+"/actions/";
+  async function read(suffix) {
+    const r=await request(api+suffix,{headers,redirect:"manual",signal:AbortSignal.timeout(9000)});
+    if (r.status!==200) throw Error("decision lookup failed");
+    return r.json();
+  }
+  const name="micro-open-"+session;
+  const list=await read("artifacts?name="+name+"&per_page=3");
+  if (list.total_count===0) return "";
+  const a=list.artifacts[0];
+  if (list.total_count!==1 || a.name!==name || a.expired || a.size_in_bytes>16000) throw Error("ambiguous decision");
+  const run=await read("runs/"+a.workflow_run.id);
+  if (run.id!==a.workflow_run.id || run.path!==".github/workflows/microcap-open.yml" ||
+      run.event!=="schedule" || run.head_branch!=="main" || run.conclusion!=="success" ||
+      run.head_sha!==a.workflow_run.head_sha) throw Error("decision origin");
+  const link=await request(api+"artifacts/"+a.id+"/zip",{headers,redirect:"manual",signal:AbortSignal.timeout(9000)});
+  if (link.status!==302) throw Error("no archive redirect");
+  const url=new URL(link.headers.get("location"));
+  if (url.protocol!=="https:" || !/\.(blob\.core\.windows\.net|githubusercontent\.com|actions\.githubusercontent\.com)$/.test(url.hostname)) throw Error("unexpected artifact host");
+  const r=await request(url,{redirect:"error",signal:AbortSignal.timeout(12000)});
+  if (!r.ok) throw Error("archive read failed");
+  const data=new Uint8Array(await r.arrayBuffer());
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),x=>x.toString(16).padStart(2,"0")).join("");
+  if (data.length!==a.size_in_bytes || a.digest!=="sha256:"+hash) throw Error("artifact identity");
+  const u=new DataView(data.buffer), end=data.length-22;
+  const n=i=>u.getUint16(i,true), m=i=>u.getUint32(i,true);
+  const directory=m(end+16), start=30+n(26)+n(28), size=m(directory+20);
+  const text=new TextDecoder();
+  if (m(0)!==0x04034b50 || m(end)!==0x06054b50 || n(end+10)!==1 ||
+      m(directory)!==0x02014b50 || m(directory+24)>12000 || start+size>directory ||
+      text.decode(data.slice(30,30+n(26)))!=="decision.json") throw Error("invalid single decision");
+  const block=data.slice(start,start+size);
+  const bytes=n(8)===0 ? block : n(8)===8 ? new Uint8Array(await new Response(new Blob([block]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer()) : null;
+  if (!bytes || bytes.length!==m(directory+24)) throw Error("invalid decision codec");
+  const packet=JSON.parse(text.decode(bytes));
+  if (!Number.isFinite(Date.parse(packet.decision.day)) || !Number.isFinite(Date.parse(a.created_at)) || packet.decision.next_session!==session || (packet.decision.state==="READY" &&
+      Date.parse(a.created_at)>Date.parse(packet.decision.day+"T23:00:00+08:00"))) throw Error("late or misdated decision");
+  return JSON.stringify({...packet,artifact:a.id,archive:hash,run:run.id});
+}
+
+
+
 const REPOSITORY = "liuruojiang/codex-daily-automation-probe";
 const ASHARE_REPOSITORY = "liuruojiang/multi-asset-allocation";
 const SUBA_WORKFLOW = "a-share-suba-close.yml";
@@ -150,7 +194,16 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
   } else if (key) {
     inputs = { ...inputs, dispatch_key: key };
   }
-  const url = `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`;
+  if (workflow==="microcap-member-daily.yml" && env.MICROCAP_BIWEEKLY_OPEN==="true" && !inputs.cloud_prepare) {
+    const t=githubTarget(env,PORTFOLIO_WORKFLOW);
+    try {
+      inputs.opening_packet=await openingInput(t.repo,t.headers,new Date(scheduledTime+28800000).toISOString().slice(0,10));
+    } catch {
+      inputs.opening_packet="UNAVAILABLE";
+      console.warn("No verified opening receipt; preserve existing roster");
+    }
+  }
+  const url = "https://api.github.com/repos/"+repo+"/actions/workflows/"+workflow+"/dispatches";
   let lastError;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     let response;
@@ -483,7 +536,7 @@ export function quantCloudSlot(scheduledTime) {
 }
 
 export function quantCloudRequests(phase, env) {
-  if (phase === "source_prepare" && env.MICROCAP_CLOUD_SOURCE_ENABLED === "true") {
+  if (phase === "source_prepare" && env.MICROCAP_BIWEEKLY_OPEN!=="true" && env.MICROCAP_CLOUD_SOURCE_ENABLED === "true") {
     return [[PRIVATE_SOURCE_WORKFLOW, {}]];
   }
   if (phase === "prepare" || phase === "intraday") {
@@ -651,7 +704,7 @@ export default {
       }
       // Preserve both legacy times when this trigger replaces their shared cron.
       if (clock.getUTCMinutes() === 10) {
-        if (clock.getUTCHours() === 7 && env.MEMBER_DAILY_ENABLED === "true") {
+        if (clock.getUTCHours() === 7 && env.MICROCAP_BIWEEKLY_OPEN!=="true" && env.MEMBER_DAILY_ENABLED === "true") {
           ctx.waitUntil(dispatchWorkflow(env, "microcap-member-maintenance.yml", { task: "rebalance" }, stamp));
         }
         if (clock.getUTCHours() === 14 && env.PORTFOLIO_ENABLED === "true") {
@@ -706,11 +759,11 @@ export default {
     if (controller.cron === "10 7 * * MON-FRI" ||
         (controller.cron === REBALANCE_AND_LATE_PORTFOLIO_CRON &&
          clock.getUTCHours() === 7 && clock.getUTCMinutes() === 10)) {
-      if (env.MEMBER_DAILY_ENABLED !== "true") return;
+      if (env.MICROCAP_BIWEEKLY_OPEN==="true" || env.MEMBER_DAILY_ENABLED !== "true") return;
       ctx.waitUntil(dispatchWorkflow(env, "microcap-member-maintenance.yml", { task: "rebalance" }, controller.scheduledTime));
       return;
     }
-    if (controller.cron === "0 1 * * *" && env.MEMBER_DAILY_ENABLED === "true") {
+    if (controller.cron === "0 1 * * *" && env.MICROCAP_BIWEEKLY_OPEN!=="true" && env.MEMBER_DAILY_ENABLED === "true") {
       const weekday = new Date(controller.scheduledTime).getUTCDay();
       if (weekday >= 1 && weekday <= 5) {
         if (env.MICROCAP_CLOUD_SOURCE_ENABLED === "true") {

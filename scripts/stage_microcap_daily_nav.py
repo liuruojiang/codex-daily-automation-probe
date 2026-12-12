@@ -29,7 +29,8 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
     if actual != strategy:
         raise ValueError("Executed strategy differs from the checkpoint producer")
     sys.path.insert(0, str(root.resolve()))
-    from scripts.member_daily_signal import calculate_native, load_checkpoint, native_modules
+    from open_member_signal import calculate_native, load_checkpoint, native_modules
+    from microcap_open import MODE, BASE, PIN, LEGACY, verify as verify_open, check, syms
     from scripts.member_period_handoff import verify
 
     verify(previous)
@@ -37,11 +38,28 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
     before, old_files, _, _, old_history, old_turnover, old_states = load_checkpoint(previous)
     after, files, period, _, history, turnover, states = load_checkpoint(current)
     prior_day = before["as_of_date"]
-    if (before["strategy_sha"] != strategy or after["strategy_sha"] != strategy
+    changed=files['period'][1]!=old_files['period'][1]
+    event=period.get('transition') if changed else None
+    bootstrap=(day=='2026-12-14' and prior_day=='2026-12-11' and before['strategy_sha']==LEGACY and before['period']['sha256']==BASE)
+    if after.get("handoff_mode")==MODE:
+        check(after["previous_checkpoint_sha256"]==file_hash(previous) and strategy==PIN,"daily ancestor")
+        verify_open(after,{k:v[1] for k,v in files.items()})
+        if bootstrap:
+            check(syms(period["effective_members"])==syms(json.loads(old_files["period"][1])["effective_members"]),"bootstrap changed members")
+        elif changed:
+            check(event and event['previous_period']==before['period']['sha256'] and event['origin']==prior_day
+                  and event['day']==day and event['before']==json.loads(old_files["period"][1])["members_digest"],'open boundary proof')
+        if event and event["state"]=="READY":
+            check(files["turnover"][1].startswith(old_files["turnover"][1]) and len(turnover)==len(old_turnover)+1 and
+                  turnover.iloc[-1].execution_timing=="open" and turnover.iloc[-1].execution_date==day and
+                  abs(turnover.iloc[-1].two_side_cost_rate-event["cost"])<1e-12,"opening cost")
+        else:check(files["turnover"][1]==old_files["turnover"][1],"unearned turnover")
+    elif changed or old_files["turnover"][1]!=files["turnover"][1] or day>=period['next_rebalance_date']:
+        raise ValueError("legacy period change")
+    if ((before["strategy_sha"] != strategy and not bootstrap) or after["strategy_sha"] != strategy
             or after["as_of_date"] != day or before["next_trade_date"] != day
             or before.get("period_status", "current") != "current" or after["period_status"] != "current"
-            or not period["effective_from"] <= prior_day < day < period["next_rebalance_date"]
-            or files["period"][1] != old_files["period"][1] or files["turnover"][1] != old_files["turnover"][1]
+            or period["effective_from"]>day or (period.get("next_rebalance_date") and day>period["next_rebalance_date"])
             or not files["history"][1].startswith(old_files["history"][1])
             or len(history) != len(old_history) + 1):
         raise ValueError("Daily checkpoint must append exactly one session within the same confirmed period")
@@ -63,9 +81,21 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
             if (old_signal.iloc[0][field] != old_states["versions"][version][field]
                     or new_signal.iloc[0][field] != states["versions"][version][field]):
                 raise ValueError(f"Checkpoint model state changed for {version}: {field}")
+        if bootstrap:
+            check(before["version_state"]["sha256"]=="73f2b52f1d92348f6c7d713dd45a15ad499e9d97c73cd64bd154c62dd1467f94"
+                  and old_states["versions"][version]["official_close_confirmed_signal"]=="True","frozen Dec11 CSV receipt")
+            old_states["versions"][version]["official_close_confirmed_signal"]=True
         if any(state["signal_timing"] != "close_confirmed" or state["official_close_confirmed_signal"] is not True
                for state in (old_states["versions"][version], states["versions"][version])):
             raise ValueError(f"Checkpoint signal is not confirmed for {version}")
+        def settle(frame,events):
+            frame=frame.copy()
+            for entry in events.loc[events.execution_timing.eq("open")].itertuples():
+                i=frame.index.get_loc(__import__("pandas").Timestamp(entry.execution_date))
+                if frame.iloc[i-1]["holding"]!="cash" and frame.iloc[i]["holding"]!="cash":
+                    frame.loc[frame.index[i],"return_net"]=(1+float(frame.iloc[i]["return_net"]))*(1-float(entry.two_side_cost_rate))-1
+            return frame
+        old_net,net=settle(old_net,old_turnover),settle(net,turnover)
         before_value = float(old_net.iloc[-1]["return_net"])
         after_value = float(net.iloc[-1]["return_net"])
         shared = net["return_net"].iloc[:-1]
@@ -75,6 +105,8 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
         rates[leg], prior[leg], revisions[leg] = after_value, before_value, module.STRATEGY_REVISION
     return {
         "schema": SCHEMA, "date": day, "previous_date": prior_day,
+        "previous_period_sha256":before["period"]["sha256"],"open_transition":event,
+        "protocol":after.get("handoff_mode"),
         "strategy_sha": strategy, "period_sha256": after["period"]["sha256"],
         "previous_checkpoint_sha256": file_hash(previous), "checkpoint_sha256": file_hash(current),
         "checkpoint_artifact_id": checkpoint_artifact, "checkpoint_run_id": source_run,
@@ -103,3 +135,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

@@ -129,7 +129,7 @@ def validate_checkpoint_core(raw, policy):
     from microcap_recovery_handoff import validate_recovery_payload
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         payload={key:archive.read(checkpoint[key]['path']) for key in ('period','history','turnover','version_state','prices')}
-    validate_recovery_payload(checkpoint,payload)
+    validate_payload(checkpoint,payload)
 
 
 def validate_checkpoint_directory(path, policy):
@@ -151,4 +151,15 @@ def validate_checkpoint_directory(path, policy):
                        for p in (target, *target.parents) if p.is_relative_to(path.parent))):
             raise ValueError('Cached recovery payload contains a link or escapes its package')
         payload[role] = target.read_bytes()
-    validate_recovery_payload(checkpoint, payload)
+    validate_payload(checkpoint, payload)
+
+def validate_payload(checkpoint,payload):
+    if checkpoint.get("handoff_mode")=="free_biweekly_open_v1":
+        import hashlib
+        from microcap_open import verify
+        if any(hashlib.sha256(raw).hexdigest()!=checkpoint[k]["sha256"] for k,raw in payload.items()):
+            raise ValueError("Corrupt member dependency")
+        verify(checkpoint,payload)
+    else:
+        from microcap_recovery_handoff import validate_recovery_payload
+        validate_recovery_payload(checkpoint,payload)

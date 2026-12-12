@@ -128,7 +128,12 @@ def checkpoint_identity(raw, *, namespace=None):
         from microcap_recovery_handoff import DEC10_FORMAL_PRODUCER, RETURN_GUARD_RUNTIME, validate_recovery_payload
         if cp.get('strategy_sha')==DEC10_FORMAL_PRODUCER and namespace is not None and namespace!=RETURN_GUARD_RUNTIME:
             raise ValueError('B703 recovery checkpoint belongs to the existing E1 daily namespace')
-        validate_recovery_payload(cp,payload)
+        if cp.get('handoff_mode')=='free_biweekly_open_v1':
+            from microcap_open import verify, PIN
+            if namespace!=PIN:raise ValueError("Opening checkpoint needs its E1 namespace")
+            verify(cp,payload)
+        else:
+            validate_recovery_payload(cp,payload)
         symbols=[m['symbol'] for m in members]
         if (period.get('schema')!='member_period_v1' or len(symbols)!=100 or len(set(symbols))!=100
                 or any(re.fullmatch(r'\d{6}',s,flags=re.ASCII) is None for s in symbols)

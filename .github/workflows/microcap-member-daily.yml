@@ -3,6 +3,10 @@ run-name: ${{ inputs.dispatch_key != '' && format('microcap-dispatch:{0}', input
 on:
   workflow_dispatch:
     inputs:
+      opening_packet:
+        description: 'Sealed dated roster from the private selector'
+        type: string
+        default: ''
       dispatch_key:
         description: 'Scheduled slot identity for read-only dispatch reconciliation'
         type: string
@@ -375,11 +379,13 @@ jobs:
         run: python -B microcap/scripts/collect_member_daily_inputs.py --root microcap --checkpoint checkpoint/checkpoint.json --date '${{ steps.session.outputs.date }}' --mode '${{ inputs.publication_mode == 'realtime' && 'intraday' || 'close_confirmed' }}' --out daily-inputs
       - name: Compute three member daily signals
         id: compute
+        env:
+          OPENING_PACKET: ${{ inputs.opening_packet }}
         if: steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == '' && steps.previous.outputs.same_day != 'true'
         run: |
           data_args=(--quotes daily-inputs/quotes.json --hedge daily-inputs/hedge.json)
           if [[ -f daily-inputs/replay_manifest.json ]]; then data_args=(--replay-manifest daily-inputs/replay_manifest.json); fi
-          python -B microcap/scripts/member_daily_signal.py --root microcap --checkpoint checkpoint/checkpoint.json "${data_args[@]}" --date '${{ steps.session.outputs.date }}' --mode '${{ inputs.publication_mode == 'realtime' && 'intraday' || 'close_confirmed' }}' --out daily-result
+          python -B automation/scripts/open_member_signal.py --root microcap --checkpoint checkpoint/checkpoint.json "${data_args[@]}" --date '${{ steps.session.outputs.date }}' --mode '${{ inputs.publication_mode == 'realtime' && 'intraday' || 'close_confirmed' }}' --out daily-result
       - name: Render already confirmed same-day checkpoint
         id: saved
         if: steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == '' && steps.previous.outputs.same_day == 'true' && inputs.publication_mode == 'close_confirmed'
@@ -513,6 +519,7 @@ jobs:
             artifacts
             daily-result
             daily-result_replay
+            checkpoint
             daily-inputs
           if-no-files-found: warn
           retention-days: 90
@@ -546,7 +553,7 @@ jobs:
         run: |
           args=()
           if [[ -n "$DAILY_ARTIFACT" ]]; then args+=(--current-daily-artifact "$DAILY_ARTIFACT" --current-daily-receipt "$RUNNER_TEMP/daily-nav.json"); fi
-          python -B automation/scripts/check_microcap_portfolio_handoff.py --target "$TARGET" --out "$RUNNER_TEMP/microcap-portfolio-closeout.json" "${args[@]}"
+          python -B automation/scripts/check_microcap_portfolio_handoff.py --read-only --target "$TARGET" --out "$RUNNER_TEMP/microcap-portfolio-closeout.json" "${args[@]}"
           python -B - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           from pathlib import Path
@@ -563,3 +570,4 @@ jobs:
           path: ${{ runner.temp }}/microcap-portfolio-closeout.json
           if-no-files-found: error
           retention-days: 30
+

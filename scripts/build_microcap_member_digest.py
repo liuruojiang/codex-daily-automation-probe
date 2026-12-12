@@ -123,13 +123,13 @@ def details(result, by_version, context, member_actions=None):
             evidence.append((label,number(value,True)))
     for key,value in evidence: lines.append('|'+cell(key)+'|'+cell(value)+'|')
     lines+=['','## 本期名单与双周交接','',
-            f"本期选股日：{period.get('anchor_day','N/A')}；实际名单收益起算日：{period.get('effective_from','N/A')}；下次计划选股日：{period.get('next_rebalance_date','N/A')}。",
+            f"本期选股日：{period.get('member_as_of',period.get('anchor_day','N/A'))}；实际名单收益起算日：{period.get('effective_from','N/A')}；下次计划选股日：{period.get('next_rebalance_date','N/A')}。",
             f"名单状态：{result.get('period_status','未绑定')}；目标与实际生效名单分开保存，受限换仓不视为完成。"]
     for event in period.get('rebalance_events',[]):
         lines.append(f"历史名单事件 {event.get('rebalance_date','N/A')}：换入{event.get('entry_count','N/A')}、换出{event.get('exit_count','N/A')}；受阻换入{event.get('blocked_entry_count','N/A')}、受阻换出{event.get('blocked_exit_count','N/A')}。这是名单背景，不自动成为今天的买卖动作。")
     if any((x.get('signal') or {}).get('current_holding')=='cash' and (x.get('signal') or {}).get('next_holding')=='cash' for x in by_version.values()):
         lines.append('当前和下一目标均为空仓的版本，即使名单有更新，也不据此产生股票买卖。')
-    lines+=['','历史绩效、长期NAV及全市场资料更新由独立维护提供；本次没有重算或冒用旧绩效作为今日数值。']
+    lines+=['','双周选股，次一交易日按开盘价模拟换仓。三版净收益以经核验的收盘检查点为准。']
     return '\n'.join(lines)+'\n'
 
 
@@ -278,6 +278,12 @@ def main():
     signal_files=final_signal_files(result,args.context_root or args.result.parent,args.expected_date,REVISIONS,context=context)
     if context['presentation_warnings']:
         result=dict(result,warnings=list(result.get('warnings',[]))+context['presentation_warnings'])
+    if result.get("opening"):
+        from microcap_open import fp, syms, check
+        effective=result["effective_period"]
+        event=result["opening"]
+        check(event==effective["transition"] and event["day"]==args.expected_date and event["after"]==fp(syms(effective["effective_members"])) and event["previous_period"]==result["period_sha256"],"Opening report integrity")
+        context=dict(context,period=effective)
     metadata = render(result, expected_date=args.expected_date,context=context)
     metadata["result_sha256"] = hashlib.sha256(raw).hexdigest()
     metadata['rendered_at']=now_bj().isoformat()
@@ -329,3 +335,4 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
