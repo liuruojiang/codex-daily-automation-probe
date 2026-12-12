@@ -252,7 +252,7 @@ def validated_daily(gh, item, run, day, *, current_receipt=None):
         chain = steps if replay else (*CHECKPOINT_STEPS, *steps)
         if not upload_verified(jobs, item, chain, original=not replay):
             raise ValueError("Daily NAV has no credible verification and upload steps")
-    files = gh.archive(MICROCAP, item, 65_536)
+    files = gh.archive(MICROCAP, item, 16_384)
     if set(files) != {"daily-nav.json"} or len(files["daily-nav.json"]) > 32_768:
         raise ValueError("Unexpected daily NAV file inventory")
     raw = files["daily-nav.json"]
@@ -1175,4 +1175,5 @@ if __name__ == "__main__":
                    "open": [issue], "invalid_projections": []}
     atomic(args.out, summary)
     print(json.dumps(summary, ensure_ascii=False))
+
 
