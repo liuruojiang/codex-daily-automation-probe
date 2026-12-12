@@ -258,7 +258,9 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
         a = packet(opening_packet, day, str(last), prior)
         if historical and a is None and opening_packet!='ABSENT':
             raise ValueError('Historical opening needs the frozen receipt')
-        state = a['decision']['state'] if a else 'CARRY' if opening_packet == 'ABSENT' else 'NO_RECEIPT'
+        state = a['decision']['state'] if a else 'NO_RECEIPT'
+        if not a and opening_packet == 'ABSENT' and last < date(2026,12,24):
+            state = 'CARRY'
         members=p["effective_members"]
         target=prior;sells=[];buys=[]
         issues={}

@@ -143,6 +143,35 @@ def native_modules():
     return {version: importlib.import_module("microcap_top100_mom16_biweekly_live_v2_" + version[-1]) for version in VERSIONS}
 
 
+def apply_opening_fees(out, opening_events):
+    """Charge R's realized stock exposure and preserve the original NAV base."""
+    discounts = pd.Series(1.0, index=out.index)
+    for event in opening_events.itertuples():
+        day = pd.Timestamp(event.execution_date)
+        rate = float(event.two_side_cost_rate)
+        exposure = float(out.at[day, "current_execution_scale"])
+        if not 0 <= rate < 1 or not math.isfinite(exposure) or exposure < 0:
+            raise ValueError("Invalid realized opening fee or exposure")
+        if out.at[day, "holding"] == "cash" and exposure != 0:
+            raise ValueError("Cash row has nonzero realized stock exposure")
+        effective_fee = rate * exposure
+        if not 0 <= effective_fee < 1:
+            raise ValueError("Opening fee exceeds the admissible NAV fraction")
+        discounts.at[day] *= 1 - effective_fee
+    charged = discounts.ne(1.0)
+    if not charged.any():
+        return
+    # All three pinned native adapters publish these as net aliases.
+    for alias, canonical in (("return", "return_net"), ("nav", "nav_net")):
+        if not out[alias].equals(out[canonical]):
+            raise ValueError("Native net alias contract changed: " + alias)
+    out.loc[charged, "return_net"] = (1 + out.loc[charged, "return_net"]) * discounts[charged] - 1
+    out.loc[charged, "return"] = out.loc[charged, "return_net"]
+    first = charged[charged].index[0]
+    out.loc[first:, "nav_net"] = out.loc[first:, "nav_net"] * discounts.loc[first:].cumprod()
+    out.loc[first:, "nav"] = out.loc[first:, "nav_net"]
+
+
 def calculate_native(version, module, history, turnover):
     """Use original full-history state machines and original row renderers."""
     # Opening fees are applied to the net stream on the execution date.
@@ -159,19 +188,7 @@ def calculate_native(version, module, history, turnover):
         gross = module.build_microcap_log_wls_gross(history[["microcap"]])
         out = module.apply_no_target_vol(module.apply_cost(gross, turnover))
     if len(opening_events):
-        for event in opening_events.itertuples():
-            day=pd.Timestamp(event.execution_date)
-            if out.loc[day,"holding"]=="cash":
-                continue
-            rate=float(event.two_side_cost_rate)
-            if not 0<=rate<1:
-                raise ValueError("Invalid realized opening fee")
-            out.loc[day,"return_net"]=(1+float(out.loc[day,"return_net"]))*(1-rate)-1
-        out["nav_net"]=(1+out["return_net"]).cumprod()
-        if version in ("v2.0","v2.3"):
-            out["return"]=out["return_net"]
-        if version=="v2.0":
-            out["nav"]=out["nav_net"]
+        apply_opening_fees(out, opening_events)
     renderer = module.overlay_mod if version == "v2.0" else module
     return renderer._build_signal_row(out, {}), out
 

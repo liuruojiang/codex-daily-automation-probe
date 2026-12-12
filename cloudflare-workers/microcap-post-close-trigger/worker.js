@@ -110,24 +110,38 @@ export async function openingInput(repo, headers, session, request = fetch) {
       rejected = true;
       continue;
     }
-    if (decision.state !== "READY" && !(decision.state === "CARRY" && observed >= deadline &&
-        Array.isArray(decision.target) && decision.target.length === 0))
+    const claimed = decision.day >= "2026-12-24";
+    const carryAt = deadline + (claimed ? 5 * 60000 : 0);
+    if (decision.state !== "READY" && !(decision.state === "CARRY" && observed >= carryAt &&
+        published >= carryAt && Array.isArray(decision.target) && decision.target.length === 0))
       throw Error("decision outcome");
     const jobs = await read("runs/" + runId + "/jobs?filter=all&per_page=100");
-    const claimed = decision.day >= "2026-12-24";
     if (claimed && decision.ranking_rule !== "em_cap_with_qq_rounding_confirmation_v1")
       throw Error("decision requires the active ranking rule");
-    if (!Array.isArray(jobs.jobs) || jobs.jobs.length !== jobs.total_count ||
-        !jobs.jobs.some(job => job.run_id === runId && job.head_sha === run.head_sha &&
-          job.steps?.some(step => step.name === "Publish sealed opening decision" && step.conclusion === "success" &&
-            published >= Date.parse(step.started_at) - 1000 && published <= Date.parse(step.completed_at) + 1000 &&
-            (!claimed || job.steps.some(reserve => reserve.name === "Reserve production decision once" &&
-              reserve.conclusion === "success" && Number.isInteger(reserve.number) &&
-              Number.isInteger(step.number) && reserve.number < step.number &&
-              Date.parse(reserve.completed_at) <= Date.parse(step.started_at))))))
-      // The trusted private job verifies the tag with its own Contents permission.
-      // The Worker continues to rely on the existing Actions-only dispatch token.
-      throw Error("decision publication or durable reservation step unverified");
+    if (!Array.isArray(jobs.jobs) || jobs.jobs.length !== jobs.total_count)
+      throw Error("publication job listing incomplete");
+    const uploads = [];
+    for (const job of jobs.jobs) {
+      if (job.run_id !== runId || job.head_sha !== run.head_sha) continue;
+      const steps = job.steps ?? [];
+      for (const step of steps) {
+        if (step.name !== "Publish sealed opening decision" || step.conclusion !== "success" ||
+            !(published >= Date.parse(step.started_at) - 1000 && published <= Date.parse(step.completed_at) + 1000))
+          continue;
+        if (claimed && !steps.some(reserve => reserve.name === "Reserve production decision once" &&
+          reserve.conclusion === "success" && Number.isInteger(reserve.number) &&
+          Number.isInteger(step.number) && reserve.number < step.number &&
+          Date.parse(reserve.completed_at) <= Date.parse(step.started_at))) continue;
+        uploads.push(Date.parse(step.completed_at));
+      }
+    }
+    if (uploads.length !== 1) throw Error("decision publication or durable reservation step unverified");
+    // A successful end of upload proves completed publication without assuming
+    // an undocumented relationship between artifact created_at and finalize.
+    if (claimed && decision.state === "READY" && uploads[0] > deadline) {
+      rejected = true;
+      continue;
+    }
     if (!candidates.has(packet.digest))
       candidates.set(packet.digest, {...packet, run: runId});
   }
@@ -190,6 +204,24 @@ export async function signOpeningHandoff(env, dispatchKey, packet, history) {
     {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
   const signature = await crypto.subtle.sign("HMAC", key, utf8.encode([dispatchKey, packet, history].join("\n")));
   return Array.from(new Uint8Array(signature), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+
+export async function archiveOpeningPacket(env, scheduledTime, request = fetch) {
+  const day = beijingDay(scheduledTime);
+  const frozen = await readFrozenOpening(env, day);
+  if (frozen?.decision?.state !== "READY" || !frozen.opening_quotes?.rows?.length) return;
+  const dispatchKey = "microcap-intraday-" + day;
+  const packet = JSON.stringify(frozen);
+  if (new TextEncoder().encode(packet).length > 56000) throw Error("Opening archive envelope exceeds its bound");
+  const proof = await signOpeningHandoff(env, dispatchKey, packet, "{}");
+  const {repo, headers} = githubTarget(env, PORTFOLIO_WORKFLOW);
+  const response = await request(
+    "https://api.github.com/repos/" + repo + "/actions/workflows/microcap-opening-archive.yml/dispatches",
+    {method: "POST", headers: {...headers, "Content-Type": "application/json"},
+     signal: AbortSignal.timeout(16000),
+     body: JSON.stringify({ref: "main", inputs: {session: day, dispatch_key: dispatchKey, packet, proof}})});
+  if (!response.ok) throw Error("Private opening archive dispatch rejected (" + response.status + ")");
 }
 
 
@@ -913,6 +945,9 @@ export default {
     }
     if (controller.cron === QUANT_CLOUD_CRON) {
       const stamp = controller.scheduledTime;
+      if (env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && env.ASHARE_GITHUB_TOKEN &&
+          clock.getUTCMinutes() === 20 && [2, 6].includes(clock.getUTCHours()))
+        ctx.waitUntil(archiveOpeningPacket(env, stamp));
       const freeze = env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && openingFreezeSlot(stamp);
       if (freeze) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, freeze.id, stamp));
       const repair = env.QUANT_COLLECTION_RECOVERY_ENABLED === "true" && quantReadOnlyRepairSlot(stamp);
