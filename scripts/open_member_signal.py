@@ -13,9 +13,12 @@ import importlib
 import io
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -143,7 +146,8 @@ def native_modules():
 def calculate_native(version, module, history, turnover):
     """Use original full-history state machines and original row renderers."""
     # Opening fees are applied to the net stream on the execution date.
-    turnover=turnover[turnover.execution_timing!="open"].copy()
+    opening_events=turnover[turnover.execution_timing.eq("open")]
+    turnover=turnover[turnover.execution_timing.ne("open")].copy()
     if version == "v2.0":
         gross = module.embedded_context.base_mod.run_signal(history[["microcap", "hedge"]])
         out = module.overlay_mod.apply_v2_0_execution(gross, turnover, snapshot=False)
@@ -154,11 +158,27 @@ def calculate_native(version, module, history, turnover):
         # No synthetic/stale hedge price is supplied to the unhedged strategy.
         gross = module.build_microcap_log_wls_gross(history[["microcap"]])
         out = module.apply_no_target_vol(module.apply_cost(gross, turnover))
+    if len(opening_events):
+        for event in opening_events.itertuples():
+            day=pd.Timestamp(event.execution_date)
+            if out.loc[day,"holding"]=="cash":
+                continue
+            rate=float(event.two_side_cost_rate)
+            if not 0<=rate<1:
+                raise ValueError("Invalid realized opening fee")
+            out.loc[day,"return_net"]=(1+float(out.loc[day,"return_net"]))*(1-rate)-1
+        out["nav_net"]=(1+out["return_net"]).cumprod()
+        if version in ("v2.0","v2.3"):
+            out["return"]=out["return_net"]
+        if version=="v2.0":
+            out["nav"]=out["nav_net"]
     renderer = module.overlay_mod if version == "v2.0" else module
     return renderer._build_signal_row(out, {}), out
 
 
-def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, calendar_sessions=None, allow_component_checkpoint=False):
+def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, calendar_sessions=None,
+          allow_component_checkpoint=False, opening_packet=None, historical=False,
+          verify_risk=False):
     now = now or datetime.now(BJ)
     sys.path.insert(0, str(root.resolve()))
     cp, files, period, symbols, history, turnover, prior_states = load_checkpoint(checkpoint_path, allow_component=allow_component_checkpoint)
@@ -186,7 +206,7 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
     result.update(observed_member_count=len(observed), missing_member_symbols=sorted(set(symbols)-observed),
                   quote_coverage=f"{len(observed)}/100", quote_errors=(quotes or {}).get("errors", []),
                   collected_at=(quotes or {}).get("collected_at"), basis_error=None)
-    from microcap_open import process, MODE, PIN, encode, due as selection_day
+    from microcap_open import process, MODE, PIN, encode, due as selection_day, risk_snapshot
     opening=None
     marks=None
     turn=files['turnover'][1]
@@ -216,13 +236,25 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
         previous_raw = {str(row["symbol"]).zfill(6): float(row["previous_raw_close"])
                         for row in json.loads(files["prices"][1])["rows"]}
         level = member_level(quotes, symbols, cp["as_of_date"], float(history.microcap.iloc[-1]), day, mode, now, previous_raw)
-        level,period,turn,marks,opening=process(cp,period,symbols,day,sessions,quotes,float(history.microcap.iloc[-1]),level,mode,out,turn)
+        level,period,turn,marks,opening=process(cp,period,symbols,day,sessions,quotes,
+            float(history.microcap.iloc[-1]),level,mode,out,turn,opening_packet=opening_packet,
+            historical=historical)
+        if verify_risk and not historical:
+            risk=risk_snapshot([r["symbol"] for r in period["effective_members"]],day,out,datetime.now(BJ))
+            result["member_risk"]=risk
+            if risk["status"]!="verified":
+                result["warnings"].append("持仓估值与名单资格分开。风险警示或待核代码："+",".join(risk["restricted"]+risk["unresolved"]))
         if mode=="intraday" and datetime.now(BJ).hour>=15:raise ValueError("opening validation after deadline")
         if opening:
             if now.date()==datetime.now(BJ).date():result['generated_at']=datetime.now(BJ).isoformat()
             result["opening"]=opening
             result["effective_period"]=period
-            result['warnings'].append({"READY":"按次一交易日开盘价模拟换仓，隔夜计入原组合。","NO_RECEIPT":"未取得经核验的截止决议，本期继续持有原组合。","CARRY":"截止未确认新名单，本期沿用原组合。"}[opening["state"]])
+            result['warnings'].append({"READY":"按次一交易日开盘价模拟换仓，隔夜计入原组合。","NO_RECEIPT":"开盘前决议的读取未能核验，旧组合仅继续估值，今后不追认这个开盘。","CARRY":"截止未确认新名单，本期沿用原组合。"}[opening["state"]])
+            if opening.get("retained_exits") or opening.get("blocked_entries"):
+                result["warnings"].append("开盘仅执行两边均可交易的换股，未配对的旧席位仍在持仓。")
+            if opening.get("opening_evidence_issues"):
+                issues="，".join(sorted(opening["opening_evidence_issues"]))
+                result["warnings"].append("开盘证据不完整，以下拟换股没有执行依据："+issues)
         if selection_day(target,sessions):
             result["selection_pending"]=True
             result['warnings'].append("本日收益按原名单结算，双周名单截止时间为23:00，次一交易日开盘核验。")
@@ -267,14 +299,14 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
                 raise ValueError("An earlier hedge-dependent close remains unconfirmed; only the unhedged component observation can continue")
             # Full-history parity protects path-dependent threshold state. Never
             # silently restart a shortened window from cash.
-            previous, _ = calculate_native(version, module, history, turnover)
+            previous, _ = calculate_native(version, module, history, pd.read_csv(files["turnover"][0]))
             saved = prior_states.get(version, {})
             if "signal" in saved:
                 saved = saved["signal"]
             for field in ("next_holding", "strategy_revision"):
                 if field in saved and str(saved[field]) != str(previous.iloc[0][field]):
                     raise ValueError("Checkpoint model-state mismatch: " + field)
-            row, _ = calculate_native(version, module, extended, turnover)
+            row, _ = calculate_native(version, module, extended, pd.read_csv(io.BytesIO(turn)))
             row["date"] = day
             row["signal_timing"] = "close_confirmed" if mode == "close_confirmed" else "intraday_hypothetical_if_now_close"
             row["official_close_confirmed_signal"] = mode == "close_confirmed"
@@ -407,6 +439,108 @@ def saved_close_result(checkpoint_path, day, out, *, now=None):
     return result
 
 
+def reconcile_replay_roster(checkpoint,quotes,day,out,origin_symbols):
+    """Collect exact closes only for new names absent from original tail input."""
+    cp,files,_,symbols,_,_,_=load_checkpoint(checkpoint)
+    index={row["symbol"]:row for row in quotes["rows"]}
+    if len(index)!=len(quotes["rows"]):
+        raise ValueError("Duplicate native replay quotes")
+    missing=set(symbols)-index.keys()
+    if not missing:
+        return dict(quotes,rows=[index[k] for k in symbols],
+                    errors={k:v for k,v in quotes.get("errors",{}).items() if k in symbols})
+    # Only supplement a genuine roster change. An unrelated prior-source
+    # failure keeps its original error and cannot be silently relabeled.
+    if missing&origin_symbols:
+        return quotes
+    from scripts.collect_member_daily_inputs import collect_factor,adjusted_pair
+    from scripts.stock_daily_alternative import query,verify
+    basis={r["symbol"]:r["previous_raw_close"] for r in json.loads(files["prices"][1])["rows"]}
+    start=cp["as_of_date"]
+    stopped=threading.Event()
+    def one(k):
+        folder=out/k
+        folder.mkdir(parents=True,exist_ok=False)
+        native=query(k,day,day,[day],float(basis[k]))
+        verify(native)
+        write_json(folder/"daily_raw.json",native)
+        value=float(native["rows"][0][2])
+        vendor=("sh" if k.startswith("6") else "sz")+k
+        responses={kind:collect_factor(f"https://finance.sina.com.cn/realstock/company/{vendor}/{kind}.js",
+                                      folder,kind,stopped,"close_confirmed") for kind in ("qfq","hfq")}
+        pair=adjusted_pair(k,start,day,float(basis[k]),value,
+             {key:v[0] for key,v in responses.items()},{key:v[1] for key,v in responses.items()})
+        return dict(symbol=k,trade_date=day,previous_date=start,raw_close=value,
+                    previous_raw_close=float(basis[k]),source=native["provider"]+"+sina_ratio",
+                    quote_time=day+"T15:00:00+08:00",collected_at=datetime.now(BJ).isoformat(),**pair)
+    with ThreadPoolExecutor(max_workers=min(8,len(missing))) as pool:
+        for row in pool.map(one,sorted(missing)):
+            index[row["symbol"]]=row
+    errors={k:v for k,v in quotes.get("errors",{}).items() if k in symbols and k not in missing}
+    return dict(quotes,rows=[index[k] for k in symbols],errors=errors,collected_at=datetime.now(BJ).isoformat())
+
+
+def replay_from_manifest(root, checkpoint_path, manifest_path, day, out, *,
+                         opening_packets, current_packet, now=None, calendar_sessions=None,
+                         verify_risk=False):
+    """Rebuild one session at a time from independently dated native inputs."""
+    manifest_path=Path(manifest_path).resolve()
+    manifest=json.loads(manifest_path.read_bytes())
+    cp=json.loads(checkpoint_path.read_bytes())
+    anchor=cp["as_of_date"]
+    if calendar_sessions is None:
+        sys.path.insert(0,str(root.resolve()))
+        from scripts.exchange_calendar import sessions_for_day
+        calendar_sessions=sessions_for_day(date.fromisoformat(day))
+    expected=[str(value) for value in calendar_sessions if anchor<str(value)<=day]
+    if (manifest.get("schema")!="member_daily_replay_v1" or manifest.get("mode")!="close_confirmed"
+            or manifest.get("anchor_date")!=anchor or manifest.get("latest_date")!=day
+            or not expected or expected[-1]!=day or len(expected)>22
+            or [entry["date"] for entry in manifest["days"]]!=expected):
+        raise ValueError("Dated native replay must cover consecutive exchange sessions")
+
+    def read(entry,key):
+        relative=Path(entry[key])
+        path=(manifest_path.parent/relative).resolve()
+        if relative.is_absolute() or not path.is_relative_to(manifest_path.parent):
+            raise ValueError("Native replay path escapes input directory")
+        return json.loads(path.read_bytes())
+
+    replay_dir=out.with_name(out.name+"_replay")
+    replay_dir.mkdir(parents=True,exist_ok=False)
+    current=checkpoint_path
+    recovered=[]
+    origin_symbols=set(load_checkpoint(checkpoint_path)[3])
+    for entry,session in zip(manifest["days"],expected,strict=True):
+        historical=session!=day
+        target=replay_dir/session if historical else out
+        packet=opening_packets.get(session) if historical else current_packet
+        quotes=reconcile_replay_roster(current,read(entry,"quotes"),session,
+                                       replay_dir/"native-supplements"/session,origin_symbols)
+        result=build(root,current,quotes,read(entry,"hedge"),session,
+                     "close_confirmed",target,now=now,calendar_sessions=calendar_sessions,
+                     opening_packet=packet,historical=historical,verify_risk=verify_risk)
+        if not historical:
+            break
+        if result.get("status")!="OK" or result.get("checkpoint")!="checkpoint.json":
+            raise ValueError(f"Unable to reconstruct {session} from original dated evidence: "
+                             +str(result.get("calculation_error") or [r["reason"] for r in result["versions"]]))
+        rebuilt=target/"checkpoint.json"
+        recovered.append(dict(date=session,checkpoint_sha256=digest(rebuilt.read_bytes()),
+                              previous_checkpoint_sha256=digest(current.read_bytes()),
+                              relative_directory=session))
+        current=rebuilt
+    receipt=dict(schema="microcap_close_replay_pending_v1",anchor_date=anchor,target_date=day,
+                 start_checkpoint_sha256=digest(checkpoint_path.read_bytes()),
+                 manifest_sha256=digest(manifest_path.read_bytes()),recovered=recovered)
+    write_json(replay_dir/"source_replay_receipt.json",receipt)
+    result["replay"]=receipt
+    if recovered:
+        result["warnings"].append("早前缺口已逐日按原始收盘行情补齐，补齐日的信号按事后重算标注。")
+    write_json(out/"result.json",result)
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("root", "checkpoint", "out"):
@@ -418,19 +552,31 @@ def main(argv=None):
     parser.add_argument("--date", required=True)
     parser.add_argument("--mode", choices=("intraday", "close_confirmed"), required=True)
     args = parser.parse_args(argv)
+    current_packet=os.environ.get("OPENING_PACKET")
+    opening_packets=json.loads(os.environ.get("OPENING_PACKETS_BY_SESSION") or "{}")
+    if not isinstance(opening_packets,dict) or len(opening_packets)>7:
+        raise ValueError("Invalid dated pre-open receipt map")
+    if args.date in opening_packets:
+        primary=json.loads(current_packet) if current_packet and current_packet.startswith("{") else current_packet
+        if primary not in (None,"") and primary!=opening_packets[args.date]:
+            raise ValueError("Direct pre-open packet conflicts with the dated record")
+        current_packet=opening_packets[args.date]
     sys.path.insert(0, str(args.root.resolve()))
     if args.from_checkpoint:
         if args.mode != "close_confirmed" or args.quotes or args.hedge or args.replay_manifest:
             parser.error("--from-checkpoint requires close_confirmed without new quotes or hedge")
         result = saved_close_result(args.checkpoint, args.date, args.out)
     elif args.replay_manifest:
-        raise ValueError("Gap requires verified sequential opening evidence")
+        if args.mode!="close_confirmed":
+            parser.error("Dated recovery is limited to independently confirmed close observations")
+        result=replay_from_manifest(args.root,args.checkpoint,args.replay_manifest,args.date,args.out,
+                                    opening_packets=opening_packets,current_packet=current_packet,verify_risk=True)
     else:
         if not args.quotes:
             parser.error("--quotes is required for a new daily calculation")
         result = build(args.root, args.checkpoint, json.loads(args.quotes.read_bytes()),
                        json.loads(args.hedge.read_bytes()) if args.hedge else None,
-                       args.date, args.mode, args.out)
+                       args.date,args.mode,args.out,opening_packet=current_packet,verify_risk=True)
     print(json.dumps({"status": result["status"], "result": str(args.out / "result.json")}))
     return 0  # Valid partial reports are deliverable; each component has status.
 

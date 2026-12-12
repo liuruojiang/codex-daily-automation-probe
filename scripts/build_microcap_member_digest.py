@@ -288,6 +288,14 @@ def main():
         check(event==effective["transition"] and event["day"]==args.expected_date and event["after"]==fp(syms(effective["effective_members"])) and event["previous_period"]==result["period_sha256"],"Opening report integrity")
         context=dict(context,period=effective)
     metadata = render(result, expected_date=args.expected_date,context=context)
+    risk=result.get("member_risk")
+    target_withheld=(result.get("selection_pending") is True or
+                     bool(risk and risk.get("status")!="verified") or
+                     (result.get("opening") or {}).get("state")=="NO_RECEIPT")
+    if risk:
+        metadata["member_risk"]=risk
+    if target_withheld:
+        metadata["member_roster_target_status"]="pending"
     metadata["result_sha256"] = hashlib.sha256(raw).hexdigest()
     metadata['rendered_at']=now_bj().isoformat()
     metadata['final_signal_sha256']={version:hashlib.sha256(value).hexdigest() for version,value in signal_files.items()}
@@ -311,6 +319,8 @@ def main():
     with zipfile.ZipFile(attachment,'w',zipfile.ZIP_DEFLATED) as archive:
         archive.writestr('result.json',raw)
         for field in ('effective_members','target_members'):
+            if field=='target_members' and target_withheld:
+                continue
             members=context.get('period',{}).get(field,[])
             if members:
                 archive.writestr(field+'.csv',member_attachment_csv(members))
@@ -327,6 +337,8 @@ def main():
             archive.writestr('member_quotes.csv',buf.getvalue().encode('utf-8-sig'))
     metadata['attachment']=str(attachment.resolve())
     metadata['body']+='\n附件：当次结果、已保存的三版CSV、本期名单及成员行情明细。\n'
+    if target_withheld:
+        metadata["body"]+="名单目标待核。附件仅保留实际持仓名单作为估值依据。\n"
     if any(context.get('period',{}).get(field) for field in ('effective_members','target_members')):
         metadata['body']+=MEMBER_NAME_NOTE+'\n'
     metadata['html_body']=html_document(metadata['body'])

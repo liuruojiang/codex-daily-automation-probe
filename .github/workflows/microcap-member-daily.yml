@@ -3,8 +3,16 @@ run-name: ${{ inputs.dispatch_key != '' && format('microcap-dispatch:{0}', input
 on:
   workflow_dispatch:
     inputs:
+      opening_proof:
+        description: 'Authenticates the dated Cloudflare opening receipt'
+        type: string
+        default: ''
       opening_packet:
         description: 'Sealed dated roster from the private selector'
+        type: string
+        default: ''
+      opening_packets_by_session:
+        description: 'Recent date-indexed pre-open receipts'
         type: string
         default: ''
       dispatch_key:
@@ -316,9 +324,23 @@ jobs:
         with:
           name: ${{ steps.gate.outputs.marker_name }}
           path: delivery-marker/run-url.txt
+      - name: Verify authenticated opening receipt before collection
+        if: (!inputs.cloud_prepare && inputs.external_schedule && steps.session.outputs.trading == 'true') || inputs.opening_packet != '' || inputs.opening_packets_by_session != ''
+        env:
+          OPENING_HANDOFF_KEY: ${{ secrets.MICROCAP_OPEN_HANDOFF_KEY }}
+          OPENING_PROOF: ${{ inputs.opening_proof }}
+          OPENING_PACKET: ${{ inputs.opening_packet }}
+          OPENING_PACKETS_BY_SESSION: ${{ inputs.opening_packets_by_session }}
+          DISPATCH_KEY: ${{ inputs.dispatch_key }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: python -B automation/scripts/authenticate_microcap_opening.py
       - name: Restore small member checkpoint
         id: restore
-        if: (steps.session.outputs.trading == 'true' || steps.session.outputs.catch_up != '') && (inputs.cloud_prepare == true || (steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == ''))
+        if: >
+          (steps.session.outputs.trading == 'true' || steps.session.outputs.catch_up != '') &&
+          (inputs.cloud_prepare == true ||
+           (inputs.reviewed_result_url == '' &&
+            (steps.gate.outputs.should_send == 'true' || (inputs.external_schedule && inputs.publication_mode == 'close_confirmed'))))
         env:
           DATE: ${{ steps.session.outputs.date }}
           ANCHOR: ${{ steps.session.outputs.anchor }}
@@ -375,17 +397,40 @@ jobs:
               raise ValueError('Missed the original intraday window')
           PY
       - name: Collect only member daily inputs
-        if: steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == '' && steps.previous.outputs.same_day != 'true'
+        if: >
+          steps.previous.outcome == 'success' && steps.previous.outputs.same_day != 'true' &&
+          inputs.cloud_prepare != true && inputs.reviewed_result_url == '' &&
+          (steps.gate.outputs.should_send == 'true' || (inputs.external_schedule && inputs.publication_mode == 'close_confirmed'))
         run: python -B microcap/scripts/collect_member_daily_inputs.py --root microcap --checkpoint checkpoint/checkpoint.json --date '${{ steps.session.outputs.date }}' --mode '${{ inputs.publication_mode == 'realtime' && 'intraday' || 'close_confirmed' }}' --out daily-inputs
       - name: Compute three member daily signals
         id: compute
         env:
           OPENING_PACKET: ${{ inputs.opening_packet }}
-        if: steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == '' && steps.previous.outputs.same_day != 'true'
+          OPENING_PACKETS_BY_SESSION: ${{ inputs.opening_packets_by_session }}
+        if: >
+          steps.previous.outcome == 'success' && steps.previous.outputs.same_day != 'true' &&
+          inputs.cloud_prepare != true && inputs.reviewed_result_url == '' &&
+          (steps.gate.outputs.should_send == 'true' || (inputs.external_schedule && inputs.publication_mode == 'close_confirmed'))
         run: |
           data_args=(--quotes daily-inputs/quotes.json --hedge daily-inputs/hedge.json)
           if [[ -f daily-inputs/replay_manifest.json ]]; then data_args=(--replay-manifest daily-inputs/replay_manifest.json); fi
           python -B automation/scripts/open_member_signal.py --root microcap --checkpoint checkpoint/checkpoint.json "${data_args[@]}" --date '${{ steps.session.outputs.date }}' --mode '${{ inputs.publication_mode == 'realtime' && 'intraday' || 'close_confirmed' }}' --out daily-result
+          if [[ -f daily-result_replay/source_replay_receipt.json ]]; then
+            python -B - <<'PY'
+          import json
+          import shutil
+          from pathlib import Path
+          root = Path('daily-result_replay')
+          receipt = json.loads((root/'source_replay_receipt.json').read_bytes())
+          if receipt['recovered']:
+              previous = receipt['recovered'][-1]['relative_directory']
+              checkpoint = Path('checkpoint')
+              checkpoint.rename(Path('replay-origin'))
+              checkpoint.mkdir()
+              for name in ('checkpoint.json','period.json','history.csv','turnover.csv','version_state.json','member_prices.json'):
+                  shutil.copyfile(root/previous/name, checkpoint/name)
+          PY
+          fi
       - name: Render already confirmed same-day checkpoint
         id: saved
         if: steps.gate.outputs.should_send == 'true' && inputs.reviewed_result_url == '' && steps.previous.outputs.same_day == 'true' && inputs.publication_mode == 'close_confirmed'
@@ -400,7 +445,9 @@ jobs:
       - name: Verify close checkpoint candidate
         id: checkpoint
         continue-on-error: true
-        if: inputs.publication_mode == 'close_confirmed' && steps.gate.outputs.should_send == 'true'
+        if: >
+          inputs.publication_mode == 'close_confirmed' &&
+          (steps.compute.outcome == 'success' || steps.saved.outcome == 'success' || steps.reviewed.outcome == 'success')
         run: |
           if [[ -f daily-result/checkpoint.json ]]; then
             python -B microcap/scripts/member_period_handoff.py verify --checkpoint daily-result/checkpoint.json
@@ -422,6 +469,48 @@ jobs:
             daily-result/turnover.csv
             daily-result/version_state.json
             daily-result/member_prices.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Verify original portfolio daily net returns
+        id: daily_nav
+        if: always() && inputs.external_schedule && inputs.publication_mode == 'close_confirmed' && steps.compute.outcome == 'success' && steps.checkpoint_upload.outputs.artifact-id != ''
+        continue-on-error: true
+        env:
+          TARGET: ${{ steps.session.outputs.date }}
+          STRATEGY: ${{ steps.runtime.outputs.sha }}
+          CHECKPOINT: ${{ steps.checkpoint_upload.outputs.artifact-id }}
+        run: |
+          python -B automation/scripts/stage_microcap_daily_nav.py --root microcap --previous checkpoint/checkpoint.json --current daily-result/checkpoint.json --result daily-result/result.json --date "$TARGET" --strategy "$STRATEGY" --checkpoint-artifact "$CHECKPOINT" --checkpoint-run "$GITHUB_RUN_ID" --out "$RUNNER_TEMP/daily-nav.json"
+      - name: Publish original portfolio daily net returns
+        id: daily_nav_upload
+        if: always() && steps.daily_nav.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: a-share-microcap-daily-net-v1-${{ steps.session.outputs.date }}
+          path: ${{ runner.temp }}/daily-nav.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Stage reconstructed missing close proofs
+        id: recovery_nav
+        if: always() && inputs.external_schedule && inputs.publication_mode == 'close_confirmed' && steps.compute.outcome == 'success' && hashFiles('daily-result_replay/source_replay_receipt.json') != ''
+        continue-on-error: true
+        env:
+          STRATEGY: ${{ steps.runtime.outputs.sha }}
+          TARGET: ${{ steps.session.outputs.date }}
+        run: |
+          python -B automation/scripts/stage_microcap_daily_nav.py --root microcap \
+            --previous replay-origin/checkpoint.json --current daily-result/checkpoint.json \
+            --strategy "$STRATEGY" --date "$TARGET" --checkpoint-run "$GITHUB_RUN_ID" \
+            --recovery-root daily-result_replay --out "$RUNNER_TEMP/recovered-close-chain"
+          test -s "$RUNNER_TEMP/recovered-close-chain/replay_receipt.json"
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Preserve recovered close chain
+        if: always() && steps.recovery_nav.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: microcap-recovered-close-chain-${{ steps.session.outputs.date }}
+          path: ${{ runner.temp }}/recovered-close-chain/
           if-no-files-found: error
           retention-days: 90
       - name: Build member digest
@@ -514,7 +603,7 @@ jobs:
         if: always() && steps.gate.outputs.should_send == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: microcap-member-daily-report
+          name: ${{ inputs.validation_only == true && inputs.publication_mode == 'close_confirmed' && 'microcap-member-daily-validation-report' || 'microcap-member-daily-report' }}
           path: |
             artifacts
             daily-result
@@ -522,26 +611,6 @@ jobs:
             checkpoint
             daily-inputs
           if-no-files-found: warn
-          retention-days: 90
-      - name: Verify original portfolio daily net returns
-        id: daily_nav
-        if: always() && inputs.external_schedule && inputs.publication_mode == 'close_confirmed' && steps.compute.outcome == 'success' && steps.checkpoint_upload.outputs.artifact-id != ''
-        continue-on-error: true
-        env:
-          TARGET: ${{ steps.session.outputs.date }}
-          STRATEGY: ${{ steps.runtime.outputs.sha }}
-          CHECKPOINT: ${{ steps.checkpoint_upload.outputs.artifact-id }}
-        run: |
-          python -B automation/scripts/stage_microcap_daily_nav.py --root microcap --previous checkpoint/checkpoint.json --current daily-result/checkpoint.json --result daily-result/result.json --date "$TARGET" --strategy "$STRATEGY" --checkpoint-artifact "$CHECKPOINT" --checkpoint-run "$GITHUB_RUN_ID" --out "$RUNNER_TEMP/daily-nav.json"
-      - name: Publish original portfolio daily net returns
-        id: daily_nav_upload
-        if: always() && steps.daily_nav.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@v7
-        with:
-          name: a-share-microcap-daily-net-v1-${{ steps.session.outputs.date }}
-          path: ${{ runner.temp }}/daily-nav.json
-          if-no-files-found: error
           retention-days: 90
       - name: Check the portfolio NAV handoff at the original close
         id: portfolio_nav_handoff
@@ -570,4 +639,5 @@ jobs:
           path: ${{ runner.temp }}/microcap-portfolio-closeout.json
           if-no-files-found: error
           retention-days: 30
+
 

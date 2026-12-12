@@ -1,7 +1,8 @@
 """Prospective member continuity. The frozen 11 December package is never rewritten."""
 from datetime import date,datetime,time,timedelta,timezone
-from decimal import Decimal as D,ROUND_HALF_UP
-import json,hashlib,os,re,csv,io
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal as D,ROUND_HALF_UP,DecimalException
+import base64,binascii,json,hashlib,re,csv,io
 from urllib.request import Request,urlopen
 from pathlib import Path
 
@@ -34,7 +35,6 @@ def verify(cp,payload):
           sha(payload['turnover'][:43829])=='0ee077c1743e8c46ec28bcff3dd0b426e2ac75670ed7a9a2e764ca30f4b78e5e','frozen prefix changed')
     check(fp(syms(p['effective_members']))==p['members_digest'] and p['effective_from']<=cp['as_of_date'] and
           (not p.get("next_rebalance_date") or cp["as_of_date"]<=p["next_rebalance_date"]),"period window")
-    check(all(not RISK.search(r["name"]) for r in p["effective_members"]),"risk review")
     if p.get("transition"):
         t=p["transition"]
         check(t["day"]==p["effective_from"] and t["origin"]==p["anchor_day"] and
@@ -44,59 +44,203 @@ def verify(cp,payload):
         else:check(valid_hash(t["decision"]) and t['source_run']>0,"decision proof")
     else:check(p["anchor_day"]=="2026-12-10" and p['members_digest']=='26005cbb220fcf816049f6237be71cac837f0b8324d18ce6683cca547f2403be','bootstrap membership')
 def packet(raw,day,anchor,prior):
-    if not raw or raw=='UNAVAILABLE':return None
-    a=json.loads(raw);v=a["decision"]
+    if raw in ('ABSENT', 'UNAVAILABLE', '', None):
+        return None
+    a=json.loads(raw) if isinstance(raw, str) else raw
+    v=a['decision']
     check(fp(v)==a['digest'] and v['schema']==MODE and v['production'] is True and
           v["prior"]==prior and v["parent"]==fp(prior) and v["day"]==anchor and v["next_session"]==day and
           valid_hash(a['archive']) and a['artifact']>0 and a["run"]>0,"opening identity")
     seen=datetime.fromisoformat(v["observed"])
+    admitted=datetime.fromisoformat(a['as_of'])
+    earliest=datetime.fromisoformat(day+'T09:10:00+08:00')
+    gate=datetime.fromisoformat(day+'T09:25:00+08:00')
+    check(a['opening_session']==day and earliest<=admitted<=gate,'opening packet needs dated pre-open receipt')
     cutoff=datetime.fromisoformat(anchor+'T23:00:00+08:00')
-    check((v['state']=='CARRY' and not v['target'] and seen>=cutoff) or
+    check((v['state']=='CARRY' and not v['target'] and cutoff<=seen<=admitted) or
           (v['state']=='READY' and cutoff-timedelta(hours=7,minutes=50)<=seen<=cutoff and valid_hash(v['source'])
            and syms([{'symbol':k} for k in v['target']])),"opening decision time")
     return a
 
-def market(codes,day,mode,out):
-    data={}
+def quote_rows(codes, out, prefix):
+    rows={}
     for i in range(0,len(codes),100):
         batch=codes[i:i+100]
         url='https://qt.gtimg.cn/q='+','.join(('sh' if k[0]=='6' else 'sz')+k for k in batch)
         with urlopen(Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=15) as f:raw=f.read()
-        (out/('open-'+str(i)+'.txt')).write_bytes(raw)
+        (out/(prefix+'-'+str(i)+'.txt')).write_bytes(raw)
         for s in raw.decode('gb18030').splitlines():
-            a=s.split('~');k=a[2]
-            stamp=datetime.strptime(a[30],'%Y%m%d%H%M%S').replace(tzinfo=BJ)
-            check(stamp.date().isoformat()==day and stamp<=datetime.now(BJ) and
-                  stamp.time()>=(time(14,15) if mode=='intraday' else time(15)) and k in batch
-                  and k not in data and a[0][4:10]==k and a[1].strip() and not RISK.search(a[1]),"opening clock, status or identity")
-            ref,op,price=map(D,(a[4],a[5],a[3]))
-            check(min(ref,op,price,D(a[6]))>0,"suspended or missing open")
+            a=s.split('~')
+            if len(a)<=48 or a[2] not in batch or a[0][4:10]!=a[2]:
+                continue
+            check(a[2] not in rows,'duplicate quote symbol')
+            rows[a[2]]=a
+    return rows
+
+
+def quote_time(fields):
+    return datetime.strptime(fields[30], '%Y%m%d%H%M%S').replace(tzinfo=BJ)
+
+
+def risk_snapshot(codes, day, out, now):
+    """Check current labels independently of the valuation evidence."""
+    try:
+        rows=quote_rows(sorted(codes),out,'member-risk')
+    except (OSError,ValueError) as exc:
+        return dict(day=day,status='unresolved',restricted=[],unresolved=sorted(codes),reason=str(exc))
+    restricted,unresolved=[],[]
+    for k in sorted(codes):
+        try:
+            row=rows[k]
+            stamp=quote_time(row)
+            if stamp.date().isoformat()!=day or stamp>now or not row[1].strip():
+                unresolved.append(k)
+            elif RISK.search(row[1]):
+                restricted.append(k)
+        except (KeyError,ValueError):
+            unresolved.append(k)
+    status='restricted' if restricted else 'unresolved' if unresolved else 'verified'
+    return dict(day=day,status=status,restricted=restricted,unresolved=unresolved)
+
+
+def market(codes, day, mode, out, *, member_quotes=None):
+    data={}
+    rows=quote_rows(codes,out,'open')
+    if mode=='intraday' and member_quotes:
+        from microcap_top100_mom16_biweekly_live_v2_0 import realtime_core
+        parse=realtime_core.base_mod.parse_realtime_source_timestamp
+        old_times=[parse(r.get('quote_time')) for r in member_quotes['rows']]
+        check(all(x is not None and x.date().isoformat()==day for x in old_times),
+              'cannot align bought marks to member quote times')
+        oldest,newest=min(old_times),max(old_times)
+    for k in codes:
+        a=rows.get(k)
+        check(a is not None,f'missing opening quote: {k}')
+        stamp=quote_time(a)
+        check(stamp.date().isoformat()==day and stamp<=datetime.now(BJ) and
+              stamp.time()>=(time(14,15) if mode=='intraday' else time(15)) and a[1].strip(),
+              f'opening clock or identity: {k}')
+        if mode=='intraday' and member_quotes:
+            check(max(newest,stamp)-min(oldest,stamp)<=timedelta(minutes=5),
+                  f'bought and held quote times differ by more than five minutes: {k}')
+        ref,op,price=map(D,(a[4],a[5],a[3]))
+        check(min(ref,op,price,D(a[6]))>0,f'unverified suspension or missing open: {k}')
+        lo,hi=D(a[48]),D(a[47])
+        check(0<lo<ref<hi and lo<=op<=hi and lo<=price<=hi,f'price limit or reference conflict: {k}')
+        if not RISK.search(a[1]):
             rate=D('.2') if k.startswith(('30','688')) else D('.1')
-            lo,hi=[(ref*(1+x)).quantize(D('.01'),rounding=ROUND_HALF_UP) for x in (-rate,rate)]
-            check(lo<=op<=hi and lo<=price<=hi and D(a[47])==hi and D(a[48])==lo,"price limit or reference conflict")
-            data[k]=(a[1],ref,op,price,lo,hi)
+            expected=[(ref*(1+x)).quantize(D('.01'),rounding=ROUND_HALF_UP) for x in (-rate,rate)]
+            check([lo,hi]==expected,f'price limit or reference conflict: {k}')
+        data[k]=(a[1],ref,op,price,lo,hi)
     check(set(data)==set(codes),'incomplete open')
     return data
 
-def execute(prior,target,quotes,prices):
-    rows={r["symbol"]:r for r in quotes['rows']}
-    exits=[k for k in prior if k not in target]
-    entries=[k for k in target if k not in prior]
-    sells=[k for k in exits if prices[k][2]>prices[k][4]]
-    buys=[k for k in entries if prices[k][2]<prices[k][5]][:len(sells)]
-    check(len(buys)==len(sells),'unfilled cash slot, component only')
-    kept=[k for k in prior if k not in sells]
-    after=[k for k in target if k in kept or k in buys]+[k for k in exits if k not in sells]
-    growth=D(0);proceeds=D(0)
-    for k in prior:
-        r=rows[k];ref=D(str(r['raw_close']))*D(str(r['previous_close_adj']))/D(str(r['close_adj']))
-        check(abs(ref-prices[k][1])<=D('.0051'),'adjusted reference mismatch')
-        if k in kept:growth+=D(str(r['close_adj']))/D(str(r['previous_close_adj']))
-        else:proceeds+=prices[k][2]/ref
-    if buys:growth+=proceeds*sum(prices[k][3]/prices[k][2] for k in buys)/len(buys)
-    return after,sells,buys,float(growth/100),{k:float(rows[k]['raw_close'] if k in rows else prices[k][3]) for k in after}
+def sealed_opening(archive, expected, day):
+    """Decode the single market-open observation sealed by the clock."""
+    if not isinstance(archive,dict):
+        return {},dict.fromkeys(expected,'opening observation unavailable')
+    observed=datetime.fromisoformat(archive['observed_at'])
+    start=datetime.fromisoformat(day+'T09:30:00+08:00')
+    cutoff=datetime.fromisoformat(day+'T09:45:00+08:00')
+    check(start<=observed<=cutoff,'opening observation clock')
+    hashes=archive['batch_sha256']
+    check(isinstance(hashes,list) and len(hashes)<=2 and all(valid_hash(h) for h in hashes),
+          'opening raw archive identity')
+    rows=archive['rows']
+    check(isinstance(rows,list) and len(rows)<=len(expected) and (bool(hashes) or not rows),
+          'opening raw response format')
+    seen=set()
+    available={}
+    blocked=dict.fromkeys(expected,'opening quote missing from frozen observation')
+    for row in rows:
+        k,name,ref,px,vol,stamp,upper,lower=row
+        check(k in expected and k not in seen,'opening raw symbol conflict')
+        seen.add(k)
+        try:
+            if name.startswith('gb18030:'):
+                name=base64.b64decode(name.removeprefix('gb18030:'),validate=True).decode('gb18030')
+            stamp=datetime.strptime(stamp,'%Y%m%d%H%M%S').replace(tzinfo=BJ)
+            if not start<=stamp<=observed:
+                blocked[k]='opening quote time not verified'
+                continue
+            ref,px,vol,lo,hi=map(D,(ref,px,vol,lower,upper))
+            if not name.strip() or not (0<lo<ref<hi and lo<=px<=hi and vol>0):
+                blocked[k]='no verified executable open'
+                continue
+            if not RISK.search(name):
+                rate=D('.2') if k.startswith(('30','688')) else D('.1')
+                expected_limits=[(ref*(1+x)).quantize(D('.01'),rounding=ROUND_HALF_UP) for x in (-rate,rate)]
+                if [lo,hi]!=expected_limits:
+                    blocked[k]='opening reference or price-limit mismatch'
+                    continue
+        except (ValueError,DecimalException,binascii.Error):
+            blocked[k]='malformed opening evidence'
+            continue
+        available[k]=(name,ref,px,lo,hi)
+        blocked.pop(k,None)
+    return available,blocked
 
-def process(cp,p,prior,day,cal,quotes,old_level,level,mode,out,turn):
+
+def executable_sides(prior,target,available):
+    exits=[k for k in prior if k not in target and k in available and available[k][2]>available[k][3]]
+    entries=[k for k in target if k not in prior and k in available and
+             available[k][2]<available[k][4] and not RISK.search(available[k][0])]
+    count=min(len(exits),len(entries))
+    return exits[:count],entries[:count]
+
+
+def confirmed_marks(codes,available,day,out):
+    """Recheck the same dated raw open and close via the approved native bar reader."""
+    if not codes:
+        return {}
+    from scripts.stock_daily_alternative import query,verify
+    def one(k):
+        name,ref,opened,lo,hi=available[k]
+        bars=query(k,day,day,[day],float(ref))
+        verify(bars)
+        response=json.loads(bars['native_evidence']['prices']['body'])
+        vendor=('sh' if k.startswith('6') else 'sz')+k
+        raw=[row for row in response['data'][vendor]['day'] if row[0]==day]
+        check(len(raw)==1 and D(raw[0][1])==opened and D(raw[0][5])>0,
+              f'confirmed daily open differs from frozen quote: {k}')
+        close=D(str(bars['rows'][0][2]))
+        check(lo<=close<=hi,f'confirmed bought close outside dated limits: {k}')
+        (out/f'bought-close-{k}.json').write_bytes(encode(bars))
+        return k,(name,ref,opened,close,lo,hi)
+    with ThreadPoolExecutor(max_workers=min(8,len(codes))) as pool:
+        return dict(pool.map(one,codes))
+
+
+def settled_rotation(prior,target,quotes,available,day,mode,out,*,entry_marks=None):
+    """Pair executable sides, preserve retained holdings, and mark purchases."""
+    rows={r['symbol']:r for r in quotes['rows']}
+    sells,buys=executable_sides(prior,target,available)
+    marks=entry_marks if entry_marks is not None else (market(sorted(buys),day,mode,out,member_quotes=quotes) if buys else {})
+    check(set(marks)==set(buys),'marking coverage differs from frozen fills')
+    for k in buys:
+        name,ref,opened,_,lo,hi=marks[k]
+        check(not RISK.search(name) and (ref,opened,lo,hi)==available[k][1:],
+              f'frozen open and marking quote differ: {k}')
+    kept=set(prior)-set(sells)
+    after=[k for k in target if k in kept or k in buys]+[k for k in prior if k in kept and k not in target]
+    growth=D(0)
+    proceeds=D(0)
+    for k in prior:
+        r=rows[k]
+        adjusted=D(str(r['close_adj']))/D(str(r['previous_close_adj']))
+        if k in kept:
+            growth+=adjusted
+        else:
+            ref=D(str(r['raw_close']))/adjusted
+            check(abs(ref-available[k][1])<=D('.0051'),f'adjusted reference mismatch: {k}')
+            proceeds+=available[k][2]/ref
+    if buys:
+        growth+=proceeds*sum(marks[k][3]/available[k][2] for k in buys)/len(buys)
+    mark={k:float(rows[k]['raw_close']) if k in rows else float(marks[k][3]) for k in after}
+    return after,sells,buys,float(growth/100),mark
+
+def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *,
+            opening_packet=None, historical=False):
     d=date.fromisoformat(day);last=date.fromisoformat(cp['as_of_date'])
     active=cp.get('handoff_mode')==MODE
     if not active:
@@ -107,29 +251,44 @@ def process(cp,p,prior,day,cal,quotes,old_level,level,mode,out,turn):
         for field in ("effective_members","target_members"):
             p[field]=[dict(row,name=labels.get(row["symbol"],row["name"])) for row in p[field]]
         p.update(protocol=MODE,bootstrap_sha256=BASE,members_digest=fp(prior))
-    check(cp['next_trade_date']==day and cal[cal.index(d)-1]==last,"execution session")
+    validate_next_session(cp, d, cal)
     transition=None;marks=None
     if due(last,cal):
         check(not p.get('next_rebalance_date') or p['next_rebalance_date']==str(last),"wrong boundary")
-        a=packet(os.environ.get('OPENING_PACKET'),day,str(last),prior)
-        state=a['decision']['state'] if a else 'NO_RECEIPT'
+        a = packet(opening_packet, day, str(last), prior)
+        if historical and a is None and opening_packet!='ABSENT':
+            raise ValueError('Historical opening needs the frozen receipt')
+        state = a['decision']['state'] if a else 'CARRY' if opening_packet == 'ABSENT' else 'NO_RECEIPT'
         members=p["effective_members"]
         target=prior;sells=[];buys=[]
+        issues={}
         if state=='READY':
             target=a['decision']['target']
-            prices=market(sorted(set(prior)|set(target)),day,mode,out)
-            if mode=='close_confirmed':
-                check(all(D(str(r["raw_close"]))==prices[r["symbol"]][3] for r in quotes["rows"]),"close price conflict")
-            after,sells,buys,factor,marks=execute(prior,target,quotes,prices)
+            if historical and not (a.get('opening_quotes') or {}).get('rows'):
+                raise ValueError('Historical READY needs the original opening observations')
+            available,issues=sealed_opening(a.get('opening_quotes'),set(prior)|set(target),day)
+            activity=(set(prior)-set(target))|(set(target)-set(prior))
+            issues={code:reason for code,reason in issues.items() if code in activity}
+            marks_input=confirmed_marks(executable_sides(prior,target,available)[1],available,day,out) if mode=='close_confirmed' else None
+            after,sells,buys,factor,marks=settled_rotation(prior,target,quotes,available,day,mode,out,
+                                                        entry_marks=marks_input)
             level=old_level*factor
-            def roster(codes):return [dict(rank=i+1,symbol=k,name=prices[k][0],target_weight=.01) for i,k in enumerate(codes)]
+            old_names={row['symbol']:row['name'] for row in members}
+            def roster(codes):
+                return [dict(rank=i+1,symbol=k,name=available[k][0] if k in available else old_names.get(k,k),
+                             target_weight=.01) for i,k in enumerate(codes)]
             members=roster(after)
             n=len(sells)
             s=io.StringIO();csv.writer(s,lineterminator='\n').writerow([str(last),'open',day,day,day,day,n,n,len(set(target)-set(after)),len(set(after)-set(target)),n/100,n/100,n/100,n*.00006,100])
             turn+=s.getvalue().encode()
         transition=dict(day=day,origin=str(last),state=state,previous_period=cp['period']['sha256'],
                         before=fp(prior),after=fp(syms(members)),decision=a['digest'] if a else None,
-                        source_run=a['run'] if a else None,cost=.00003*(len(sells)+len(buys)),bought=buys,sold=sells)
+                        source_run=a['run'] if a else None,cost=.00003*(len(sells)+len(buys)),bought=buys,sold=sells,
+                        preopen_receipt=a['artifact'] if a else opening_packet,
+                        opening_data_sha256=fp(a['opening_quotes']) if a and a.get('opening_quotes') else None,
+                        opening_evidence_issues=issues,
+                        blocked_entries=sorted(set(target)-set(syms(members))),
+                        retained_exits=sorted(set(syms(members))-set(target)))
         future=next((str(x) for x in cal if x>=d and due(x,cal)),None)
         p=dict(schema="member_period_v1",protocol=MODE,bootstrap_sha256=BASE,package_id=fp(transition),
                anchor_day=str(last),member_as_of=str(last) if state=='READY' else p['member_as_of'],effective_from=day,
@@ -139,5 +298,12 @@ def process(cp,p,prior,day,cal,quotes,old_level,level,mode,out,turn):
         (out/'opening.json').write_bytes(encode(dict(packet=a,transition=transition)))
     if due(d,cal):check(p.get("next_rebalance_date") in (None,day),"calendar mismatch")
     return level,p,turn,marks,transition
+
+
+def validate_next_session(checkpoint, target, calendar):
+    index = calendar.index(target)
+    declared = checkpoint.get('next_trade_date')
+    check(index > 0 and calendar[index - 1].isoformat() == checkpoint['as_of_date'] and
+          (declared is None or declared == target.isoformat()), 'execution session')
 
 

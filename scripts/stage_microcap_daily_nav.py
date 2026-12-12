@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -21,16 +22,18 @@ def file_hash(path):
 
 
 def build(root, previous, current, day, strategy, checkpoint_artifact, source_run,
-          *, result=None, validation=False):
+          *, result=None, validation=False, recovery=False):
     if (date.fromisoformat(day).isoformat() != day or not re.fullmatch(r"[0-9a-f]{40}", strategy)
-            or checkpoint_artifact <= 0 or source_run <= 0 or (not validation and day < FIRST_SESSION)):
+            or (checkpoint_artifact is not None if recovery else
+                type(checkpoint_artifact) is not int or checkpoint_artifact<=0)
+            or source_run <= 0 or (not validation and day < FIRST_SESSION)):
         raise ValueError("Missing exact daily trade date or checkpoint authority")
     actual = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
     if actual != strategy:
         raise ValueError("Executed strategy differs from the checkpoint producer")
     sys.path.insert(0, str(root.resolve()))
     from open_member_signal import calculate_native, load_checkpoint, native_modules
-    from microcap_open import MODE, BASE, PIN, LEGACY, verify as verify_open, check, syms
+    from microcap_open import MODE, BASE, PIN, LEGACY, verify as verify_open, check, syms, validate_next_session
     from scripts.member_period_handoff import verify
 
     verify(previous)
@@ -38,6 +41,10 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
     before, old_files, _, _, old_history, old_turnover, old_states = load_checkpoint(previous)
     after, files, period, _, history, turnover, states = load_checkpoint(current)
     prior_day = before["as_of_date"]
+    if not before.get("next_trade_date"):
+        from scripts.exchange_calendar import sessions_for_day
+        target=date.fromisoformat(day)
+        validate_next_session(before,target,list(sessions_for_day(target)))
     changed=files['period'][1]!=old_files['period'][1]
     event=period.get('transition') if changed else None
     bootstrap=(day=='2026-12-14' and prior_day=='2026-12-11' and before['strategy_sha']==LEGACY and before['period']['sha256']==BASE)
@@ -57,7 +64,7 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
     elif changed or old_files["turnover"][1]!=files["turnover"][1] or day>=period['next_rebalance_date']:
         raise ValueError("legacy period change")
     if ((before["strategy_sha"] != strategy and not bootstrap) or after["strategy_sha"] != strategy
-            or after["as_of_date"] != day or before["next_trade_date"] != day
+            or after["as_of_date"] != day or before.get("next_trade_date",day) != day
             or before.get("period_status", "current") != "current" or after["period_status"] != "current"
             or period["effective_from"]>day or (period.get("next_rebalance_date") and day>period["next_rebalance_date"])
             or not files["history"][1].startswith(old_files["history"][1])
@@ -88,14 +95,6 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
         if any(state["signal_timing"] != "close_confirmed" or state["official_close_confirmed_signal"] is not True
                for state in (old_states["versions"][version], states["versions"][version])):
             raise ValueError(f"Checkpoint signal is not confirmed for {version}")
-        def settle(frame,events):
-            frame=frame.copy()
-            for entry in events.loc[events.execution_timing.eq("open")].itertuples():
-                i=frame.index.get_loc(__import__("pandas").Timestamp(entry.execution_date))
-                if frame.iloc[i-1]["holding"]!="cash" and frame.iloc[i]["holding"]!="cash":
-                    frame.loc[frame.index[i],"return_net"]=(1+float(frame.iloc[i]["return_net"]))*(1-float(entry.two_side_cost_rate))-1
-            return frame
-        old_net,net=settle(old_net,old_turnover),settle(net,turnover)
         before_value = float(old_net.iloc[-1]["return_net"])
         after_value = float(net.iloc[-1]["return_net"])
         shared = net["return_net"].iloc[:-1]
@@ -103,7 +102,7 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
                 or not all(math.isfinite(value) and value > -1 for value in (before_value, after_value))):
             raise ValueError(f"Appending the checkpoint changed prior net returns for {version}")
         rates[leg], prior[leg], revisions[leg] = after_value, before_value, module.STRATEGY_REVISION
-    return {
+    value = {
         "schema": SCHEMA, "date": day, "previous_date": prior_day,
         "previous_period_sha256":before["period"]["sha256"],"open_transition":event,
         "protocol":after.get("handoff_mode"),
@@ -113,6 +112,9 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
         "returns": rates, "previous_returns": prior, "revisions": revisions,
         "validation": validation,
     }
+    if recovery:
+        value["recovery"]="retrospective_close_replay_v1"
+    return value
 
 
 def main():
@@ -122,15 +124,61 @@ def main():
     parser.add_argument("--current", required=True, type=Path)
     parser.add_argument("--date", required=True)
     parser.add_argument("--strategy", required=True)
-    parser.add_argument("--checkpoint-artifact", required=True, type=int)
+    parser.add_argument("--checkpoint-artifact", type=int)
     parser.add_argument("--checkpoint-run", required=True, type=int)
     parser.add_argument("--result", type=Path)
     parser.add_argument("--validation", action="store_true")
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--recovery-root", type=Path)
     args = parser.parse_args()
+    if args.recovery_root:
+        if args.checkpoint_artifact is not None:
+            parser.error("Recovered close chain cannot claim a standalone checkpoint ID")
+        recover_chain(args)
+        return
     payload = build(args.root, args.previous, args.current, args.date, args.strategy, args.checkpoint_artifact,
                     args.checkpoint_run, result=args.result, validation=args.validation)
     args.out.write_text(json.dumps(payload, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def recover_chain(args):
+    """Bind each missing close to its original reconstructed predecessor."""
+    root=args.recovery_root.resolve()
+    receipt=json.loads((root/"source_replay_receipt.json").read_bytes())
+    if (receipt["schema"]!="microcap_close_replay_pending_v1" or
+            receipt["target_date"]!=args.date or receipt["start_checkpoint_sha256"]!=file_hash(args.previous)):
+        raise ValueError("Recovery inputs and verified start checkpoint differ")
+    if not receipt["recovered"]:
+        return
+    result=args.out
+    result.mkdir()
+    previous=args.previous
+    dates=[]
+    records=[]
+    for item in receipt["recovered"]:
+        day=date.fromisoformat(item["date"]).isoformat()
+        if item["relative_directory"]!=day or not receipt["anchor_date"]<day<args.date:
+            raise ValueError("Recovered package session outside scope")
+        dates.append(day)
+        if dates!=sorted(set(dates)):
+            raise ValueError("Recovery observations are unordered or duplicated")
+        folder=root/day
+        checkpoint=folder/"checkpoint.json"
+        if file_hash(checkpoint)!=item["checkpoint_sha256"] or file_hash(previous)!=item["previous_checkpoint_sha256"]:
+            raise ValueError("Recovery checkpoint chain differs")
+        value=build(args.root,previous,checkpoint,day,args.strategy,None,args.checkpoint_run,
+                    result=folder/"result.json",validation=args.validation,recovery=True)
+        output=result/day
+        output.mkdir()
+        for name in ("checkpoint.json","period.json","history.csv","turnover.csv","version_state.json",
+                     "member_prices.json","result.json"):
+            shutil.copyfile(folder/name,output/name)
+        nav=output/"daily-nav.json"
+        nav.write_text(json.dumps(value,sort_keys=True,allow_nan=False)+"\n",encoding="utf-8")
+        records.append(dict(item,period_sha256=value["period_sha256"],nav_sha256=file_hash(nav)))
+        previous=checkpoint
+    receipt.update(schema="microcap_close_replay_v1",recovered=records)
+    (result/"replay_receipt.json").write_text(json.dumps(receipt,sort_keys=True)+"\n",encoding="utf-8")
 
 
 if __name__ == "__main__":

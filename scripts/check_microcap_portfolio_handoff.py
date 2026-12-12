@@ -31,6 +31,7 @@ NAV = "a-share-microcap-certified-nav"
 DAILY_NAV = "a-share-microcap-daily-net-v1-"
 READY = "microcap-portfolio-whole-ready-v1"
 CUTOVER = "2026-12-04"  # Dec 3 has a separate, already active recovery owner.
+BIWEEKLY_CUTOVER = "2026-12-14"
 DEC11_READBACK_DATE = "2026-12-11"
 DEC11_READBACK_RUNTIME = "5264e467ff211d1d09e177bf57a79d67ac5ea5d9"
 DEC11_BASE_RUNTIME = "ac8d7f4ec2748b09037d05889086deffda36f064"
@@ -214,14 +215,18 @@ def checkpoint_name(day, strategy, period):
     return f"microcap-member-checkpoint-v2-{strategy}-{day}-current-{period[:12]}"
 
 
-def daily_value(raw, day):
+def daily_value(raw, day, *, recovered=False):
     data = json.loads(raw)
     if (data["schema"] != "microcap_daily_net_v1" or data["date"] != day or data["validation"] is not False
             or date.fromisoformat(data["previous_date"]).isoformat() != data["previous_date"]
             or not data["previous_date"] < day
             or not hex_value(data["strategy_sha"], 40)
             or any(not hex_value(data[key]) for key in ("checkpoint_sha256", "previous_checkpoint_sha256", "period_sha256"))
-            or any(type(data[key]) is not int or data[key] <= 0 for key in ("checkpoint_artifact_id", "checkpoint_run_id"))):
+            or type(data["checkpoint_run_id"]) is not int or data["checkpoint_run_id"] <= 0
+            or (recovered and (data.get("recovery") != "retrospective_close_replay_v1"
+                               or data["checkpoint_artifact_id"] is not None))
+            or (not recovered and (type(data["checkpoint_artifact_id"]) is not int
+                                   or data["checkpoint_artifact_id"] <= 0))):
         raise ValueError("Unexpected daily NAV identity")
     for key in ("returns", "previous_returns"):
         values = data[key]
@@ -247,8 +252,8 @@ def validated_daily(gh, item, run, day, *, current_receipt=None):
         chain = steps if replay else (*CHECKPOINT_STEPS, *steps)
         if not upload_verified(jobs, item, chain, original=not replay):
             raise ValueError("Daily NAV has no credible verification and upload steps")
-    files = gh.archive(MICROCAP, item, 16_384)
-    if set(files) != {"daily-nav.json"} or len(files["daily-nav.json"]) > 8192:
+    files = gh.archive(MICROCAP, item, 65_536)
+    if set(files) != {"daily-nav.json"} or len(files["daily-nav.json"]) > 32_768:
         raise ValueError("Unexpected daily NAV file inventory")
     raw = files["daily-nav.json"]
     if is_current and raw != current_receipt:
@@ -269,6 +274,15 @@ def validated_daily(gh, item, run, day, *, current_receipt=None):
     if (hash_bytes(source_files["checkpoint.json"]) != data["checkpoint_sha256"]
             or hash_bytes(source_files["period.json"]) != data["period_sha256"]):
         raise ValueError("Original daily checkpoint contents do not bind the net returns")
+    if day >= BIWEEKLY_CUTOVER:
+        cp = verify_opening_checkpoint(source_files, day)
+        period = json.loads(source_files["period.json"])
+        event = data.get("open_transition")
+        if (data.get("protocol") != cp["handoff_mode"] or cp["strategy_sha"] != data["strategy_sha"]
+                or cp["previous_checkpoint_sha256"] != data["previous_checkpoint_sha256"]
+                or (event and (event != period.get("transition") or
+                              event["previous_period"] != data.get("previous_period_sha256")))):
+            raise ValueError("Biweekly daily NAV differs from the adjacent verified checkpoint")
     identity = {"date": day, "artifact_id": item["id"], "run_id": run["id"], "digest": item["digest"],
                 "checkpoint_sha256": data["checkpoint_sha256"],
                 "period_sha256": data["period_sha256"], "strategy_sha": data["strategy_sha"]}
@@ -288,6 +302,87 @@ def daily_projection(gh, day):
         return []
     if any(data != candidates[0][0] for data, _ in candidates):
         raise ValueError("Original daily NAV publications disagree")
+    return candidates
+
+
+def verify_opening_checkpoint(files, expected):
+    from microcap_open import verify
+    checkpoint = json.loads(files["checkpoint.json"])
+    payload = {}
+    for key, name in (
+        ("period", "period.json"), ("history", "history.csv"), ("turnover", "turnover.csv"),
+        ("version_state", "version_state.json"), ("prices", "member_prices.json"),
+    ):
+        spec = checkpoint[key]
+        raw = files[name]
+        if spec["path"] != name or spec["sha256"] != hash_bytes(raw):
+            raise ValueError("Biweekly checkpoint file identity differs: " + name)
+        payload[key] = raw
+    if checkpoint.get("schema") != "member_daily_checkpoint_v1" or checkpoint["as_of_date"] != expected:
+        raise ValueError("Biweekly checkpoint date differs")
+    verify(checkpoint, payload)
+    return checkpoint
+
+
+def recovered_projection(gh, repair_date):
+    """Read a retrospective, hash-bound close chain emitted by the scheduled owner."""
+    name = "microcap-recovered-close-chain-" + repair_date
+    candidates = {}
+    for item in gh.artifacts(MICROCAP, name):
+        run = gh.run(MICROCAP, item["workflow_run"]["id"])
+        if not finished_daily(run, original=True):
+            continue
+        if not original_daily(run, repair_date) or not artifact_identity(item, run):
+            raise ValueError("Recovered close chain has an unexpected producing run")
+        if not upload_verified(daily_jobs(gh, run), item, ("Preserve recovered close chain",), original=True):
+            raise ValueError("Recovered close chain has no verified original upload step")
+        files = gh.archive(MICROCAP, item, 16 * 2**20)
+        receipt = json.loads(files["replay_receipt.json"])
+        anchor = receipt["anchor_date"]
+        previous_hash = receipt["start_checkpoint_sha256"]
+        previous_period = None
+        days = receipt["recovered"]
+        if (receipt["schema"] != "microcap_close_replay_v1" or receipt["target_date"] != repair_date
+                or date.fromisoformat(anchor).isoformat() != anchor or not hex_value(previous_hash)
+                or not 0 < len(days) <= 21):
+            raise ValueError("Recovered close chain has an invalid date or anchor")
+        names = {"replay_receipt.json"}
+        for row in days:
+            day = row["date"]
+            if (not anchor < day < repair_date or date.fromisoformat(day).isoformat() != day
+                    or row["relative_directory"] != day or row["previous_checkpoint_sha256"] != previous_hash):
+                raise ValueError("Recovered close chain skips its prior checkpoint")
+            required = ("checkpoint.json", "period.json", "history.csv", "turnover.csv",
+                        "version_state.json", "member_prices.json", "result.json", "daily-nav.json")
+            bound = {key: files[day + "/" + key] for key in required}
+            names.update(day + "/" + key for key in required)
+            cp = verify_opening_checkpoint(bound, day)
+            state = json.loads(bound["result.json"])
+            raw = bound["daily-nav.json"]
+            data = daily_value(raw, day, recovered=True)
+            if (hash_bytes(raw) != row["nav_sha256"]
+                    or hash_bytes(bound["checkpoint.json"]) != row["checkpoint_sha256"]
+                    or cp["period"]["sha256"] != row["period_sha256"]
+                    or cp["strategy_sha"] != data["strategy_sha"]
+                    or cp["previous_checkpoint_sha256"] != previous_hash
+                    or state["status"] != "OK" or state["publication_mode"] != "close_confirmed"
+                    or state["market_date"] != day or state["anchor_date"] != anchor
+                    or state["checkpoint_sha256"] != previous_hash
+                    or data["previous_date"] != anchor or data["previous_checkpoint_sha256"] != previous_hash
+                    or data["checkpoint_sha256"] != row["checkpoint_sha256"]
+                    or data["period_sha256"] != row["period_sha256"] or data["checkpoint_run_id"] != run["id"]):
+                raise ValueError("Recovered close chain artifacts do not share the original calculation")
+            if previous_period is not None and data["previous_period_sha256"] != previous_period:
+                raise ValueError("Recovered close chain period mismatch")
+            identity = {"date": day, "artifact_id": item["id"], "run_id": run["id"], "digest": item["digest"],
+                        "checkpoint_sha256": data["checkpoint_sha256"], "period_sha256": data["period_sha256"],
+                        "strategy_sha": data["strategy_sha"], "recovery": data["recovery"]}
+            if day in candidates and candidates[day][0] != data:
+                raise ValueError("Competing recovered close chains disagree")
+            candidates[day] = (data, identity)
+            anchor, previous_hash, previous_period = day, row["checkpoint_sha256"], row["period_sha256"]
+        if names != files.keys():
+            raise ValueError("Recovered close chain contains unrelated files")
     return candidates
 
 
@@ -689,7 +784,20 @@ def current_checkpoint(gh, run, day, strategy):
                 or item["name"] != checkpoint_name(day, strategy, value["period"]["sha256"])
                 or len(history) < 2 or history[-1]["date"] != day):
             raise ValueError("Original current checkpoint cannot be verified for daily NAV replay")
-        if period["effective_from"] <= history[-2]["date"] < day < period["next_rebalance_date"]:
+        if value.get("handoff_mode") == "free_biweekly_open_v1":
+            from microcap_open import verify
+            verify(value, {"period": files["period.json"], "history": history_raw,
+                           "turnover": files["turnover.csv"]})
+            effective = period["effective_from"]
+            closing = period.get("next_rebalance_date")
+            transition = period.get("transition")
+            ordinary = effective <= history[-2]["date"] < day and (not closing or day <= closing)
+            opening = (effective == day and transition and transition["day"] == day
+                       and transition["origin"] == history[-2]["date"])
+            if not (ordinary or opening):
+                raise ValueError("Opening checkpoint does not bridge the prior exchange session")
+            valid.append((item["id"], hash_bytes(files["checkpoint.json"])))
+        elif day < BIWEEKLY_CUTOVER and period["effective_from"] <= history[-2]["date"] < day < period["next_rebalance_date"]:
             valid.append((item["id"], hash_bytes(files["checkpoint.json"])))
     if len({digest for _, digest in valid}) > 1:
         raise ValueError("Original current checkpoints disagree before daily NAV replay")
@@ -959,6 +1067,15 @@ def reconcile(gh, target, state=None, inspect_consumer=False, *, current_artifac
         else:
             if candidates:
                 daily[day] = candidates
+    if target >= BIWEEKLY_CUTOVER and any(day not in daily and day < target for day in daily_targets):
+        try:
+            recovered = recovered_projection(gh, target)
+        except (KeyError, OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+            issues.append({"date": target, "error": str(exc)})
+        else:
+            for day in daily_targets - daily.keys() - invalid_days:
+                if day in recovered:
+                    daily[day] = [recovered[day]]
     reports = None
     if inspect_consumer:
         saved_proof = any(existing_consumer(previous.get(day, {}), day) for day in targets)
@@ -987,7 +1104,8 @@ def reconcile(gh, target, state=None, inspect_consumer=False, *, current_artifac
                 result[day] = track_performance(day, result[day], old, reports, gh)
     waiting = [day for day in targets if CUTOVER <= day and result[day]["status"] == "waiting_for_formal_nav"]
     if state and waiting and allow_dispatch:
-        ready = ready_records(gh, set(waiting))
+        legacy_waiting = {day for day in waiting if day < BIWEEKLY_CUTOVER}
+        ready = ready_records(gh, legacy_waiting) if legacy_waiting else {}
         for day in waiting:
             if day in ready:
                 result[day]["status"] = "projection_pending"
@@ -1057,3 +1175,4 @@ if __name__ == "__main__":
                    "open": [issue], "invalid_projections": []}
     atomic(args.out, summary)
     print(json.dumps(summary, ensure_ascii=False))
+

@@ -1,45 +1,261 @@
-// Only the sealed decision crosses into the existing member report workflow.
-export async function openingInput(repo, headers, session, request=fetch) {
-  const api="https://api.github.com/repos/"+repo+"/actions/";
-  async function read(suffix) {
-    const r=await request(api+suffix,{headers,redirect:"manual",signal:AbortSignal.timeout(9000)});
-    if (r.status!==200) throw Error("decision lookup failed");
-    return r.json();
-  }
-  const name="micro-open-"+session;
-  const list=await read("artifacts?name="+name+"&per_page=3");
-  if (list.total_count===0) return "";
-  const a=list.artifacts[0];
-  if (list.total_count!==1 || a.name!==name || a.expired || a.size_in_bytes>16000) throw Error("ambiguous decision");
-  const run=await read("runs/"+a.workflow_run.id);
-  if (run.id!==a.workflow_run.id || run.path!==".github/workflows/microcap-open.yml" ||
-      run.event!=="schedule" || run.head_branch!=="main" || run.conclusion!=="success" ||
-      run.head_sha!==a.workflow_run.head_sha) throw Error("decision origin");
-  const link=await request(api+"artifacts/"+a.id+"/zip",{headers,redirect:"manual",signal:AbortSignal.timeout(9000)});
-  if (link.status!==302) throw Error("no archive redirect");
-  const url=new URL(link.headers.get("location"));
-  if (url.protocol!=="https:" || !/\.(blob\.core\.windows\.net|githubusercontent\.com|actions\.githubusercontent\.com)$/.test(url.hostname)) throw Error("unexpected artifact host");
-  const r=await request(url,{redirect:"error",signal:AbortSignal.timeout(12000)});
-  if (!r.ok) throw Error("archive read failed");
-  const data=new Uint8Array(await r.arrayBuffer());
-  const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),x=>x.toString(16).padStart(2,"0")).join("");
-  if (data.length!==a.size_in_bytes || a.digest!=="sha256:"+hash) throw Error("artifact identity");
-  const u=new DataView(data.buffer), end=data.length-22;
-  const n=i=>u.getUint16(i,true), m=i=>u.getUint32(i,true);
-  const directory=m(end+16), start=30+n(26)+n(28), size=m(directory+20);
-  const text=new TextDecoder();
-  if (m(0)!==0x04034b50 || m(end)!==0x06054b50 || n(end+10)!==1 ||
-      m(directory)!==0x02014b50 || m(directory+24)>12000 || start+size>directory ||
-      text.decode(data.slice(30,30+n(26)))!=="decision.json") throw Error("invalid single decision");
-  const block=data.slice(start,start+size);
-  const bytes=n(8)===0 ? block : n(8)===8 ? new Uint8Array(await new Response(new Blob([block]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer()) : null;
-  if (!bytes || bytes.length!==m(directory+24)) throw Error("invalid decision codec");
-  const packet=JSON.parse(text.decode(bytes));
-  if (!Number.isFinite(Date.parse(packet.decision.day)) || !Number.isFinite(Date.parse(a.created_at)) || packet.decision.next_session!==session || (packet.decision.state==="READY" &&
-      Date.parse(a.created_at)>Date.parse(packet.decision.day+"T23:00:00+08:00"))) throw Error("late or misdated decision");
-  return JSON.stringify({...packet,artifact:a.id,archive:hash,run:run.id});
+const SELECTOR_PATH = ".github/workflows/microcap-open.yml";
+const BJT_OFFSET = 8 * 60 * 60_000;
+const OWNER = "liuruojiang";
+
+function beijingDay(timestamp) {
+  return new Date(timestamp + BJT_OFFSET).toISOString().slice(0, 10);
 }
 
+export function openingFreezeSlot(stamp) {
+  if (!Number.isSafeInteger(stamp)) return null;
+  const local = new Date(stamp + BJT_OFFSET);
+  if ([0, 6].includes(local.getUTCDay()) || local.getUTCHours() !== 9 ||
+      ![10, 15, 20].includes(local.getUTCMinutes())) return null;
+  const day = beijingDay(stamp);
+  return { day, id: "microcap-opening-freeze-" + day, cutoff: Date.parse(day + "T09:25:00+08:00") };
+}
+
+async function readDecisionArchive(endpoint, headers, artifact, request) {
+  if (!Number.isSafeInteger(artifact.id) || !Number.isSafeInteger(artifact.size_in_bytes) ||
+      artifact.size_in_bytes < 100 || artifact.size_in_bytes > 16_000) throw Error("decision archive size");
+  const link = await request(endpoint + "artifacts/" + artifact.id + "/zip", {
+    headers, redirect: "manual", signal: AbortSignal.timeout(9000),
+  });
+  if (link.status !== 302) throw Error("decision archive redirect");
+  const url = new URL(link.headers.get("location"));
+  if (url.protocol !== "https:" || !/\.(blob\.core\.windows\.net|githubusercontent\.com)$/.test(url.hostname))
+    throw Error("unexpected archive host");
+  const response = await request(url, {redirect: "error", signal: AbortSignal.timeout(12_000)});
+  if (!response.ok) throw Error("decision archive download");
+  const data = new Uint8Array(await response.arrayBuffer());
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+  if (data.length !== artifact.size_in_bytes || artifact.digest !== "sha256:" + hash)
+    throw Error("decision archive digest");
+  const view = new DataView(data.buffer);
+  const word = index => view.getUint16(index, true);
+  const dword = index => view.getUint32(index, true);
+  const end = data.length - 22;
+  const directory = dword(end + 16);
+  const start = 30 + word(26) + word(28);
+  const decoder = new TextDecoder("utf-8", {fatal: true});
+  if (dword(0) !== 0x04034b50 || dword(end) !== 0x06054b50 || word(end + 10) !== 1 ||
+      directory + 46 > end || dword(directory) !== 0x02014b50 ||
+      decoder.decode(data.slice(30, 30 + word(26))) !== "decision.json")
+    throw Error("decision archive layout");
+  const size = dword(directory + 20);
+  const unpacked = dword(directory + 24);
+  if (unpacked > 12_000 || start + size > directory) throw Error("decision archive bounds");
+  const block = data.slice(start, start + size);
+  let bytes = block;
+  if (word(8) === 8) {
+    const stream = new Blob([block]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    const reader = stream.getReader();
+    const chunks = [];
+    let length = 0;
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > unpacked) {
+        await reader.cancel();
+        throw Error("decision archive expanded beyond size");
+      }
+      chunks.push(value);
+    }
+    bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+  } else if (word(8) !== 0) throw Error("decision archive codec");
+  if (bytes.length !== unpacked) throw Error("decision archive expanded size");
+  return {...JSON.parse(decoder.decode(bytes)), artifact: artifact.id, archive: hash};
+}
+
+export async function openingInput(repo, headers, session, request = fetch) {
+  const endpoint = "https://api.github.com/repos/" + repo + "/actions/";
+  async function read(suffix) {
+    const response = await request(endpoint + suffix, {headers, redirect: "manual", signal: AbortSignal.timeout(9000)});
+    if (response.status !== 200) throw Error("decision lookup failed");
+    return response.json();
+  }
+  const name = "micro-open-" + session;
+  const list = await read("artifacts?name=" + name + "&per_page=20");
+  if (!Array.isArray(list.artifacts) || list.artifacts.length !== list.total_count)
+    throw Error("incomplete decision lookup");
+  const candidates = new Map();
+  let rejected = false;
+  for (const artifact of list.artifacts) {
+    if (artifact.name !== name || artifact.expired) continue;
+    const runId = artifact.workflow_run?.id;
+    if (!Number.isSafeInteger(runId)) throw Error("missing original decision run");
+    const run = await read("runs/" + runId);
+    const selector = run.path?.split("@")[0] === SELECTOR_PATH;
+    const allowed = run.event === "schedule" ||
+      (run.event === "workflow_dispatch" && run.actor?.login === OWNER && run.triggering_actor?.login === OWNER);
+    if (!selector || !allowed || run.head_branch !== "main" || run.id !== runId ||
+        run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
+        run.head_sha !== artifact.workflow_run.head_sha || run.status !== "completed")
+      throw Error("decision origin unconfirmed");
+    const packet = await readDecisionArchive(endpoint, headers, artifact, request);
+    const decision = packet.decision;
+    if (decision?.schema !== "free_biweekly_open_v1" || decision.production !== true ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(decision.day) || decision.day >= session ||
+        decision.next_session !== session || !/^[0-9a-f]{64}$/.test(packet.digest))
+      throw Error("decision identity");
+    const started = Date.parse(decision.day + "T15:10:00+08:00");
+    const deadline = Date.parse(decision.day + "T23:00:00+08:00");
+    const published = Date.parse(artifact.created_at);
+    const observed = Date.parse(decision.observed);
+    if (!Number.isFinite(published) || !Number.isFinite(observed) ||
+        published < observed - 1000 || observed < started) throw Error("decision chronology");
+    if (decision.state === "READY" && (published > deadline || observed > deadline)) {
+      rejected = true;
+      continue;
+    }
+    if (decision.state !== "READY" && !(decision.state === "CARRY" && observed >= deadline &&
+        Array.isArray(decision.target) && decision.target.length === 0))
+      throw Error("decision outcome");
+    const jobs = await read("runs/" + runId + "/jobs?filter=all&per_page=100");
+    if (!Array.isArray(jobs.jobs) || jobs.jobs.length !== jobs.total_count ||
+        !jobs.jobs.some(job => job.run_id === runId && job.head_sha === run.head_sha &&
+          job.steps?.some(step => step.name === "Publish sealed opening decision" && step.conclusion === "success" &&
+            published >= Date.parse(step.started_at) - 1000 && published <= Date.parse(step.completed_at) + 1000)))
+      throw Error("decision publication step unverified");
+    if (!candidates.has(packet.digest))
+      candidates.set(packet.digest, {...packet, run: runId});
+  }
+  if (candidates.size > 1) throw Error("conflicting sealed decisions");
+  return candidates.values().next().value ?? (rejected ? "UNAVAILABLE" : "ABSENT");
+}
+
+export async function freezeOpening(env, slot, now = Date.now, request = fetch, delay = sleep) {
+  let packet = "UNAVAILABLE";
+  if (env.ASHARE_GITHUB_TOKEN) {
+    const target = githubTarget(env, PORTFOLIO_WORKFLOW);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (now() >= slot.cutoff) break;
+      try {
+        packet = await openingInput(target.repo, target.headers, slot.day, request);
+        break;
+      } catch {
+        if (attempt < 2 && now() + 3000 < slot.cutoff) await delay(2000);
+      }
+    }
+  }
+  const asOf = now();
+  if (asOf >= slot.cutoff) throw Error("opening decision observation missed the preopen cutoff");
+  return {session: slot.day, as_of: new Date(asOf).toISOString(), packet};
+}
+
+async function readFrozenOpening(env, day) {
+  try {
+    const instance = await env.QUANT_CLOUD_SLOT.get("microcap-opening-freeze-" + day);
+    const {status, output} = await instance.status();
+    if (status !== "complete" || output?.session !== day ||
+        !(Date.parse(output?.as_of) >= Date.parse(day + "T09:10:00+08:00") &&
+          Date.parse(output?.as_of) < Date.parse(day + "T09:25:00+08:00"))) return undefined;
+    if (typeof output.packet === "object" && output.packet?.decision.next_session === day)
+      return {...output.packet, opening_session: day, as_of: output.as_of};
+    return output.packet === "ABSENT" ? "ABSENT" : "UNAVAILABLE";
+  } catch {
+    return undefined;
+  }
+}
+
+async function readRecentOpening(env, day) {
+  const targetTime = Date.parse(day + "T00:00:00Z");
+  const sessions = [day];
+  for (let offset = 1; offset <= 7; offset++) {
+    const stamp = new Date(targetTime - offset * 86_400_000);
+    if (![0, 6].includes(stamp.getUTCDay())) sessions.push(stamp.toISOString().slice(0, 10));
+  }
+  const values = await Promise.all(sessions.map(async session =>
+    [session, await readFrozenOpening(env, session)]));
+  return Object.fromEntries(values.filter(([, packet]) => packet !== undefined));
+}
+
+
+export async function signOpeningHandoff(env, dispatchKey, packet, history) {
+  const secret = env.MICROCAP_OPEN_HANDOFF_KEY;
+  if (!/^[a-f0-9]{64}$/.test(secret ?? "")) throw Error("Opening handoff signer is not configured");
+  const utf8 = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", utf8.encode(secret),
+    {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
+  const signature = await crypto.subtle.sign("HMAC", key, utf8.encode([dispatchKey, packet, history].join("\n")));
+  return Array.from(new Uint8Array(signature), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+
+function splitTencentLine(line) {
+  const result = [];
+  let begin = 0;
+  for (let i = 0; i < line.length; i++) {
+    const byte = line[i];
+    if (byte >= 0x81 && byte <= 0xfe) {
+      if (line[i + 1] >= 0x30 && line[i + 1] <= 0x39) i += 3;
+      else i += 1;
+    } else if (byte === 0x7e) {
+      result.push(line.slice(begin, i));
+      begin = i + 1;
+    }
+  }
+  result.push(line.slice(begin));
+  return result;
+}
+
+
+export async function captureOpeningQuotes(frozen, now = Date.now, request = fetch) {
+  if (typeof frozen.packet !== "object" || frozen.packet?.decision?.state !== "READY") return frozen;
+  const begin = Date.parse(frozen.session + "T09:30:00+08:00");
+  const end = Date.parse(frozen.session + "T09:45:00+08:00");
+  const stamp = () => new Date(now()).toISOString();
+  const recordFailure = reason => ({
+    ...frozen,
+    packet: {...frozen.packet, opening_quotes: {observed_at: stamp(), rows: [], batch_sha256: [], reason}},
+  });
+  if (now() < begin || now() >= end) return recordFailure("outside opening quote window");
+  const {prior, target} = frozen.packet.decision;
+  const valid = codes => Array.isArray(codes) && new Set(codes).size === 100 && codes.length === 100 &&
+    codes.every(code => /^(?:00[0-3]|30[01]|60[0135]|688)\d{3}$/.test(code));
+  if (!valid(prior) || !valid(target)) return recordFailure("decision does not contain valid members");
+  const codes = [...new Set([...prior, ...target])].sort();
+  const groups = [codes.slice(0, 100), codes.slice(100)].filter(group => group.length);
+  try {
+    const evidence = await Promise.all(groups.map(async group => {
+      const ids = group.map(code => (code[0] === "6" ? "sh" : "sz") + code);
+      const response = await request("https://qt.gtimg.cn/q=" + ids.join(","), {
+        headers: {"User-Agent": "Mozilla/5.0"}, redirect: "error", signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) throw Error("opening quote request failed");
+      const bytes = await response.arrayBuffer();
+      if (bytes.byteLength > 256_000) throw Error("opening quote response too large");
+      const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+        byte => byte.toString(16).padStart(2, "0")).join("");
+      const dates = new Set();
+      const observed = [];
+      const raw = new Uint8Array(bytes);
+      const ascii = new TextDecoder("utf-8", {fatal: true});
+      let cursor = 0;
+      while (cursor < raw.length) {
+        let endOfLine = raw.indexOf(0x0a, cursor);
+        if (endOfLine < 0) endOfLine = raw.length;
+        const fields = splitTencentLine(raw.subarray(cursor, endOfLine));
+        cursor = endOfLine + 1;
+        if (fields.length < 49) continue;
+        const code = ascii.decode(fields[2]);
+        if (!group.includes(code) || dates.has(code) || ascii.decode(fields[0]).slice(4, 10) !== code ||
+            fields[1].length > 180) throw Error("opening quote member identity");
+        dates.add(code);
+        const name = "gb18030:" + btoa(String.fromCharCode(...fields[1]));
+        observed.push([code, name, ...[4, 5, 6, 30, 47, 48].map(index => ascii.decode(fields[index]))]);
+      }
+      return {digest, observed};
+    }));
+    if (now() >= end) return recordFailure("opening quote capture finished after cutoff");
+    return {...frozen, packet: {...frozen.packet, opening_quotes: {observed_at: stamp(),
+      rows: evidence.flatMap(part => part.observed), batch_sha256: evidence.map(part => part.digest)}}};
+  } catch {
+    return recordFailure("opening quote transport or identity failed");
+  }
+}
 
 
 const REPOSITORY = "liuruojiang/codex-daily-automation-probe";
@@ -194,14 +410,13 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
   } else if (key) {
     inputs = { ...inputs, dispatch_key: key };
   }
-  if (workflow==="microcap-member-daily.yml" && env.MICROCAP_BIWEEKLY_OPEN==="true" && !inputs.cloud_prepare) {
-    const t=githubTarget(env,PORTFOLIO_WORKFLOW);
-    try {
-      inputs.opening_packet=await openingInput(t.repo,t.headers,new Date(scheduledTime+28800000).toISOString().slice(0,10));
-    } catch {
-      inputs.opening_packet="UNAVAILABLE";
-      console.warn("No verified opening receipt; preserve existing roster");
-    }
+  if (workflow === "microcap-member-daily.yml" && env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && !inputs.cloud_prepare) {
+    const day = beijingDay(scheduledTime);
+    const recent = await readRecentOpening(env, day);
+    const current = recent[day] ?? "UNAVAILABLE";
+    inputs.opening_packet = typeof current === "string" ? current : JSON.stringify(current);
+    inputs.opening_packets_by_session = JSON.stringify(recent);
+    inputs.opening_proof = await signOpeningHandoff(env, key, inputs.opening_packet, inputs.opening_packets_by_session);
   }
   const url = "https://api.github.com/repos/"+repo+"/actions/workflows/"+workflow+"/dispatches";
   let lastError;
@@ -689,6 +904,8 @@ export default {
     }
     if (controller.cron === QUANT_CLOUD_CRON) {
       const stamp = controller.scheduledTime;
+      const freeze = env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && openingFreezeSlot(stamp);
+      if (freeze) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, freeze.id, stamp));
       const repair = env.QUANT_COLLECTION_RECOVERY_ENABLED === "true" && quantReadOnlyRepairSlot(stamp);
       if (repair && quantCloudRequests(repair.phase, env).length > 0) {
         ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, repair.id, stamp));
