@@ -266,9 +266,12 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
             if now.date()==datetime.now(BJ).date():result['generated_at']=datetime.now(BJ).isoformat()
             result["opening"]=opening
             result["effective_period"]=period
-            result['warnings'].append({"READY":"按次一交易日开盘价模拟换仓，隔夜计入原组合。","NO_RECEIPT":"新名单未确认，实际沿用旧篮子并保留原观测状态。","CARRY":"已确认沿用决议，本期沿用原组合。"}[opening["state"]])
-            if opening["state"] == "READY":
-                result["warnings"].append("R 日净收益含开盘换手费用。单边费率 0.3%，按买卖席位周转与当日实际股票暴露折算。首笔费用前沿用原生结果。")
+            if opening.get("opening_action_reason") == "NO_OPEN_EVIDENCE":
+                result["warnings"].append("目标名单已确认，开盘行情凭证不足。原持有篮子继续估值，本次未发生开盘换手费用。")
+            else:
+                result['warnings'].append({"READY":"按次一交易日开盘价模拟换仓，隔夜计入原组合。","NO_RECEIPT":"新名单未确认，实际沿用旧篮子并保留原观测状态。","CARRY":"已确认沿用决议，本期沿用原组合。"}[opening["state"]])
+                if opening["state"] == "READY":
+                    result["warnings"].append("R 日净收益含开盘换手费用。单边费率 0.3%，按买卖席位周转与当日实际股票暴露折算。首笔费用前沿用原生结果。")
             if opening.get("retained_exits") or opening.get("blocked_entries"):
                 result["warnings"].append("开盘仅执行两边均可交易的换股，未配对的旧席位仍在持仓。")
             if opening.get("opening_evidence_issues"):

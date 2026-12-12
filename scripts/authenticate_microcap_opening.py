@@ -37,6 +37,34 @@ def verify_signature(secret, proof, dispatch_key, packet, history):
         raise ValueError("Invalid dated opening history")
 
 
+def opening_quote_evidence(evidence, session, max_rows=200):
+    """Verify the capture manifest, including a signed result with no observations."""
+    if not isinstance(evidence, dict):
+        raise ValueError("Missing or invalid opening quote evidence")
+    rows, batches = evidence.get("rows"), evidence.get("batch_sha256")
+    reason = evidence.get("reason")
+    recorded_failure = isinstance(reason, str) and bool(reason.strip())
+    if (not isinstance(rows, list) or len(rows) > max_rows or not isinstance(batches, list) or
+            len(batches) > 2 or any(not isinstance(h, str) or not re.fullmatch("[a-f0-9]{64}", h) for h in batches) or
+            (not batches and (rows or not recorded_failure)) or
+            any(not isinstance(row, list) or len(row) != 8 or
+                any(not isinstance(value, str) for value in row) for row in rows)):
+        raise ValueError("Invalid opening quote evidence structure")
+    day = date.fromisoformat(session)
+    tz = ZoneInfo("Asia/Shanghai")
+    timestamp = evidence.get("observed_at")
+    if not isinstance(timestamp, str):
+        raise ValueError("Missing opening quote observation timestamp")
+    observed = datetime.fromisoformat(timestamp)
+    if observed.utcoffset() is None:
+        raise ValueError("Opening quote observation lacks a timezone")
+    observed = observed.astimezone(tz)
+    if (observed.date() != day or observed.time() < time(9,30) or
+            ((rows or not recorded_failure) and observed.time() > time(9,45))):
+        raise ValueError("Invalid opening quote evidence clock")
+    return observed
+
+
 def archived_opening(envelope, signal_day, session, secret):
     """Recover the original R packet only after verifying its signed bytes."""
     if (envelope.get("schema") != "microcap_original_opening_archive_v2" or

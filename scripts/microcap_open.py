@@ -137,18 +137,12 @@ def market(codes, day, mode, out, *, member_quotes=None):
 
 def sealed_opening(archive, expected, day):
     """Decode the single market-open observation sealed by the clock."""
-    if not isinstance(archive,dict):
+    if archive is None:
         return {},dict.fromkeys(expected,'opening observation unavailable')
-    observed=datetime.fromisoformat(archive['observed_at'])
+    from authenticate_microcap_opening import opening_quote_evidence
+    observed=opening_quote_evidence(archive,day,max_rows=len(expected))
     start=datetime.fromisoformat(day+'T09:30:00+08:00')
-    cutoff=datetime.fromisoformat(day+'T09:45:00+08:00')
-    check(start<=observed<=cutoff,'opening observation clock')
-    hashes=archive['batch_sha256']
-    check(isinstance(hashes,list) and len(hashes)<=2 and all(valid_hash(h) for h in hashes),
-          'opening raw archive identity')
     rows=archive['rows']
-    check(isinstance(rows,list) and len(rows)<=len(expected) and (bool(hashes) or not rows),
-          'opening raw response format')
     seen=set()
     available={}
     blocked=dict.fromkeys(expected,'opening quote missing from frozen observation')
@@ -275,25 +269,31 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
         members=p["effective_members"]
         target=prior;sells=[];buys=[]
         issues={}
+        no_open_evidence=False
         if state=='READY':
             target=a['decision']['target']
-            if historical and not (a.get('opening_quotes') or {}).get('rows'):
-                raise ValueError('Historical READY needs the original opening observations')
-            available,issues=sealed_opening(a.get('opening_quotes'),set(prior)|set(target),day)
+            evidence=a.get('opening_quotes')
+            if historical and evidence is None:
+                raise ValueError('Historical READY needs the original opening quote evidence field')
+            available,issues=sealed_opening(evidence,set(prior)|set(target),day)
             activity=(set(prior)-set(target))|(set(target)-set(prior))
             issues={code:reason for code,reason in issues.items() if code in activity}
-            marks_input=confirmed_marks(executable_sides(prior,target,available)[1],available,day,out) if mode=='close_confirmed' else None
-            after,sells,buys,factor,marks=settled_rotation(prior,target,quotes,available,day,mode,out,
-                                                        entry_marks=marks_input)
-            level=old_level*factor
             old_names={row['symbol']:row['name'] for row in members}
+
             def roster(codes):
                 return [dict(rank=i+1,symbol=k,name=available[k][0] if k in available else old_names.get(k,k),
                              target_weight=.01) for i,k in enumerate(codes)]
-            members=roster(after)
-            n=len(sells)
-            s=io.StringIO();csv.writer(s,lineterminator='\n').writerow([str(last),'open',day,day,day,day,n,n,len(set(target)-set(after)),len(set(after)-set(target)),n/100,n/100,n/100,n*.00006,100])
-            turn+=s.getvalue().encode()
+
+            no_open_evidence = evidence is None or not evidence["rows"]
+            if not no_open_evidence:
+                marks_input=confirmed_marks(executable_sides(prior,target,available)[1],available,day,out) if mode=='close_confirmed' else None
+                after,sells,buys,factor,marks=settled_rotation(prior,target,quotes,available,day,mode,out,
+                                                            entry_marks=marks_input)
+                level=old_level*factor
+                members=roster(after)
+                n=len(sells)
+                s=io.StringIO();csv.writer(s,lineterminator='\n').writerow([str(last),'open',day,day,day,day,n,n,len(set(target)-set(after)),len(set(after)-set(target)),n/100,n/100,n/100,n*.00006,100])
+                turn+=s.getvalue().encode()
         transition=dict(day=day,origin=str(last),state=state,previous_period=cp['period']['sha256'],
                         before=fp(prior),after=fp(syms(members)),decision=a['digest'] if a else None,
                         source_run=a['run'] if a else None,cost=.00003*(len(sells)+len(buys)),bought=buys,sold=sells,
@@ -302,12 +302,14 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
                         opening_evidence_issues=issues,
                         blocked_entries=sorted(set(target)-set(syms(members))),
                         retained_exits=sorted(set(syms(members))-set(target)))
+        if no_open_evidence:
+            transition["opening_action_reason"] = "NO_OPEN_EVIDENCE"
         if archived_packet_sha256 is not None:
             archive_field = "archived_signed_outcome_sha256" if a else "archived_signed_negative_sha256"
             transition[archive_field] = archived_packet_sha256
         future=next((str(x) for x in cal if x>=d and due(x,cal)),None)
         p=dict(schema="member_period_v1",protocol=MODE,bootstrap_sha256=BASE,package_id=fp(transition),
-               anchor_day=str(last),member_as_of=str(last) if state=='READY' else p['member_as_of'],effective_from=day,
+               anchor_day=str(last),member_as_of=str(last) if state=='READY' and not no_open_evidence else p['member_as_of'],effective_from=day,
                next_rebalance_date=future,effective_members=members,target_members=roster(target) if state=='READY' else members,
                members_digest=transition['after'],transition=transition,rebalance_events=[],
                source_files={"previous_period":cp['period']['sha256']},source_manifest_sha256=fp(transition))
