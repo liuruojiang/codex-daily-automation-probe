@@ -119,6 +119,24 @@ export async function openingInput(repo, headers, session, request = fetch) {
           job.steps?.some(step => step.name === "Publish sealed opening decision" && step.conclusion === "success" &&
             published >= Date.parse(step.started_at) - 1000 && published <= Date.parse(step.completed_at) + 1000)))
       throw Error("decision publication step unverified");
+    if (decision.day >= "2026-12-24") {
+      if (decision.ranking_rule !== "em_cap_with_qq_rounding_confirmation_v1")
+        throw Error("decision requires the active ranking rule");
+      const tag = "microcap-selection-" + decision.day + "-" + decision.state.toLowerCase();
+      const api = endpoint.slice(0, -"actions/".length) + "git/";
+      async function readGit(path) {
+        const response = await request(api + path, {headers, redirect: "manual", signal: AbortSignal.timeout(9000)});
+        if (!response.ok) throw Error("unverified immutable decision claim");
+        return response.json();
+      }
+      const ref = await readGit("ref/tags/" + tag);
+      if (ref.ref !== "refs/tags/" + tag || ref.object?.type !== "tag" ||
+          !/^[0-9a-f]{40}$/.test(ref.object.sha)) throw Error("invalid decision claim ref");
+      const claim = await readGit("tags/" + ref.object.sha);
+      if (claim.tag !== tag || claim.object?.type !== "commit" ||
+          claim.message?.trim() !== "microcap-open-claim-v1:" + packet.digest)
+        throw Error("decision differs from immutable claim");
+    }
     if (!candidates.has(packet.digest))
       candidates.set(packet.digest, {...packet, run: runId});
   }

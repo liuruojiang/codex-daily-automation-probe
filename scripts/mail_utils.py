@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import smtplib
 import ssl
 import sys
@@ -34,6 +35,7 @@ def send_mail(
     html_body: str | None = None,
     *,
     on_accepted: Callable[[str], None] | None = None,
+    message_id: str | None = None,
 ) -> str:
     required = [
         "MAIL_SERVER",
@@ -48,7 +50,11 @@ def send_mail(
         raise SystemExit("Missing required mail secrets: " + ", ".join(missing))
 
     sender, _ = mail_addresses()
-    message_id = make_msgid(domain=sender.rsplit("@", 1)[1])
+    domain = sender.rsplit("@", 1)[1]
+    if message_id is None:
+        message_id = make_msgid(domain=domain)
+    if not re.fullmatch(r"<[A-Za-z0-9.!#$%&'*+/=?^_{}|~\x60-]+@[A-Za-z0-9.-]+>", message_id) or not message_id.endswith("@" + domain + ">"):
+        raise ValueError("Message-ID does not bind the configured sender domain")
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = os.environ["MAIL_FROM"]
