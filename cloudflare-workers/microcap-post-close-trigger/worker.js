@@ -290,6 +290,28 @@ function splitTencentLine(line) {
 }
 
 
+function openingErrorDetail(error) {
+  const type = error instanceof Error && typeof error.name === "string" ? error.name : typeof error;
+  const detail = error instanceof Error ? error.message : error;
+  const text = typeof detail === "string" ? detail : "Non-error value thrown";
+  const message = text.slice(0, 512)
+    .replace(/https?:\/\/[^\s]+/gi, "[url]")
+    .replace(/\b(?:bearer\s+|(?:token|password|secret|api[-_ ]?key)["']?\s*[:=]\s*["']?)[^\s,;"'}]+/gi, "[redacted]")
+    .replace(/[\r\n\t]/g, " ")
+    .slice(0, 300);
+  return {type: type.slice(0, 48), message};
+}
+
+function logOpeningCaptureError(frozen, phase, error) {
+  const detail = openingErrorDetail(error);
+  const cause = error instanceof Error && error.cause !== undefined ? openingErrorDetail(error.cause) : undefined;
+  console.warn({
+    event: "microcap_opening_capture_error", phase, session: frozen.session,
+    instance_id: "microcap-opening-freeze-" + frozen.session,
+    error_type: detail.type, message: detail.message, cause,
+  });
+}
+
 function failedOpeningCapture(frozen, reason, timestamp) {
   const begin = Date.parse(frozen.session + "T09:30:00+08:00");
   if (!Number.isFinite(timestamp) || timestamp < begin || beijingDay(timestamp) !== frozen.session)
@@ -306,11 +328,15 @@ export async function sealOpeningQuotes(frozen, step, now = Date.now, request = 
     return await step.do("Capture the single opening quote record", {
       retries: {limit: 0, delay: "1 second"}, timeout: "45 seconds",
     }, () => captureOpeningQuotes(frozen, now, request));
-  } catch {
+  } catch (error) {
     // The runtime may time out the entire step, outside the capture callback.
     return step.do("Record failed opening quote step", {
       retries: {limit: 0, delay: "1 second"}, timeout: "10 seconds",
-    }, () => failedOpeningCapture(frozen, "opening quote workflow step failed", now()));
+    }, () => {
+      const failedAt = now();
+      logOpeningCaptureError(frozen, "workflow_step", error);
+      return failedOpeningCapture(frozen, "opening quote workflow step failed", failedAt);
+    });
   }
 }
 
@@ -331,10 +357,15 @@ export async function captureOpeningQuotes(frozen, now = Date.now, request = fet
   try {
     const evidence = await Promise.all(groups.map(async group => {
       const ids = group.map(code => (code[0] === "6" ? "sh" : "sz") + code);
-      const response = await request("https://qt.gtimg.cn/q=" + ids.join(","), {
-        headers: {"User-Agent": "Mozilla/5.0"}, redirect: "error", signal: AbortSignal.timeout(15_000),
-      });
-      if (!response.ok) throw Error("opening quote request failed");
+      let response;
+      try {
+        response = await request("https://qt.gtimg.cn/q=" + ids.join(","), {
+          headers: {"User-Agent": "Mozilla/5.0"}, redirect: "error", signal: AbortSignal.timeout(15_000),
+        });
+      } catch (error) {
+        throw new Error("opening quote upstream request failed", {cause: error});
+      }
+      if (!response.ok) throw Error("opening quote upstream HTTP " + response.status);
       const bytes = await response.arrayBuffer();
       if (bytes.byteLength > 256_000) throw Error("opening quote response too large");
       const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
@@ -363,8 +394,10 @@ export async function captureOpeningQuotes(frozen, now = Date.now, request = fet
     if (completed >= end) return failedOpeningCapture(frozen, "opening quote capture finished after cutoff", completed);
     return {...frozen, packet: {...frozen.packet, opening_quotes: {observed_at: new Date(completed).toISOString(),
       rows: evidence.flatMap(part => part.observed), batch_sha256: evidence.map(part => part.digest)}}};
-  } catch {
-    return failedOpeningCapture(frozen, "opening quote transport or identity failed", now());
+  } catch (error) {
+    const failedAt = now();
+    logOpeningCaptureError(frozen, "quote_capture", error);
+    return failedOpeningCapture(frozen, "opening quote transport or identity failed", failedAt);
   }
 }
 
