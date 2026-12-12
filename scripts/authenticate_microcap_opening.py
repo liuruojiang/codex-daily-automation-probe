@@ -37,8 +37,8 @@ def verify_signature(secret, proof, dispatch_key, packet, history):
         raise ValueError("Invalid dated opening history")
 
 
-def archived_negative(envelope, signal_day, session, secret):
-    """Recover only the state inside the verified original R packet."""
+def archived_opening(envelope, signal_day, session, secret):
+    """Recover the original R packet only after verifying its signed bytes."""
     if (envelope.get("schema") != "microcap_original_opening_archive_v2" or
             envelope.get("key_version") != "archive-hmac-v1" or envelope.get("signal_day") != signal_day or
             envelope.get("session") != session or envelope.get("dispatch_key") != "microcap-intraday-" + session or
@@ -49,15 +49,30 @@ def archived_negative(envelope, signal_day, session, secret):
         raise ValueError("Archived opening packet bytes differ")
     verify_signature(secret, envelope["proof"], envelope["dispatch_key"], raw, envelope["by_session"])
     item = json.loads(raw)
-    if item.get("opening_session") != session or "decision" in item or item.get("state") not in ("ABSENT","UNAVAILABLE"):
-        raise ValueError("Archived opening packet is not an explicit signed negative for R")
+    if not isinstance(item, dict) or item.get("opening_session") != session:
+        raise ValueError("Archived opening packet does not name R")
     day = date.fromisoformat(session)
     tz = ZoneInfo("Asia/Shanghai")
     frozen_at = datetime.fromisoformat(item["as_of"])
     if (frozen_at.utcoffset() is None or
             not datetime.combine(day,time(9,10),tz) <= frozen_at < datetime.combine(day,time(9,25),tz)):
-        raise ValueError("Archived negative is outside the frozen R window")
-    return item["state"]
+        raise ValueError("Archived opening is outside the frozen R window")
+    if "decision" in item:
+        decision = item["decision"]
+        if (not isinstance(decision, dict) or decision.get("day") != signal_day or
+                decision.get("next_session") != session or decision.get("state") not in ("READY", "CARRY") or
+                "state" in item):
+            raise ValueError("Archived opening decision differs from the historical T/R contract")
+        state = decision["state"]
+        restored = item
+    else:
+        state = item.get("state")
+        if state not in ("ABSENT", "UNAVAILABLE"):
+            raise ValueError("Archived opening packet is not an explicit signed outcome")
+        restored = state
+    if envelope.get("state") != state:
+        raise ValueError("Archived opening label disagrees with the signed outcome")
+    return restored
 
 
 if __name__ == "__main__":
