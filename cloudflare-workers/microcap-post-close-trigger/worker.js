@@ -138,7 +138,7 @@ export async function openingInput(repo, headers, session, request = fetch) {
     if (uploads.length !== 1) throw Error("decision publication or durable reservation step unverified");
     // A successful end of upload proves completed publication without assuming
     // an undocumented relationship between artifact created_at and finalize.
-    if (claimed && decision.state === "READY" && uploads[0] > deadline) {
+    if (claimed && decision.state === "READY" && Math.max(observed, published, uploads[0]) > deadline) {
       rejected = true;
       continue;
     }
@@ -170,7 +170,7 @@ export async function freezeOpening(env, slot, now = Date.now, request = fetch, 
   return {session: slot.day, as_of: new Date(asOf).toISOString(), packet};
 }
 
-async function readFrozenOpening(env, day) {
+async function readFrozenOpening(env, day, preserveNegative = false) {
   try {
     const instance = await env.QUANT_CLOUD_SLOT.get("microcap-opening-freeze-" + day);
     const {status, output} = await instance.status();
@@ -179,7 +179,10 @@ async function readFrozenOpening(env, day) {
           Date.parse(output?.as_of) < Date.parse(day + "T09:25:00+08:00"))) return undefined;
     if (typeof output.packet === "object" && output.packet?.decision.next_session === day)
       return {...output.packet, opening_session: day, as_of: output.as_of};
-    return output.packet === "ABSENT" ? "ABSENT" : "UNAVAILABLE";
+    if (!["ABSENT", "UNAVAILABLE"].includes(output.packet)) return undefined;
+    return preserveNegative
+      ? {state: output.packet, opening_session: day, as_of: output.as_of}
+      : output.packet;
   } catch {
     return undefined;
   }
@@ -209,10 +212,10 @@ export async function signOpeningHandoff(env, dispatchKey, packet, history, keyN
 }
 
 
-export async function archiveOpeningPacket(env, scheduledTime, request = fetch) {
-  const day = beijingDay(scheduledTime);
-  const frozen = await readFrozenOpening(env, day);
-  if (frozen?.decision?.state !== "READY" || !frozen.opening_quotes?.rows?.length) return;
+export async function archiveOpeningPacket(env, scheduledTime, request = fetch, day = beijingDay(scheduledTime)) {
+  const frozen = await readFrozenOpening(env, day, true);
+  if (!frozen || !["READY", "CARRY", "ABSENT", "UNAVAILABLE"].includes(frozen.decision?.state ?? frozen.state))
+    return;
   const dispatchKey = "microcap-intraday-" + day;
   const packet = JSON.stringify(frozen);
   if (new TextEncoder().encode(packet).length > 56000) throw Error("Opening archive envelope exceeds its bound");
@@ -226,6 +229,35 @@ export async function archiveOpeningPacket(env, scheduledTime, request = fetch) 
      signal: AbortSignal.timeout(16000),
      body: JSON.stringify({ref: "main", inputs: {session: day, dispatch_key: dispatchKey, packet, history, key_version: keyVersion, proof}})});
   if (!response.ok) throw Error("Private opening archive dispatch rejected (" + response.status + ")");
+}
+
+
+export async function recoverOpeningArchive(env, scheduledTime, request = fetch) {
+  const day = beijingDay(scheduledTime);
+  const anchor = Date.parse(day + "T00:00:00Z");
+  const after = new Date(anchor - 8 * 86_400_000).toISOString();
+  const {repo, headers} = githubTarget(env, PORTFOLIO_WORKFLOW);
+  const url = "https://api.github.com/repos/" + repo +
+    "/actions/workflows/microcap-opening-archive.yml/runs?event=workflow_dispatch&branch=main&per_page=100&created=" +
+    encodeURIComponent(">=" + after);
+  const response = await request(url, {headers, signal: AbortSignal.timeout(9000)});
+  if (!response.ok) throw Error("Opening archive backfill lookup failed");
+  const {total_count, workflow_runs: runs} = await response.json();
+  if (!Array.isArray(runs) || runs.length !== total_count) throw Error("Opening archive backfill listing incomplete");
+  // Dispatch at most one still-unverified session, never a new inference from prices.
+  for (let offset = 1; offset <= 7; offset++) {
+    const previous = new Date(anchor - offset * 86_400_000);
+    if ([0, 6].includes(previous.getUTCDay())) continue;
+    const old = previous.toISOString().slice(0, 10);
+    if (runs.some(run => run.event === "workflow_dispatch" && run.head_branch === "main" &&
+      run.repository?.full_name === repo && run.actor?.login === OWNER &&
+      run.display_title === "Microcap opening archive " + old &&
+      (run.status !== "completed" || run.conclusion === "success"))) continue;
+    if (await readFrozenOpening(env, old, true)) {
+      await archiveOpeningPacket(env, scheduledTime, request, old);
+      return;
+    }
+  }
 }
 
 
@@ -952,6 +984,9 @@ export default {
       if (env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && env.ASHARE_GITHUB_TOKEN &&
           clock.getUTCMinutes() === 20 && [2, 6].includes(clock.getUTCHours()))
         ctx.waitUntil(archiveOpeningPacket(env, stamp));
+      if (env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && env.ASHARE_GITHUB_TOKEN &&
+          clock.getUTCHours() === 6 && clock.getUTCMinutes() === 25)
+        ctx.waitUntil(recoverOpeningArchive(env, stamp));
       const freeze = env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && openingFreezeSlot(stamp);
       if (freeze) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, freeze.id, stamp));
       const repair = env.QUANT_COLLECTION_RECOVERY_ENABLED === "true" && quantReadOnlyRepairSlot(stamp);
