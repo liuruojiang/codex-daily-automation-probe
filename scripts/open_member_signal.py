@@ -266,7 +266,9 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
             if now.date()==datetime.now(BJ).date():result['generated_at']=datetime.now(BJ).isoformat()
             result["opening"]=opening
             result["effective_period"]=period
-            result['warnings'].append({"READY":"按次一交易日开盘价模拟换仓，隔夜计入原组合。","NO_RECEIPT":"开盘前决议的读取未能核验，旧组合仅继续估值，今后不追认这个开盘。","CARRY":"截止未确认新名单，本期沿用原组合。"}[opening["state"]])
+            result['warnings'].append({"READY":"按次一交易日开盘价模拟换仓，隔夜计入原组合。","NO_RECEIPT":"新名单未确认，实际沿用旧篮子并保留原观测状态。","CARRY":"已确认沿用决议，本期沿用原组合。"}[opening["state"]])
+            if opening["state"] == "READY":
+                result["warnings"].append("R 日净收益含开盘换手费用。单边费率 0.3%，按买卖席位周转与当日实际股票暴露折算。首笔费用前沿用原生结果。")
             if opening.get("retained_exits") or opening.get("blocked_entries"):
                 result["warnings"].append("开盘仅执行两边均可交易的换股，未配对的旧席位仍在持仓。")
             if opening.get("opening_evidence_issues"):
@@ -330,6 +332,7 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
             row["quote_trade_date"] = day
             row["quote_coverage"] = "100/100"
             row["member_daily_revision"] = "fixed_effective_members_v1"
+            row["return_net_basis"] = "native_net_with_R_open_fee_by_actual_stock_exposure_v1"
             row.to_csv(out / (version.replace(".", "_") + "_signal.csv"), index=False)
             entry.update(status="reference" if period_overdue else "verified", signal=clean(row.iloc[0].to_dict()))
             signals[version] = entry["signal"]

@@ -142,11 +142,13 @@ export async function openingInput(repo, headers, session, request = fetch) {
       rejected = true;
       continue;
     }
-    if (!candidates.has(packet.digest))
-      candidates.set(packet.digest, {...packet, run: runId});
+    const current = candidates.get(packet.digest);
+    if (!current || uploads[0] < current.finished ||
+        (uploads[0] === current.finished && artifact.id < current.packet.artifact))
+      candidates.set(packet.digest, {finished: uploads[0], packet: {...packet, run: runId}});
   }
   if (candidates.size > 1) throw Error("conflicting sealed decisions");
-  return candidates.values().next().value ?? (rejected ? "UNAVAILABLE" : "ABSENT");
+  return candidates.values().next().value?.packet ?? (rejected ? "UNAVAILABLE" : "ABSENT");
 }
 
 export async function freezeOpening(env, slot, now = Date.now, request = fetch, delay = sleep) {
@@ -196,8 +198,8 @@ async function readRecentOpening(env, day) {
 }
 
 
-export async function signOpeningHandoff(env, dispatchKey, packet, history) {
-  const secret = env.MICROCAP_OPEN_HANDOFF_KEY;
+export async function signOpeningHandoff(env, dispatchKey, packet, history, keyName = "MICROCAP_OPEN_HANDOFF_KEY") {
+  const secret = env[keyName];
   if (!/^[a-f0-9]{64}$/.test(secret ?? "")) throw Error("Opening handoff signer is not configured");
   const utf8 = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", utf8.encode(secret),
@@ -214,13 +216,15 @@ export async function archiveOpeningPacket(env, scheduledTime, request = fetch) 
   const dispatchKey = "microcap-intraday-" + day;
   const packet = JSON.stringify(frozen);
   if (new TextEncoder().encode(packet).length > 56000) throw Error("Opening archive envelope exceeds its bound");
-  const proof = await signOpeningHandoff(env, dispatchKey, packet, "{}");
+  const history = "{}";
+  const keyVersion = "archive-hmac-v1";
+  const proof = await signOpeningHandoff(env, dispatchKey, packet, history, "MICROCAP_ARCHIVE_HMAC_V1");
   const {repo, headers} = githubTarget(env, PORTFOLIO_WORKFLOW);
   const response = await request(
     "https://api.github.com/repos/" + repo + "/actions/workflows/microcap-opening-archive.yml/dispatches",
     {method: "POST", headers: {...headers, "Content-Type": "application/json"},
      signal: AbortSignal.timeout(16000),
-     body: JSON.stringify({ref: "main", inputs: {session: day, dispatch_key: dispatchKey, packet, proof}})});
+     body: JSON.stringify({ref: "main", inputs: {session: day, dispatch_key: dispatchKey, packet, history, key_version: keyVersion, proof}})});
   if (!response.ok) throw Error("Private opening archive dispatch rejected (" + response.status + ")");
 }
 

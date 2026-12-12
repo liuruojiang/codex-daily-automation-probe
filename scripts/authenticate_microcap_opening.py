@@ -16,10 +16,14 @@ def verify(env):
             env.get("GITHUB_ACTOR") != OWNER or env.get("GITHUB_TRIGGERING_ACTOR") != OWNER):
         raise ValueError("Opening records require the original production workflow identity")
     secret, proof = env.get("OPENING_HANDOFF_KEY", ""), env.get("OPENING_PROOF", "")
-    if not re.fullmatch("[a-f0-9]{64}", secret) or not re.fullmatch("[a-f0-9]{64}", proof):
-        raise ValueError("Opening handoff signing configuration is incomplete")
     dispatch_key, packet, history = (env.get(k, "") for k in
                                     ("DISPATCH_KEY", "OPENING_PACKET", "OPENING_PACKETS_BY_SESSION"))
+    verify_signature(secret, proof, dispatch_key, packet, history)
+
+
+def verify_signature(secret, proof, dispatch_key, packet, history):
+    if not re.fullmatch("[a-f0-9]{64}", secret) or not re.fullmatch("[a-f0-9]{64}", proof):
+        raise ValueError("Opening handoff signing configuration is incomplete")
     if not re.fullmatch(r"microcap-(?:intraday-\d{4}-\d{2}-\d{2}|daily-\d{8}T08\d{7}Z)", dispatch_key):
         raise ValueError("Unexpected opening dispatch key")
     payload = "\n".join((dispatch_key, packet, history)).encode("utf-8")

@@ -256,7 +256,11 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
     if due(last,cal):
         check(not p.get('next_rebalance_date') or p['next_rebalance_date']==str(last),"wrong boundary")
         a = packet(opening_packet, day, str(last), prior)
-        if historical and a is None and opening_packet!='ABSENT':
+        negative_receipt = opening_packet in ('ABSENT', 'UNAVAILABLE') if isinstance(opening_packet, str) else False
+        # Historical callers may pass an explicit per-R negative result from the
+        # authenticated by-session map. A missing key remains unproved.
+        if historical and a is None and not (negative_receipt and
+                (opening_packet == 'ABSENT' or last >= date(2026, 12, 24))):
             raise ValueError('Historical opening needs the frozen receipt')
         state = a['decision']['state'] if a else 'NO_RECEIPT'
         if not a and opening_packet == 'ABSENT' and last < date(2026,12,24):
