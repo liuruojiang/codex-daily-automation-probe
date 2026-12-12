@@ -96,7 +96,7 @@ export async function fingerprint(tasks) {
   return Array.from(new Uint8Array(data),x=>x.toString(16).padStart(2,"0")).join("");
 }
 
-// A primary-only hourly pulse lets the independent recovery clock detect a missing
+// A primary-only ten-minute pulse lets the independent recovery clock detect a missing
 // primary even on non-business days. The probe cannot enter the dispatch path.
 export async function pulse(binding,tasks,stamp,check) {
   const id="pulse-"+stamp;
@@ -131,8 +131,8 @@ export async function tick(env, schedule, secondary, now = Date.now()) {
       if (item) work.push(ensure(env.TASK_SLOT,item,lag===27?"audit":secondary?"rescue":"primary"));
     }
   }
-  const hour = clock - (secondary ? 7 : 0)*MINUTE;
-  if (hour % (60*MINUTE)===0) work.push(pulse(env.TASK_SLOT,tasks,hour,secondary));
+  const probe = clock - (secondary ? 2 : 0)*MINUTE;
+  if (probe % (10*MINUTE)===0) work.push(pulse(env.TASK_SLOT,tasks,probe,secondary));
   const results = await Promise.allSettled(work);
   const failed = results.filter(x=>x.status==="rejected");
   if (failed.length) throw Error(failed.map(x=>String(x.reason)).join(", "));

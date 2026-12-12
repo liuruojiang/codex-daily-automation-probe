@@ -106,8 +106,8 @@ registry. The recovery Worker holds no GitHub token. Each original task and UTC
 timestamp has one Workflow ID. At +2 minutes the second clock reconciles it.
 At +27 minutes it checks the GitHub result. The owning workflow must handle
 business deadlines, unknown external outcomes and duplicate suppression.
-An hourly read-only probe checks workflow availability. At seven minutes past
-the hour the second clock checks the probe and registry fingerprint.
+A read-only probe checks workflow availability every ten minutes. Two minutes
+later the second clock checks the probe and registry fingerprint.
 Inspect both Worker errors and the registered-clock-recovery records. These
 records do not certify downstream email delivery.
 

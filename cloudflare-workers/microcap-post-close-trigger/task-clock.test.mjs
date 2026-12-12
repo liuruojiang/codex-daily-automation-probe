@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {readFileSync} from "node:fs";
-import {PRIMARY,SECONDARY,routeClock,registry,plan,tick,targets} from "./task-clock.mjs";
+import {PRIMARY,SECONDARY,routeClock,fingerprint,registry,plan,tick,targets} from "./task-clock.mjs";
 import {executeSlot} from "./task-dispatch.mjs";
 
-const stamp = Date.parse("2026-12-11T23:00:00Z");
+const stamp = Date.parse("2026-12-11T23:05:00Z");
 const task = {id:"clock-one",enabled:true,target:"automation",workflow:"local-example.yml",
   title:"Example {slot}",calendar:"America/New_York",days:["Fri"],
-  times:{"Asia/Shanghai":["07:00"]},inputs:{date:"{date}",external_slot:"{slot}"}};
+  times:{"Asia/Shanghai":["07:05"]},inputs:{date:"{date}",external_slot:"{slot}"}};
 const other = {...task,id:"clock-two",workflow:"independent.yml",target:"allocation"};
 const item = plan(task,stamp);
 const event = {instanceId:item.id,payload:{task:task.id,stamp},timestamp:new Date(stamp)};
@@ -53,15 +53,16 @@ test("missed primary, simultaneous tasks, repeated rescue and read-only audit",a
       if(seen.has(id)) throw Error("exists");
       seen.set(id,{status:"complete",output:{id,run_id:10,conclusion:"success"}});
     },
-    get:async(id)=>({status:async()=>seen.get(id)})
+    get:async(id)=>({status:async()=>id.startsWith("pulse-")?
+      {status:"complete",output:{pulse:Number(id.slice(6)),hash:await fingerprint([task,other])}}:seen.get(id)})
   };
   assert.equal((await clock(binding,2)).length,2);
   await Promise.all([clock(binding,0),clock(binding,2)]);
-  assert.equal(seen.size,3);
+  assert.equal(seen.size,2);
   assert.equal((await clock(binding,27))[0].result,"github_success");
   seen.delete(item.id);
   await assert.rejects(clock(binding,27));
-  assert.equal(seen.size,2);
+  assert.equal(seen.size,1);
 });
 test("one failing task cannot block a sibling",async()=>{
   const started=[];
@@ -99,6 +100,8 @@ test("bad or expired instance cannot submit",async()=>{
   assert.deepEqual(calls,["GET"]);
 });
 test("a silent primary, disabled workflow, or stale registry is visible even on idle days",async()=>{
+  const stamp=Date.parse("2026-12-11T23:10:00Z");
+  const check=b=>tick({...env,TASK_SLOT:b},{scheduledTime:stamp+120000,cron:SECONDARY},true,stamp+120000);
   const id="pulse-"+stamp;
   const signal={instanceId:id,payload:{pulse:stamp}};
   const calls=[];
@@ -110,10 +113,10 @@ test("a silent primary, disabled workflow, or stale registry is visible even on 
   const output=await executeSlot(signal,{...env,ASHARE_GITHUB_TOKEN:"test"},step,request);
   assert.deepEqual(calls,["GET","GET"]);
   const binding={get:async()=>({status:async()=>({status:"complete",output})})};
-  assert.equal((await clock(binding,7))[0].result,"healthy");
-  await assert.rejects(clock({get:async()=>{throw Error("missed")}},7));
+  assert.equal((await check(binding))[0].result,"healthy");
+  await assert.rejects(check({get:async()=>{throw Error("missed")}}));
   output.hash="stale";
-  await assert.rejects(clock(binding,7));
+  await assert.rejects(check(binding));
   await assert.rejects(executeSlot(signal,{...env,ASHARE_GITHUB_TOKEN:"test"},step,
     async()=>({ok:true,json:async()=>({state:"disabled_manually"})})));
 });

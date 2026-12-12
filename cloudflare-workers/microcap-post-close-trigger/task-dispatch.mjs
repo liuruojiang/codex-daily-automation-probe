@@ -48,7 +48,7 @@ function github(env,def,request) {
 export async function executeSlot(event,env,step,request=fetch,now=Date.now) {
   const pulse=event.payload?.pulse;
   if (pulse!==undefined) {
-    if (!Number.isSafeInteger(pulse) || pulse%3600000 || event.instanceId!=="pulse-"+pulse)
+    if (!Number.isSafeInteger(pulse) || pulse%600000 || event.instanceId!=="pulse-"+pulse)
       throw Error("Invalid pulse");
     return step.do("Verify registered workflows",{retries:{limit:2,delay:"20 seconds"},timeout:"1 minute"},async()=>{
       const tasks=registry(env.TASK_REGISTRY);
