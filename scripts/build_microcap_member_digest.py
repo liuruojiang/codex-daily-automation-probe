@@ -123,7 +123,7 @@ def details(result, by_version, context, member_actions=None):
             evidence.append((label,number(value,True)))
     for key,value in evidence: lines.append('|'+cell(key)+'|'+cell(value)+'|')
     lines+=['','## 本期名单与双周交接','',
-            f"本期选股日：{period.get('member_as_of',period.get('anchor_day','N/A')) if period.get('protocol')=='free_biweekly_open_v1' else period.get('anchor_day','N/A')}；实际名单收益起算日：{period.get('effective_from','N/A')}；下次计划选股日：{period.get('next_rebalance_date','N/A')}。",
+            f"本期选股日：{period.get('member_as_of',period.get('anchor_day','N/A')) if period.get('protocol')=='free_biweekly_open_v1' else period.get('anchor_day','N/A')}；实际名单收益起算日：{period.get('effective_from','N/A')}；下次计划选股日：{result.get('next_rebalance_date', period.get('next_rebalance_date','N/A'))}。",
             f"名单状态：{result.get('period_status','未绑定')}；目标与实际生效名单分开保存，受限换仓不视为完成。"]
     for event in period.get('rebalance_events',[]):
         lines.append(f"历史名单事件 {event.get('rebalance_date','N/A')}：换入{event.get('entry_count','N/A')}、换出{event.get('exit_count','N/A')}；受阻换入{event.get('blocked_entry_count','N/A')}、受阻换出{event.get('blocked_exit_count','N/A')}。这是名单背景，不自动成为今天的买卖动作。")
