@@ -1,9 +1,12 @@
 name: ICIM Legulegu publication watchdog
+run-name: ICIM publication check · ${{ inputs.external_slot || 'manual' }}
 on:
-  schedule:
-    - cron: '56 11 * * 1-5'
   workflow_dispatch:
     inputs:
+      external_slot:
+        description: Original UTC slot from the external clock
+        type: string
+        default: ''
       expected_date:
         description: "Optional date of the latest elapsed Beijing publication slot (YYYY-MM-DD)"
         type: string
@@ -19,6 +22,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
+      - name: Verify external clock identity and current Beijing slot
+        if: inputs.external_slot != ''
+        env:
+          SLOT: ${{ inputs.external_slot }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          RETRY_ACTOR: ${{ github.triggering_actor }}
+          EXPECTED: ${{ inputs.expected_date }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from datetime import datetime, timedelta, timezone
+          value = os.environ['SLOT']
+          local = timezone(timedelta(hours=8))
+          slot = datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).astimezone(local)
+          now = datetime.now(local)
+          if not (os.environ['GITHUB_REF'] == 'refs/heads/main' and
+                  os.environ['ACTOR'] == os.environ['RETRY_ACTOR'] == os.environ['OWNER'] and
+                  slot.strftime('%H:%M:%S') == '19:56:00' and slot.weekday() in range(5) and
+                  slot.date() == now.date() and slot <= now < slot + timedelta(hours=2) and
+                  (os.environ['EXPECTED'] == slot.date().isoformat())):
+              raise SystemExit('Invalid or stale external slot')
+          PY
       - uses: actions/checkout@v6
         with:
           path: automation
@@ -55,7 +81,7 @@ jobs:
 
   notify:
     needs: verify
-    if: always() && (needs.verify.result == 'failure' || needs.verify.result == 'cancelled') && github.event_name == 'schedule' && github.run_attempt == '1'
+    if: always() && (needs.verify.result == 'failure' || needs.verify.result == 'cancelled') && inputs.external_slot != '' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     concurrency:
@@ -88,6 +114,9 @@ jobs:
                       day -= timedelta(days=1)
               return day.isoformat()
           day = trading_date(current)
+          title = 'ICIM publication check · ' + day + 'T11:56:00Z'
+          if current['display_title'] != title or current['head_branch'] != 'main' or current['event'] != 'workflow_dispatch':
+              raise SystemExit('Mismatch in the original clock run')
           name = f"icim-legulegu-alert-intent-{day}"
           matches = get(f"repos/{repo}/actions/artifacts?name={name}&per_page=100")
           if matches["total_count"] != len(matches["artifacts"]):
@@ -99,7 +128,8 @@ jobs:
                       or owner["repository_id"] != current["repository"]["id"]):
                   continue
               run = get(f"repos/{repo}/actions/runs/{owner['id']}")
-              if (run["workflow_id"] == current["workflow_id"] and run["event"] == "schedule"
+              if (run["workflow_id"] == current["workflow_id"] and (run["event"] == "schedule" or
+                      (run["event"] == "workflow_dispatch" and run["display_title"] == title))
                       and run["run_attempt"] == 1 and trading_date(run) == day):
                   prior = True
                   break

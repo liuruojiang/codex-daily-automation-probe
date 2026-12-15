@@ -202,3 +202,23 @@ test("all previous daily routes run once, other cron expressions pass through un
   assert.deepEqual(seen,[["0 1 * * *",initial+3600000],["30 23 * * *",initial+1410*60000],
     ["0 8,12 * * MON-FRI",initial+8*3600000]]);
 });
+
+test("two lists, same destination on disjoint times, exact minute and rescue with no duplicate dispatch",async()=>{
+  const base={...task,calendar:"UTC",days:["Fri"],times:{UTC:["23:05"]},offset:1};
+  const peer={...base,id:"second-slot",title:"other {slot}",times:{UTC:["23:15"]}};
+  const split={...env,TASK_REGISTRY:JSON.stringify([peer]),TASK_REGISTRY_EXTRA:JSON.stringify([base])};
+  assert.equal(registry(split.TASK_REGISTRY,split.TASK_REGISTRY_EXTRA).length,2);
+  for (const wrong of [{offset:5},{grace:-1},{monthDays:[0]},{dates:["2026-02-29"]},{times:peer.times}])
+    assert.throws(()=>registry(split.TASK_REGISTRY,JSON.stringify([{...base,...wrong}])));
+  const event2={...event,payload:{...event.payload,definition:await definitionFingerprint(base)}};
+  const actual=plan(base,stamp);
+  assert.equal(Date.parse(actual.slot),stamp+60000);
+  const prior={...run,created_at:actual.slot,display_title:actual.title};
+  const rows=[get([prior]),prior,jobs(job)];
+  const res=await executeSlot(event2,split,{...step,sleepUntil:async(_,until)=>assert.equal(+until,stamp+60000)},
+    async(_,options)=>{assert.notEqual(options.method,"POST");return {ok:true,json:async()=>rows.shift()};},
+    ()=>stamp+120000);
+  assert.equal(res.run_id,prior.id);
+  await assert.rejects(executeSlot(event2,split,{...step,sleepUntil:async()=>{}},
+    async(_,options)=>{assert.notEqual(options.method,"POST");return {ok:true,json:async()=>get([])};},()=>stamp),/Early/);
+});

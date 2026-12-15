@@ -179,12 +179,17 @@ def test_report_identity_requires_exact_subject_body_date(family):
 
 @pytest.mark.parametrize("file,cron,family", [
     ("etf-allocation-digest.yml", None, "etf"),
-    ("ai-hot-digest.yml", "30 1 * * *", "ai-hot"),
+    ("ai-hot-digest.yml", None, "ai-hot"),
 ])
 def test_workflows_serialize_and_preserve_no_send_validation(file, cron, family):
     workflow = yaml.load((ROOT / ".github/workflows" / file).read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     expected_schedule = [] if cron is None else [{"cron": cron}]
     assert workflow["on"].get("schedule", []) == expected_schedule
+    if family == "ai-hot":
+        assert "external_slot" in workflow["on"]["workflow_dispatch"]["inputs"]
+        check = workflow["jobs"]["send"]["steps"][0]
+        assert check["if"] == "inputs.external_slot != ''"
+        assert "09:30:00" in check["run"] and "refs/heads/main" in check["run"]
     assert workflow["concurrency"]["cancel-in-progress"] == "false"
     assert workflow["permissions"]["actions"] == "read"
     steps = workflow["jobs"]["send"]["steps"]

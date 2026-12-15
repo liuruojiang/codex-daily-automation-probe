@@ -3,14 +3,14 @@
 This Worker dispatches daily workflows through GitHub's `workflow_dispatch` API.
 All times below are Beijing / Asia/Shanghai (UTC+8):
 
-| Time | Days | Workflow | Native GitHub fallback |
+| Time | Days | Workflow | Additional recovery |
 | --- | --- | --- | --- |
 | 07:30 | Every day | ETF / asset allocation | None |
-| 09:00 | Every day | AI HOT | 09:30 |
-| 16:00 | Monday–Friday | Microcap, close-confirmed | Existing schedule |
+| 09:00 | Every day | AI HOT | 09:30 via Cloudflare |
+| 16:00 | Monday–Friday | Microcap, close-confirmed | Cloudflare |
 | 17:30, 18:30 | Monday–Friday | Sub-A, current-session close and follow-up mail | Owner dispatch |
 | 19:30 | Monday–Friday | IC/IM Legulegu valuation on trading days | None |
-| 20:00 | Monday–Friday | IC/IM v1.4, close-confirmed | Existing schedule |
+| 20:00 | Monday–Friday | IC/IM v1.4, close-confirmed | Cloudflare |
 | 20:30, 20:50, 21:30, 22:10 | Monday–Friday | A-share portfolio delivery and same-session reconciliation | Owner dispatch |
 
 The two research digests use `send_email: true`; the China-market digests retain
@@ -118,3 +118,12 @@ first, check its four crons and existing workflow bindings, then deploy recovery
 Check the combined five triggers and a fresh pulse. When rolling back, disable
 recovery's cron before restoring the old primary configuration. Restoring just
 an old code version does not restore its cron expressions.
+
+The registered scheduler combines TASK_REGISTRY and optional TASK_REGISTRY_EXTRA
+in that order, on both clocks. Use disjoint time slots in a single time zone for
+multiple operations on the same workflow. Optional dates and monthDays refer to
+the calendar date. An offset advances dispatch by 0–4 minutes from its five-minute
+clock tick. A grace interval allows the prior dispatcher to finish before lookup.
+A date-only title is restricted to a single time and a dated dispatch key.
+An app-backed target uses a dedicated single-repository installation held only
+on the primary worker. Never put private task entries in this repository.

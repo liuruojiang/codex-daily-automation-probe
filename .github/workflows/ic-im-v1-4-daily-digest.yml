@@ -2,15 +2,12 @@ name: IC IM v1.4-r1 Post-Close Digest
 run-name: ${{ inputs.dispatch_key != '' && format('icim-dispatch:{0}', inputs.dispatch_key) || 'IC IM v1.4-r1 Post-Close Digest' }}
 
 on:
-  schedule:
-    # 12:00 UTC = 20:00 Asia/Shanghai.  Cloudflare is the normal external
-    # trigger; this remains a secondary GitHub fallback.
-    - cron: "0 12 * * *"
-    - cron: "45 0 * * 1-5"
-    - cron: "12 1 * * 1-5"
-    - cron: "35 1 * * 1-5"
   workflow_dispatch:
     inputs:
+      external_slot:
+        description: UTC slot of the registered expiry or close check
+        type: string
+        default: ''
       dispatch_key:
         description: "Original external 20:00 slot, as icim-close-YYYY-MM-DD"
         required: false
@@ -61,11 +58,11 @@ concurrency:
 
 jobs:
   preopen:
-    if: inputs.preopen == true || inputs.preopen_expiry == true || github.event.schedule == '45 0 * * 1-5' || github.event.schedule == '12 1 * * 1-5' || github.event.schedule == '35 1 * * 1-5'
+    if: inputs.preopen == true || inputs.preopen_expiry == true
     uses: ./.github/workflows/ic-im-v1-4-preopen.yml
 
   preflight:
-    if: inputs.preopen != true && inputs.preopen_expiry != true && inputs.preopen_observation == '' && github.event.schedule != '45 0 * * 1-5' && github.event.schedule != '12 1 * * 1-5' && github.event.schedule != '35 1 * * 1-5'
+    if: inputs.preopen != true && inputs.preopen_expiry != true && inputs.preopen_observation == ''
     runs-on: ubuntu-latest
     timeout-minutes: 8
     outputs:
@@ -85,7 +82,6 @@ jobs:
         id: slot
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SCHEDULE_CRON: ${{ github.event.schedule }}
           EXTERNAL_SCHEDULE: ${{ inputs.external_schedule && 'true' || 'false' }}
           DISPATCH_KEY: ${{ inputs.dispatch_key }}
           REQUESTED_MODE: ${{ inputs.publication_mode || 'close_confirmed' }}

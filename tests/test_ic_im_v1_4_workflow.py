@@ -44,7 +44,9 @@ class ICIMV14WorkflowTests(unittest.TestCase):
     def test_workflow_uses_r1_migration_persistence_and_gmail_gate(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("name: IC IM v1.4-r1 Post-Close Digest", text)
-        self.assertIn('- cron: "0 12 * * *"', text)
+        self.assertNotIn("  schedule:", text)
+        self.assertIn("external_schedule:", text)
+        self.assertIn("inputs.preopen_expiry == true", text)
         self.assertLess(text.index("Check original slot delivery before regression"), text.index("  regression:"))
         self.assertIn("if: needs.preflight.outputs.run_required == 'true'", text)
         self.assertIn('--delivery-date "$TARGET_DATE"', text)
