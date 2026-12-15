@@ -17,6 +17,7 @@ def resolve(*, validation, persist='false', external='false', completed='2026-11
             key='', observed='2026-11-13T00:30:00+08:00'):
     flow=yaml.load((ROOT/'.github/workflows/microcap-member-daily.yml').read_text(encoding='utf-8'),Loader=yaml.BaseLoader)
     step=next(s for s in flow['jobs']['send']['steps'] if s.get('name')=='Resolve independent completed session')
+    assert step['env']['CATCH_UP'] == "${{ inputs.catch_up_date }}"
     body=step['run'].split('\n',1)[1].rsplit('\nPY',1)[0]
     # Only wall-clock and calendar transport are software adapters. Execute
     # the actual resolver and its original guard, without faking a run result.
@@ -31,7 +32,7 @@ def resolve(*, validation, persist='false', external='false', completed='2026-11
     calendar.sessions_for_day=lambda _: (date(2026,11,12),date(2026,11,13))
     calendar.latest_completed_session=lambda: date.fromisoformat(completed)
     output=io.StringIO()
-    with patch.dict('os.environ',dict(MODE='close_confirmed',VALIDATE=validation,CLOUD_PREPARE='false',
+    with patch.dict('os.environ',dict(MODE='close_confirmed',VALIDATE=validation,CLOUD_PREPARE='false',CATCH_UP='',ROUTE_DATE='',
             PERSIST_CHECKPOINT=persist,EXTERNAL_SCHEDULE=external,DISPATCH_KEY=key)), \
          patch.object(sys,'path',list(sys.path)), \
          patch.dict(sys.modules,{'scripts.exchange_calendar':calendar}),redirect_stdout(output):
@@ -40,7 +41,7 @@ def resolve(*, validation, persist='false', external='false', completed='2026-11
 
 
 def test_readonly_midnight_validation_uses_actual_completed_day_without_retagging():
-    assert resolve(validation='true')=='trading=true\ndate=2026-11-12\n'
+    assert resolve(validation='true')=='trading=true\ncatch_up=\ndate=2026-11-12\n'
 
 
 @pytest.mark.parametrize('validation,persist,external',[
@@ -52,7 +53,7 @@ def test_sending_persistence_or_external_schedule_keeps_same_day_close_guard(val
 
 
 def test_same_completed_day_still_follows_original_normal_path():
-    assert resolve(validation='false',completed='2026-11-13')=='trading=true\ndate=2026-11-13\n'
+    assert resolve(validation='false',completed='2026-11-13')=='trading=true\ncatch_up=\ndate=2026-11-13\n'
 
 
 def test_delayed_external_slot_cannot_adopt_tomorrows_close():

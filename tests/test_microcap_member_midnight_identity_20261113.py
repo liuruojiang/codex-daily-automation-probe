@@ -58,7 +58,12 @@ def metadata_file(tmp_path,meta):
 def test_exact_workflow_carries_frozen_session_to_gate_and_transaction_to_final_send():
     steps=yaml.safe_load((ROOT/'.github/workflows/microcap-member-daily.yml').read_bytes())['jobs']['send']['steps']
     by_name={s.get('name'):s for s in steps}
-    assert "--delivery-date '${{ steps.session.outputs.date }}'" in by_name['Check delivery marker']['run']
+    marker=by_name['Check delivery marker']
+    assert marker['env']['DATE'] == '${{ steps.session.outputs.date }}'
+    assert marker['env']['CATCH_UP'] == '${{ steps.session.outputs.catch_up }}'
+    assert ('if [[ -n "$CATCH_UP" ]]; then args+=(--catch-up-date "$CATCH_UP"); '
+            'else args+=(--delivery-date "$DATE"); fi') in marker['run']
+    assert 'check_microcap_delivery.py --publication-mode "$MODE" "${args[@]}"' in marker['run']
     assert "--expected-date '${{ steps.session.outputs.date }}'" in by_name['Build member digest']['run']
     assert "--normal-marker '${{ steps.gate.outputs.marker_name }}'" in by_name['Choose independent complete or partial send transaction']['run']
     assert "--member-delivery-marker '${{ steps.transaction.outputs.marker_name }}'" in by_name['Send Gmail']['run']

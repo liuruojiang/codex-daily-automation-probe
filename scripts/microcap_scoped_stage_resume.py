@@ -19,6 +19,9 @@ LEGACY_CONTROLLER_SOURCES = {
 }
 REVIEWED_PROOF_READER = 'e57d5497e28374edf9ae262e4945974026553942758497a0bc5b40f0b55566cc'
 SCOPED_REGISTRATION_RUNNER = 'a7e5d531e41f7a43bd593632158e0d122dc4e32cebb0c418c1a61fb97a5aab55'
+# Exact registration release (9834a8d) and the reader shipped in b80c204.
+REGISTRATION_STAGE_READER = 'c8305c4e0800c1fbe7de25fb64230add78545af1252f58ef0ffc994c9e5bf9e5'
+DEC11_STAGE_READER = '6e2e4b972ed26b772a8a84d28341d0a9e7a78f099f2779c20205ab8d952f8ef8'
 PRE_REGISTRATION_STAGE_READER = '53ded507f6d24cef0965d14b08e6463ce6fa438a0483d9f5925afd4e331b0b5f'
 DEC01_PROOF_READER = 'e59e59861a4f583da19af5f93ff1b88e4840be89f2b5c407eea8fb568376c60a'
 DEC01_STAGE_READER = '6bddf2a7d433151c7b532ef22ffaed1fc118fcf1386320f0c128d9fe4e782421'
@@ -55,105 +58,61 @@ def _save_original(path, raw):
         atomic(path, raw)
 
 
+def _sources(stage_reader, proof_reader, runner=LEGACY_CONTROLLER_SOURCES['run_microcap_scoped_rebalance.py']):
+    return dict(LEGACY_CONTROLLER_SOURCES, **{
+        'run_microcap_scoped_rebalance.py': runner,
+        'microcap_scoped_stage_resume.py': stage_reader,
+        'microcap_recovery_handoff.py': proof_reader})
+
+
+# These are whole historical sets, never independent lists of permitted files.
+# They may prove completed work but cannot authorize a new stage.
+_LEGACY_READERS = (
+    _sources(LEGACY_REVIEWED_STAGE_READER, LEGACY_REVIEWED_PROOF_READER),
+    _sources(PRE_M12_STAGE_READER, PRE_M12_PROOF_READER),
+    _sources(PRE_M13_STAGE_READER, PRE_M13_PROOF_READER),
+    _sources(PRE_M15_STAGE_READER, PRE_M15_PROOF_READER),
+    _sources(PRE_M16_STAGE_READER, PRE_M16_PROOF_READER),
+    _sources(PRE_M17_STAGE_READER, PRE_M17_PROOF_READER),
+    _sources(PRE_MIGRATION_STAGE_READER, PRE_MIGRATION_PROOF_READER),
+    _sources(PRE_RETURN_GUARD_STAGE_READER, PRE_RETURN_GUARD_PROOF_READER),
+    _sources(PRE_NOTICE_RECEIVER_STAGE_READER, PRE_NOTICE_RECEIVER_PROOF_READER),
+    _sources(PRE_DEC01_STAGE_READER, PRE_DEC01_PROOF_READER),
+    _sources(DEC01_STAGE_READER, DEC01_PROOF_READER),
+    _sources(PRE_REGISTRATION_STAGE_READER, REVIEWED_PROOF_READER),
+    _sources(REGISTRATION_STAGE_READER, REVIEWED_PROOF_READER, SCOPED_REGISTRATION_RUNNER),
+)
+_DEC11_READER = _sources(DEC11_STAGE_READER, DEC11_PREFIX_REVIEW_PROOF_READER, DEC11_PREFIX_REVIEW_RUNNER)
+
+
+def _installed_sources():
+    return _sources(sha(Path(__file__).read_bytes().replace(b'\r\n', b'\n')),
+                    DEC11_PREFIX_REVIEW_PROOF_READER, DEC11_PREFIX_REVIEW_RUNNER)
+
+
 def reviewed_reader_context(original_raw, current_raw):
     original, current = json.loads(original_raw), json.loads(current_raw)
-    if sha(original_raw) == DEC11_EARNED_CONTEXT_SHA:
-        original_sources = original['controller_sources']
-        expected = dict(original_sources, **{
-            'run_microcap_scoped_rebalance.py': DEC11_PREFIX_REVIEW_RUNNER,
-            'microcap_recovery_handoff.py': DEC11_PREFIX_REVIEW_PROOF_READER,
-            'microcap_scoped_stage_resume.py': sha(Path(__file__).read_bytes().replace(b'\r\n', b'\n')),
-        })
-        if (dict(original, controller_sources=expected) != current
-                or any(sha((Path(__file__).parent/name).read_bytes().replace(b'\r\n', b'\n')) != digest
-                       for name, digest in expected.items())):
-            raise ValueError('Exact Dec 11 checked transaction or its approved reader changed')
-        return dict(schema='microcap_scoped_proof_reader_admission_v1',
-            original_context_sha256=DEC11_EARNED_CONTEXT_SHA, reader_context_sha256=sha(current_raw),
-            original_controller_sources=original_sources, reader_controller_sources=expected,
-            original_context_and_receipts_rewritten=False, native_outputs_recomputed=False)
-    expected = dict(LEGACY_CONTROLLER_SOURCES)
-    expected['run_microcap_scoped_rebalance.py'] = SCOPED_REGISTRATION_RUNNER
-    expected['microcap_recovery_handoff.py'] = REVIEWED_PROOF_READER
-    expected['microcap_scoped_stage_resume.py'] = sha(Path(__file__).read_bytes().replace(b'\r\n', b'\n'))
-    installed = dict(expected)
-    legacy = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': LEGACY_REVIEWED_STAGE_READER,
-        'microcap_recovery_handoff.py': LEGACY_REVIEWED_PROOF_READER})
+    installed = _installed_sources()
     supplied = current.get('controller_sources')
-    # Old receipts bind the entire old tuple, including the pre-registration runner.
-    pre_registration = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': PRE_REGISTRATION_STAGE_READER,
-        'microcap_recovery_handoff.py': REVIEWED_PROOF_READER})
-    if supplied == pre_registration:
-        expected = pre_registration
-    if supplied == legacy:
-        expected = legacy
-    predecessor = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': PRE_M12_STAGE_READER,
-        'microcap_recovery_handoff.py': PRE_M12_PROOF_READER})
-    m12_context = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': PRE_M13_STAGE_READER,
-        'microcap_recovery_handoff.py': PRE_M13_PROOF_READER})
-    if supplied == predecessor:
-        expected = predecessor
-    if supplied == m12_context:
-        expected = m12_context
-    m13_context = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': PRE_M15_STAGE_READER,
-        'microcap_recovery_handoff.py': PRE_M15_PROOF_READER})
-    if supplied == m13_context:
-        expected = m13_context
-    m15_context = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': PRE_M16_STAGE_READER,
-        'microcap_recovery_handoff.py': PRE_M16_PROOF_READER})
-    if supplied == m15_context:
-        expected = m15_context
-    m16_context = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': PRE_M17_STAGE_READER,
-        'microcap_recovery_handoff.py': PRE_M17_PROOF_READER})
-    if supplied == m16_context:
-        expected = m16_context
-    pre_migration_context = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': PRE_MIGRATION_STAGE_READER,
-        'microcap_recovery_handoff.py': PRE_MIGRATION_PROOF_READER})
-    if supplied == pre_migration_context:
-        expected = pre_migration_context
-    pre_return_guard_context = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': PRE_RETURN_GUARD_STAGE_READER,
-        'microcap_recovery_handoff.py': PRE_RETURN_GUARD_PROOF_READER})
-    if supplied == pre_return_guard_context:
-        expected = pre_return_guard_context
-    pre_notice_receiver_context = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': PRE_NOTICE_RECEIVER_STAGE_READER,
-        'microcap_recovery_handoff.py': PRE_NOTICE_RECEIVER_PROOF_READER})
-    if supplied == pre_notice_receiver_context:
-        expected = pre_notice_receiver_context
-    pre_dec01_context = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': PRE_DEC01_STAGE_READER,
-        'microcap_recovery_handoff.py': PRE_DEC01_PROOF_READER})
-    if supplied == pre_dec01_context:
-        expected = pre_dec01_context
-    dec01_context = dict(LEGACY_CONTROLLER_SOURCES, **{
-        'microcap_scoped_stage_resume.py': DEC01_STAGE_READER,
-        'microcap_recovery_handoff.py': DEC01_PROOF_READER})
-    if supplied == dec01_context:
-        expected = dec01_context
-    unchanged = lambda value: {k: v for k, v in value.items() if k != 'controller_sources'}
-    if (original.get('schema') != 'microcap_scoped_recovery_transaction_v1'
-            or original.get('consumer_sha') != REVIEWED_NATIVE
-            or original.get('controller_sources') != LEGACY_CONTROLLER_SOURCES
-            or current.get('controller_sources') != expected
-            or unchanged(original) != unchanged(current)):
+    original_sha = sha(original_raw)
+    if original_sha == DEC11_EARNED_CONTEXT_SHA:
+        # Only this sealed transaction may use the dated continuation reader.
+        allowed = (installed, _DEC11_READER)
+    elif (original.get('schema') == 'microcap_scoped_recovery_transaction_v1'
+          and original.get('consumer_sha') == REVIEWED_NATIVE
+          and original.get('controller_sources') == LEGACY_CONTROLLER_SOURCES):
+        allowed = (installed, *_LEGACY_READERS)
+    else:
+        allowed = ()
+    if supplied not in allowed or dict(original, controller_sources=supplied) != current:
         raise ValueError('Scoped recovery transaction changed; preserve it and use a new target directory')
-    # Verify the exact installed reader closure as well as the supplied context.
+    # Supplied historical hashes cannot substitute for the code running today.
     for name, digest in installed.items():
         if sha((Path(__file__).parent / name).read_bytes().replace(b'\r\n', b'\n')) != digest:
             raise ValueError('Scoped recovery reader source differs from its reviewed relationship')
-    current_sha, original_sha = sha(current_raw), sha(original_raw)
     return dict(schema='microcap_scoped_proof_reader_admission_v1',
-        original_context_sha256=original_sha, reader_context_sha256=current_sha,
-        original_controller_sources=LEGACY_CONTROLLER_SOURCES, reader_controller_sources=expected,
+        original_context_sha256=original_sha, reader_context_sha256=sha(current_raw),
+        original_controller_sources=original['controller_sources'], reader_controller_sources=supplied,
         original_context_and_receipts_rewritten=False, native_outputs_recomputed=False)
 
 
@@ -174,10 +133,21 @@ def receipt_context(original_raw, receipt_sha, read_closed):
 
 def _admit_proof_reader(directory, original_raw, current_raw):
     admission = reviewed_reader_context(original_raw, current_raw)
+    if admission['reader_controller_sources'] != _installed_sources():
+        raise ValueError('Scoped recovery transaction changed; historical reader is read-only')
     current_sha = admission['reader_context_sha256']
     path = directory / ('context-reader-' + current_sha + '.json')
+    proof = directory / ('reader-admission-' + current_sha + '.json')
+    # A completed stage must keep the evidence it earned. Never manufacture
+    # missing evidence during a later admission of the same reader.
+    if not path.exists() or not proof.exists():
+        for receipt in directory.glob('*.json'):
+            if receipt.is_symlink() or not receipt.is_file():
+                raise ValueError('Missing or linked scoped reader evidence')
+            if json.loads(receipt.read_bytes()).get('context_sha256') == current_sha:
+                raise ValueError('Missing original reader evidence for a completed stage')
     _save_original(path, current_raw)
-    _save_original(directory / ('reader-admission-' + current_sha + '.json'), encode(admission))
+    _save_original(proof, encode(admission))
     return path
 
 
@@ -193,18 +163,39 @@ class StageResume:
         self.context_path = self.directory / 'context.json'
         self.write_context_path = self.context_path
         raw = encode(context)
+        if self.context_path.is_symlink():
+            raise ValueError('Linked scoped recovery context')
         if self.context_path.exists():
-            if self.context_path.read_bytes() != raw:
-                self.write_context_path = _admit_proof_reader(self.directory, self.context_path.read_bytes(), raw)
+            original = self.context_path.read_bytes()
+            if original != raw:
+                self.write_context_path = _admit_proof_reader(self.directory, original, raw)
         else:
             atomic(self.context_path, raw)
-        self.context_objects = {path: path.read_bytes() for path in (self.context_path, self.write_context_path)}
+        protected = {self.context_path, self.write_context_path}
+        if self.context_path != self.write_context_path:
+            protected.add(self.directory / ('reader-admission-' + sha(raw) + '.json'))
+        self.context_objects = {path: path.read_bytes() for path in protected}
 
-    def _context_shas(self):
+    def _verify_context(self):
         for path, original in self.context_objects.items():
             if path.is_symlink() or not path.is_file() or path.read_bytes() != original:
                 raise ValueError('Scoped recovery context changed after reader admission')
-        return {sha(raw) for raw in self.context_objects.values()}
+
+    def _verify_receipt_context(self, digest):
+        self._verify_context()
+        if digest == sha(self.context_objects[self.context_path]):
+            return
+        if self.write_context_path == self.context_path:
+            raise ValueError('Successful scoped stage has another command or source context')
+
+        # A closed receipt from an earlier reader requires both original sidecars.
+        def read_closed(name):
+            path = self.directory / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError('Missing or linked scoped reader evidence')
+            return path.read_bytes()
+
+        receipt_context(self.context_objects[self.context_path], digest, read_closed)
 
     def _location(self, path):
         path = Path(path).resolve()
@@ -254,9 +245,9 @@ class StageResume:
         if receipt_path.exists():
             receipt = json.loads(receipt_path.read_bytes())
             if (receipt.get('schema') != 'microcap_scoped_successful_stage_v1'
-                    or receipt.get('context_sha256') not in self._context_shas()
                     or receipt.get('command') != command or receipt.get('exit_code') != 0):
                 raise ValueError('Successful scoped stage has another command or source context')
+            self._verify_receipt_context(receipt.get('context_sha256'))
             for item in receipt['objects']:
                 path = self._path(item)
                 if not path.is_file() or path.is_symlink() or sha(path.read_bytes()) != item['sha256']:
@@ -273,7 +264,7 @@ class StageResume:
                 result[key] = self._path(item)
             result['stage_reused'] = True
             return result
-        self._context_shas()
+        self._verify_context()
         result = self.run(label, argv)
         if not isinstance(result, dict) or not all(key in result for key in ('process', 'stdout', 'stderr')):
             raise ValueError('Scoped recovery commands must retain original process/log receipts')
@@ -283,6 +274,7 @@ class StageResume:
             raise ValueError('Unknown or unsuccessful stage cannot earn a reuse receipt')
         outputs = output_paths() if callable(output_paths) else output_paths
         logs = [Path(result[key]) for key in ('process', 'stdout', 'stderr')]
+        self._verify_context()
         receipt = dict(schema='microcap_scoped_successful_stage_v1', exit_code=0,
                        context_sha256=sha(self.write_context_path.read_bytes()), command=command,
                        objects=self._objects([*outputs, *logs]),
