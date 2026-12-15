@@ -6,6 +6,7 @@ const days = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 export const PRIMARY = "*/5 * * * *";
 export const SECONDARY = "2,7,12,17,22,27,32,37,42,47,52,57 * * * *";
 export const targets = new Map([
+  ["monthly", [null,"MONTHLY_CLOCK_APP"]],
   ["allocation", ["liuruojiang/multi-asset-allocation","ASHARE_GITHUB_TOKEN"]],
   ["automation", ["liuruojiang/codex-daily-automation-probe","GITHUB_TOKEN"]],
 ]);
@@ -22,19 +23,26 @@ function record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function registry(raw) {
+export function registry(raw, extra) {
   const tasks = JSON.parse(raw);
+  if (extra !== undefined) {
+    const additions = JSON.parse(extra);
+    if (!Array.isArray(additions)) throw Error("Invalid extension");
+    tasks.push(...additions);
+  }
   if (!Array.isArray(tasks) || !tasks.length) throw Error("Missing registered tasks");
-  const ids = new Set(), routes = new Set();
+  const ids = new Set(), routes = new Map();
   for (const t of tasks) {
     if (!record(t)) throw Error("Invalid task entry");
     const route = t.target + "/" + t.workflow;
     if (typeof t.id !== "string" || t.id === "pulse" || !/^[a-z][a-z0-9-]{1,48}$/.test(t.id) ||
-        ids.has(t.id) || routes.has(route) ||
+        ids.has(t.id) ||
         typeof t.enabled !== "boolean" || !targets.has(t.target) ||
         typeof t.workflow !== "string" || !/^[a-zA-Z0-9_-]+\.ya?ml$/.test(t.workflow) ||
         typeof t.job !== "string" || !t.job.trim() || t.job !== t.job.trim() ||
-        typeof t.title !== "string" || !t.title.includes("{slot}") ||
+        typeof t.title !== "string" || !(t.title.includes("{slot}") ||
+          (t.title.includes("{date}") && t.inputs?.dispatch_key?.includes?.("{date}") &&
+           record(t.times) && Object.values(t.times).flat().length === 1)) ||
         typeof t.calendar !== "string" || !t.calendar ||
         !Array.isArray(t.days) || !t.days.length || !t.days.every(d => days.includes(d)) ||
         !record(t.times) || !Object.keys(t.times).length || !record(t.inputs) ||
@@ -48,7 +56,22 @@ export function registry(raw) {
           !times.every(time=>typeof time === "string" && /^([01]\d|2[0-3]):[0-5][05]$/.test(time)))
         throw Error("Invalid slot: " + t.id);
     }
-    ids.add(t.id); routes.add(route);
+    // Only admit multiple operations on a workflow when wall slots cannot overlap.
+    const peers = routes.get(route) || [];
+    const singleZone = x => Object.keys(x.times).length === 1 && Array.isArray(x.times[x.calendar]);
+    for (const other of peers) {
+      if (!singleZone(t) || !singleZone(other) || t.calendar !== other.calendar ||
+          t.times[t.calendar].some(s=>other.times[t.calendar].includes(s)) || t.title === other.title)
+        throw Error("Conflicting workflow slots: "+t.id);
+    }
+    const list = (v,valid) => v===undefined || (Array.isArray(v) && v.length && v.every(valid));
+    if (!list(t.dates,d=>typeof d==="string" && /^\d{4}-\d{2}-\d{2}$/.test(d) &&
+         new Date(d+"T00:00:00Z").toISOString().slice(0,10)===d) ||
+        !list(t.monthDays,n=>Number.isInteger(n) && n>=1 && n<=31) ||
+        !Number.isInteger(t.offset ?? 0) || (t.offset ?? 0)<0 || (t.offset ?? 0)>4 ||
+        !Number.isInteger(t.grace ?? 0) || (t.grace ?? 0)<0 || (t.grace ?? 0)>4)
+      throw Error("Invalid calendar restriction: "+t.id);
+    ids.add(t.id); routes.set(route,[...peers,t]);
   }
   return tasks;
 }
@@ -74,7 +97,9 @@ export function plan(task, stamp) {
     return times.includes(wall.hour + ":" + wall.minute) && firstWallTime(zone,wall,stamp);
   })) return null;
   const date = [d.year,d.month,d.day].join("-");
-  const slot = new Date(stamp).toISOString().replace(".000Z","Z");
+  if (task.dates && !task.dates.includes(date)) return null;
+  if (task.monthDays && !task.monthDays.includes(+d.day)) return null;
+  const slot = new Date(stamp + (task.offset || 0)*MINUTE).toISOString().replace(".000Z","Z");
   const expand = v => typeof v === "string" ? v.replaceAll("{slot}",slot).replaceAll("{date}",date) : v;
   const inputs = Object.fromEntries(Object.entries(task.inputs).map(([k,v])=>[k,expand(v)]));
   return {id:task.id+"-"+stamp, task:task.id, stamp, slot, date, title:expand(task.title), inputs};
@@ -82,7 +107,7 @@ export function plan(task, stamp) {
 
 export function admit(event, env, now) {
   const {task,stamp} = event.payload;
-  const def = registry(env.TASK_REGISTRY).find(t=>t.id===task);
+  const def = registry(env.TASK_REGISTRY,env.TASK_REGISTRY_EXTRA).find(t=>t.id===task);
   const item = def && plan(def,stamp);
   if (!Number.isFinite(now) || !item || item.id !== event.instanceId || now < stamp || now >= stamp + 9*MINUTE)
     throw Error("Unknown, disabled or expired task slot");
@@ -163,7 +188,7 @@ export async function tick(env, schedule, secondary, now = Date.now(), retainFai
   if (schedule?.cron !== (secondary ? SECONDARY : PRIMARY) || !Number.isFinite(clock) ||
       clock % (5*MINUTE) !== offset*MINUTE || now < clock || now >= clock+5*MINUTE)
     throw Error("Invalid or stale clock event");
-  const tasks = registry(env.TASK_REGISTRY);
+  const tasks = registry(env.TASK_REGISTRY,env.TASK_REGISTRY_EXTRA);
   const work = [];
   function start(id, mode, promise) {
     work.push(promise.catch(error => failure(id,mode,error)));

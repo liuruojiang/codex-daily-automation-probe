@@ -1,11 +1,13 @@
 name: AI HOT Digest
 
+run-name: AI HOT fallback · ${{ inputs.external_slot || 'manual' }}
 on:
-  schedule:
-    # Cloudflare primary: 09:00 Beijing daily. Native fallback: 09:30 Beijing.
-    - cron: "30 1 * * *"
   workflow_dispatch:
     inputs:
+      external_slot:
+        description: Original UTC slot from the external clock
+        type: string
+        default: ''
       send_email:
         description: "Send email (false validates the real build without delivery)"
         type: boolean
@@ -30,6 +32,28 @@ jobs:
       TZ: Asia/Shanghai
       GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      - name: Verify external clock identity and current Beijing slot
+        if: inputs.external_slot != ''
+        env:
+          SLOT: ${{ inputs.external_slot }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          RETRY_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from datetime import datetime, timedelta, timezone
+          value = os.environ['SLOT']
+          local = timezone(timedelta(hours=8))
+          slot = datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).astimezone(local)
+          now = datetime.now(local)
+          if not (os.environ['GITHUB_REF'] == 'refs/heads/main' and
+                  os.environ['ACTOR'] == os.environ['RETRY_ACTOR'] == os.environ['OWNER'] and
+                  slot.strftime('%H:%M:%S') == '09:30:00' and slot.weekday() in range(7) and
+                  slot.date() == now.date() and slot <= now < slot + timedelta(hours=2) and
+                  (True)):
+              raise SystemExit('Invalid or stale external slot')
+          PY
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:

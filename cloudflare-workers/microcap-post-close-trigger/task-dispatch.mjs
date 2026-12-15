@@ -7,14 +7,42 @@ function workflowPathMatches(path, workflow) {
   return path === expected || path === expected + "@refs/heads/main" || path === expected + "@main";
 }
 
-function github(env,def,request) {
+const encode = bytes => btoa(String.fromCharCode(...bytes)).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
+const json64 = data => encode(new TextEncoder().encode(JSON.stringify(data)));
+
+async function credentials(env,def,request) {
   const [repo,key] = targets.get(def.target);
   if (!env[key]) throw Error("Missing target credential");
+  if (def.target !== "monthly") return [repo,env[key]];
+  const app=JSON.parse(env[key]);
+  if (!positiveId(app.installation) || !positiveId(app.id) ||
+      !/^[a-z0-9-]+\/[a-z0-9-]+$/i.test(app.repo)) throw Error("Invalid application binding");
+  const now=Math.floor(Date.now()/1000);
+  const jwt=json64({alg:"RS256",typ:"JWT"})+"."+json64({iat:now-60,exp:now+300,iss:String(app.id)});
+  const signer=await crypto.subtle.importKey("pkcs8",Uint8Array.from(atob(app.key),x=>x.charCodeAt(0)),
+    {name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["sign"]);
+  const sig=await crypto.subtle.sign("RSASSA-PKCS1-v1_5",signer,new TextEncoder().encode(jwt));
+  const res=await request("https://api.github.com/app/installations/"+app.installation+"/access_tokens",{
+    method:"POST",redirect:"manual",signal:AbortSignal.timeout(15000),
+    headers:{"User-Agent":"registered-clock",Accept:"application/vnd.github+json",
+      "Content-Type":"application/json",Authorization:"Bearer "+jwt+"."+encode(new Uint8Array(sig))},
+    body:JSON.stringify({repositories:[app.repo.split("/")[1]],permissions:{actions:"write"}})
+  });
+  if (!res.ok) throw Error("Cannot authenticate scoped application: "+res.status);
+  const data=await res.json();
+  if (data.repositories?.length!==1 || data.repositories[0].full_name!==app.repo ||
+      data.permissions?.actions!=="write" || Object.keys(data.permissions).some(k=>!["actions","metadata"].includes(k)) ||
+      typeof data.token!=="string" || !data.token) throw Error("Unexpected app scope");
+  return [app.repo,data.token];
+}
+
+async function github(env,def,request) {
+  const [repo,token] = await credentials(env,def,request);
   const endpoint = "https://api.github.com/repos/"+repo+"/actions/";
   const api = "workflows/"+def.workflow;
   const call = (suffix, options={}) => request(endpoint+suffix, {
     headers: {Accept:"application/vnd.github+json","Content-Type":"application/json",
-      Authorization:"Bearer "+env[key],"User-Agent":"registered-clock","X-GitHub-Api-Version":"2026-03-10"},
+      Authorization:"Bearer "+token,"User-Agent":"registered-clock","X-GitHub-Api-Version":"2026-03-10"},
     signal:AbortSignal.timeout(15000),redirect:"manual",...options
   });
   const valid = (row,item) => row.event === "workflow_dispatch" && row.head_branch === "main" &&
@@ -102,13 +130,12 @@ export async function executeSlot(event,env,step,request=fetch,now=Date.now) {
     if (!Number.isSafeInteger(pulse) || pulse%600000 || event.instanceId!=="pulse-"+pulse)
       throw Error("Invalid pulse");
     return step.do("Verify registered workflows",{retries:{limit:2,delay:"20 seconds"},timeout:"1 minute"},async()=>{
-      const tasks=registry(env.TASK_REGISTRY);
+      const tasks=registry(env.TASK_REGISTRY,env.TASK_REGISTRY_EXTRA);
       const enabled=tasks.filter(t=>t.enabled);
       await Promise.all(enabled.map(async t=>{
-        const [repo,key]=targets.get(t.target);
-        if (!env[key]) throw Error("Unbound target");
+        const [repo,token]=await credentials(env,t,request);
         const res=await request("https://api.github.com/repos/"+repo+"/actions/workflows/"+t.workflow,{
-          headers:{Accept:"application/vnd.github+json",Authorization:"Bearer "+env[key],
+          headers:{Accept:"application/vnd.github+json",Authorization:"Bearer "+token,
             "User-Agent":"registered-clock","X-GitHub-Api-Version":"2026-03-10"},
           signal:AbortSignal.timeout(15000),redirect:"manual"});
         if(!res.ok) throw Error("Workflow lookup failed: "+t.id+" "+res.status);
@@ -121,14 +148,18 @@ export async function executeSlot(event,env,step,request=fetch,now=Date.now) {
   }
   const {def,item} = admit(event,env,new Date(event.timestamp).getTime());
   if (event.payload.definition!==await definitionFingerprint(def)) throw Error("Task definition changed before dispatch");
-  const client = github(env,def,request);
+  const due=Date.parse(item.slot)+(def.grace || 0)*60000;
+  if (due>item.stamp) await step.sleepUntil("Wait for exact business minute",new Date(due));
+  const client = await github(env,def,request);
   const reads = {retries:{limit:2,delay:"5 seconds"},timeout:"25 seconds"};
   const prior = await step.do("Check original slot",reads,()=>client.lookup(item));
   let id = prior || await step.do("One dispatch",{retries:{limit:0,delay:"1 second"},timeout:"45 seconds"},async()=>{
     // A runtime restart can re-enter this step after the first lookup was saved.
     const current = await client.lookup(item);
     if (current) return current;
-    admit(event,env,now());
+    const currentTime=now();
+    admit(event,env,currentTime);
+    if (currentTime<due) throw Error("Early clock dispatch");
     return client.post(item);
   });
   if (!id) id = await step.do("Reconcile uncertain dispatch",reads,async()=>{
@@ -136,7 +167,7 @@ export async function executeSlot(event,env,step,request=fetch,now=Date.now) {
     if (!found) throw Error("No matching run after dispatch");
     return found;
   });
-  for (let i=0;i<22;i++) {
+  for (let i=0;i<32;i++) {
     const run = await step.do("Check run "+i,reads,()=>client.status(id,item));
     if (run) {
       if (run.conclusion!=="success") throw Error("Run "+id+" finished: "+run.conclusion);
