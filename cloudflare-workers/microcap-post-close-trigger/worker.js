@@ -15,9 +15,9 @@ export function openingFreezeSlot(stamp) {
   return { day, id: "microcap-opening-freeze-" + day, cutoff: Date.parse(day + "T09:25:00+08:00") };
 }
 
-async function readDecisionArchive(endpoint, headers, artifact, request) {
+async function readDecisionArchive(endpoint, headers, artifact, request, frozen = false) {
   if (!Number.isSafeInteger(artifact.id) || !Number.isSafeInteger(artifact.size_in_bytes) ||
-      artifact.size_in_bytes < 100 || artifact.size_in_bytes > 16_000) throw Error("decision archive size");
+      artifact.size_in_bytes < 100 || artifact.size_in_bytes > (frozen ? 128_000 : 16_000)) throw Error("decision archive size");
   const link = await request(endpoint + "artifacts/" + artifact.id + "/zip", {
     headers, redirect: "manual", signal: AbortSignal.timeout(9000),
   });
@@ -41,11 +41,11 @@ async function readDecisionArchive(endpoint, headers, artifact, request) {
   const decoder = new TextDecoder("utf-8", {fatal: true});
   if (dword(0) !== 0x04034b50 || dword(end) !== 0x06054b50 || word(end + 10) !== 1 ||
       directory + 46 > end || dword(directory) !== 0x02014b50 ||
-      decoder.decode(data.slice(30, 30 + word(26))) !== "decision.json")
+      decoder.decode(data.slice(30, 30 + word(26))) !== (frozen ? "frozen.json" : "decision.json"))
     throw Error("decision archive layout");
   const size = dword(directory + 20);
   const unpacked = dword(directory + 24);
-  if (unpacked > 12_000 || start + size > directory) throw Error("decision archive bounds");
+  if (unpacked > (frozen ? 120_000 : 12_000) || start + size > directory) throw Error("decision archive bounds");
   const block = data.slice(start, start + size);
   let bytes = block;
   if (word(8) === 8) {
@@ -66,6 +66,7 @@ async function readDecisionArchive(endpoint, headers, artifact, request) {
     bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
   } else if (word(8) !== 0) throw Error("decision archive codec");
   if (bytes.length !== unpacked) throw Error("decision archive expanded size");
+  if (frozen) return JSON.parse(decoder.decode(bytes));
   return {...JSON.parse(decoder.decode(bytes)), artifact: artifact.id, archive: hash};
 }
 
@@ -199,7 +200,71 @@ async function readFrozenOpening(env, day, preserveNegative = false) {
   }
 }
 
-async function readRecentOpening(env, day) {
+// Use the existing private Actions reader and signer. The archive key and proof
+// stay private. A missing/corrupt history entry must never become a negative receipt.
+export async function archivedHistory(env, session, request = fetch) {
+  const {repo, headers} = githubTarget(env, PORTFOLIO_WORKFLOW);
+  const endpoint = "https://api.github.com/repos/" + repo + "/actions/";
+  const name = "microcap-frozen-v2-" + session;
+  async function get(path) {
+    const res = await request(endpoint + path, {headers, redirect:"error", signal:AbortSignal.timeout(5000)});
+    if (!res.ok) throw Error("archive lookup failed");
+    return res.json();
+  }
+  const list = await get("artifacts?name=" + name + "&per_page=10");
+  if (!Array.isArray(list.artifacts) || list.artifacts.length !== list.total_count)
+    throw Error("incomplete archive lookup");
+  const found = list.artifacts.filter(a => !a.expired && a.name === name);
+  if (!found.length) return undefined;
+  if (found.length > 3) throw Error("ambiguous archive history");
+  let accepted;
+  for (const a of found) {
+    const id = a.workflow_run?.id;
+    if (!Number.isSafeInteger(id) || id <= 0) throw Error("archive owner missing");
+    const run = await get("runs/" + id);
+    if (run.id !== id || run.head_branch !== "main" || run.event !== "workflow_dispatch" ||
+        run.path?.split("@")[0] !== ".github/workflows/microcap-opening-archive.yml" ||
+        run.head_sha !== a.workflow_run.head_sha || !/^[a-f0-9]{40}$/.test(run.head_sha) ||
+        run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
+        run.actor?.login !== OWNER || run.triggering_actor?.login !== OWNER ||
+        run.display_title !== "Microcap opening archive " + session)
+      throw Error("archive owner differs");
+    const e = await readDecisionArchive(endpoint,headers,a,request,true);
+    if (e.schema !== "microcap_original_opening_archive_v2" || e.key_version !== "archive-hmac-v1" ||
+        e.session !== session || e.dispatch_key !== "microcap-intraday-" + session ||
+        e.by_session !== "{}" || typeof e.packet !== "string" || new TextEncoder().encode(e.packet).length > 56000 ||
+        !/^[a-f0-9]{64}$/.test(e.proof) || !/^[a-f0-9]{64}$/.test(env.MICROCAP_ARCHIVE_HMAC_V1 ?? ""))
+      throw Error("archive identity differs");
+    const bytes = new TextEncoder().encode(e.packet);
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),
+      b=>b.toString(16).padStart(2,"0")).join("");
+    const key = await crypto.subtle.importKey("raw",new TextEncoder().encode(env.MICROCAP_ARCHIVE_HMAC_V1),
+      {name:"HMAC",hash:"SHA-256"},false,["verify"]);
+    if (digest !== e.packet_sha256 || !await crypto.subtle.verify("HMAC",key,
+        Uint8Array.from(e.proof.match(/../g),x=>parseInt(x,16)),
+        new TextEncoder().encode([e.dispatch_key,e.packet,e.by_session].join("\n"))))
+      throw Error("archive signature differs");
+    const packet = JSON.parse(e.packet);
+    const at = Date.parse(packet.as_of);
+    if (packet.opening_session !== session || !/(?:Z|[+-]\d\d:\d\d)$/.test(packet.as_of) ||
+        !(at >= Date.parse(session+"T09:10:00+08:00") && at < Date.parse(session+"T09:25:00+08:00")) ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(e.signal_day) || e.signal_day >= session ||
+        (accepted && accepted.packet !== e.packet)) throw Error("archive time or conflict");
+    if (packet.decision) {
+      if (packet.state !== undefined || !["READY","CARRY"].includes(e.state) ||
+          packet.decision.state !== e.state || packet.decision.day !== e.signal_day ||
+          packet.decision.next_session !== session ||
+          (e.state === "READY" && !Array.isArray(packet.opening_quotes?.rows)))
+        throw Error("archive decision differs");
+    } else if (!["ABSENT","UNAVAILABLE"].includes(e.state) || packet.state !== e.state)
+      throw Error("archive missing signed outcome");
+    accepted = e;
+  }
+  console.log(JSON.stringify({event:"microcap_archived_opening_verified",session,sha256:accepted.packet_sha256}));
+  return ["ABSENT","UNAVAILABLE"].includes(accepted.state) ? accepted.state : JSON.parse(accepted.packet);
+}
+
+export async function readRecentOpening(env, day, request = fetch) {
   const targetTime = Date.parse(day + "T00:00:00Z");
   const sessions = [day];
   for (let offset = 1; offset <= 7; offset++) {
@@ -208,6 +273,17 @@ async function readRecentOpening(env, day) {
   }
   const values = await Promise.all(sessions.map(async session =>
     [session, await readFrozenOpening(env, session)]));
+  if (env.ASHARE_GITHUB_TOKEN && env.MICROCAP_ARCHIVE_HMAC_V1) {
+    await Promise.all(values.map(async row => {
+      const [session, live] = row;
+      if (session === day || live !== undefined) return;
+      try {
+        row[1] = await archivedHistory(env, session, request);
+      } catch {
+        console.error(JSON.stringify({event:"microcap_archived_opening_unverified",session}));
+      }
+    }));
+  }
   return Object.fromEntries(values.filter(([, packet]) => packet !== undefined));
 }
 

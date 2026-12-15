@@ -268,6 +268,9 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
             result["effective_period"]=period
             if opening.get("opening_action_reason") == "NO_OPEN_EVIDENCE":
                 result["warnings"].append("目标名单已确认，开盘行情凭证不足。原持有篮子继续估值，本次未发生开盘换手费用。")
+            elif opening.get("opening_action_reason") == "NO_EXECUTABLE_PAIRS":
+                reason = "没有可配对的买卖席位" if opening["blocked_entries"] else "目标与原持有的股票相同"
+                result["warnings"].append(f"{reason}。开盘模拟成交 0 对，原持仓和席位顺序不变，成员开盘费为零。")
             else:
                 result['warnings'].append({"READY":"按次一交易日开盘价模拟换仓，隔夜计入原组合。","NO_RECEIPT":"新名单未确认，实际沿用旧篮子并保留原观测状态。","CARRY":"已确认沿用决议，本期沿用原组合。"}[opening["state"]])
                 if opening["state"] == "READY":
@@ -366,7 +369,7 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
         write_json(out / "member_prices.json", dict(schema="member_price_basis_v1", as_of_date=day, rows=price_rows))
         next_cp = dict(cp, as_of_date=day, generated_at=now.isoformat(), period_status="awaiting_handoff" if period_overdue else "current")
         next_cp.update(strategy_sha=PIN,handoff_mode=MODE,previous_checkpoint_sha256=result["checkpoint_sha256"])
-        for obsolete in ("recovery_controller","handoff_from"):next_cp.pop(obsolete,None)
+        for obsolete in ("recovery_controller","handoff_from","member_risk"):next_cp.pop(obsolete,None)
         next_days = [value.isoformat() for value in sessions if value.isoformat() > day]
         if next_days:
             next_cp["next_trade_date"] = next_days[0]

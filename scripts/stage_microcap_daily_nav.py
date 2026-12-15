@@ -60,16 +60,18 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
         elif changed:
             check(event and event['previous_period']==before['period']['sha256'] and event['origin']==prior_day
                   and event['day']==day and event['before']==json.loads(old_files["period"][1])["members_digest"],'open boundary proof')
-        if event and event.get("opening_action_reason") == "NO_OPEN_EVIDENCE":
+        if event and event.get("opening_action_reason") in ("NO_OPEN_EVIDENCE", "NO_EXECUTABLE_PAIRS"):
             previous_period = json.loads(old_files["period"][1])
             check(event["state"] == "READY" and event["before"] == event["after"]
                   and event["cost"] == 0 and event["bought"] == [] and event["sold"] == []
                   and period["effective_members"] == previous_period["effective_members"]
                   and period["member_as_of"] == previous_period["member_as_of"]
                   and files["turnover"][1] == old_files["turnover"][1],
-                  "empty opening evidence changed holdings or fees")
+                  "unfilled opening changed holdings or fees")
         elif event and event["state"]=="READY":
-            check(files["turnover"][1].startswith(old_files["turnover"][1]) and len(turnover)==len(old_turnover)+1 and
+            check(len(event["bought"]) == len(event["sold"]) > 0 and
+                  abs(event["cost"] - .00006 * len(event["sold"])) < 1e-12 and
+                  files["turnover"][1].startswith(old_files["turnover"][1]) and len(turnover)==len(old_turnover)+1 and
                   turnover.iloc[-1].execution_timing=="open" and turnover.iloc[-1].execution_date==day and
                   abs(turnover.iloc[-1].two_side_cost_rate-event["cost"])<1e-12,"opening cost")
         else:check(files["turnover"][1]==old_files["turnover"][1],"unearned turnover")

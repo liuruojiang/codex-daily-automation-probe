@@ -295,7 +295,7 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
         members=p["effective_members"]
         target=prior;sells=[];buys=[]
         issues={}
-        no_open_evidence=False
+        retain_reason=None
         if state=='READY':
             target=a['decision']['target']
             evidence=a.get('opening_quotes')
@@ -308,9 +308,12 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
                 return [dict(rank=i+1,symbol=k,name=available[k][0] if k in available else old_names.get(k,k),
                              target_weight=.01) for i,k in enumerate(codes)]
 
-            no_open_evidence = not evidence["rows"]
-            if not no_open_evidence:
-                marks_input=confirmed_marks(executable_sides(prior,target,available)[1],available,day,out) if mode=='close_confirmed' else None
+            # A target ranking must never change the next exit priority without a fill.
+            _,entries=executable_sides(prior,target,available)
+            if not entries:
+                retain_reason = "NO_EXECUTABLE_PAIRS" if evidence["rows"] else "NO_OPEN_EVIDENCE"
+            else:
+                marks_input=confirmed_marks(entries,available,day,out) if mode=='close_confirmed' else None
                 after,sells,buys,factor,marks=settled_rotation(prior,target,quotes,available,day,mode,out,
                                                             entry_marks=marks_input)
                 level=old_level*factor
@@ -326,14 +329,14 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
                         opening_evidence_issues=issues,
                         blocked_entries=sorted(set(target)-set(syms(members))),
                         retained_exits=sorted(set(syms(members))-set(target)))
-        if no_open_evidence:
-            transition["opening_action_reason"] = "NO_OPEN_EVIDENCE"
+        if retain_reason:
+            transition["opening_action_reason"] = retain_reason
         if archived_packet_sha256 is not None:
             archive_field = "archived_signed_outcome_sha256" if a else "archived_signed_negative_sha256"
             transition[archive_field] = archived_packet_sha256
         future=next((str(x) for x in cal if x>=d and due(x,cal)),None)
         p=dict(schema="member_period_v1",protocol=MODE,bootstrap_sha256=BASE,package_id=fp(transition),
-               anchor_day=str(last),member_as_of=str(last) if state=='READY' and not no_open_evidence else p['member_as_of'],effective_from=day,
+               anchor_day=str(last),member_as_of=str(last) if sells else p['member_as_of'],effective_from=day,
                next_rebalance_date=future,effective_members=members,target_members=roster(target) if state=='READY' else members,
                members_digest=transition['after'],transition=transition,rebalance_events=[],
                source_files={"previous_period":cp['period']['sha256']},source_manifest_sha256=fp(transition))

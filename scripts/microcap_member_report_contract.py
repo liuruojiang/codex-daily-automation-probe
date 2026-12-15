@@ -149,6 +149,34 @@ def checkpoint_proof(path):
     return proof
 
 
+def saved_open_fields(proof):
+    """Project only this session's facts from a verified biweekly checkpoint."""
+    cp, period = proof['checkpoint'], proof['period']
+    if cp.get('handoff_mode') != 'free_biweekly_open_v1':
+        return {}
+    day = cp['as_of_date']
+    fields = {}
+    if period.get('next_rebalance_date') == day:
+        fields['selection_pending'] = True
+    event = period.get('transition')
+    if event and event['day'] == day:
+        fields.update(opening=event, effective_period=period)
+    codes = {member['symbol'] for member in period['effective_members']}
+    risk = cp.get('member_risk')
+    if risk is None:
+        # Old or historical checkpoints contain no same-session risk evidence.
+        risk = dict(day=day, status='unresolved', restricted=[], unresolved=sorted(codes),
+                    reason='missing_saved_member_risk')
+    restricted, unresolved = risk['restricted'], risk['unresolved']
+    if (risk['day'] != day or not isinstance(restricted, list) or not isinstance(unresolved, list)
+            or not set(restricted + unresolved) <= codes
+            or len(set(restricted + unresolved)) != len(restricted + unresolved)
+            or risk['status'] != ('restricted' if restricted else 'unresolved' if unresolved else 'verified')):
+        raise ValueError('Saved-close risk evidence differs from the effective basket or session')
+    fields['member_risk'] = risk
+    return fields
+
+
 def saved_close_identity(result,context,expected_date,revisions):
     """Recognize 477's original saved-close protocol, never fabricate quote fields."""
     if result.get('reused_close_checkpoint') is not True:return False
@@ -174,9 +202,19 @@ def saved_close_identity(result,context,expected_date,revisions):
         # Publication can be called directly with a saved context, without the
         # downloader/local cache gate. Recheck the same original recovery proof
         # here after binding its raw dependency bytes; never retag old packages.
-        from microcap_recovery_handoff import validate_recovery_payload
-        validate_recovery_payload(cp, {key: files[cp[key]['path']]
-            for key in ('period','history','turnover','version_state','prices')})
+        payload = {key: files[cp[key]['path']] for key in ('period','history','turnover','version_state','prices')}
+        if cp.get('handoff_mode') == 'free_biweekly_open_v1':
+            from microcap_open import verify
+            verify(cp, payload)
+            fields = saved_open_fields(proof)
+            for key in ('opening', 'effective_period', 'selection_pending', 'member_risk'):
+                if key in result and result[key] != fields.get(key):
+                    raise ValueError('Saved-close context differs from original proof: ' + key)
+            if ('next_rebalance_date' in result and result['next_rebalance_date'] != period.get('next_rebalance_date')):
+                raise ValueError('Saved-close calendar differs from original proof')
+        else:
+            from microcap_recovery_handoff import validate_recovery_payload
+            validate_recovery_payload(cp, payload)
         if (proof['sha256']!=result.get('checkpoint_sha256') or cp['as_of_date']!=expected_date
                 or cp['period']['sha256']!=result.get('period_sha256')
                 or _strict_day(cp.get('next_trade_date')) is None or cp['next_trade_date']<=expected_date

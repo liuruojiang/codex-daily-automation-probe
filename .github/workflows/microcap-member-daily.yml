@@ -506,11 +506,33 @@ jobs:
           test -s "$RUNNER_TEMP/recovered-close-chain/replay_receipt.json"
           echo 'ready=true' >> "$GITHUB_OUTPUT"
       - name: Preserve recovered close chain
+        id: saved_recovery_chain
         if: always() && steps.recovery_nav.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: microcap-recovered-close-chain-${{ steps.session.outputs.date }}
           path: ${{ runner.temp }}/recovered-close-chain/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Verify recovered selection anchor
+        id: recovered_anchor
+        if: always() && steps.saved_recovery_chain.outcome == 'success' && steps.checkpoint_upload.outcome == 'success'
+        env:
+          TARGET: ${{ steps.session.outputs.date }}
+          STRATEGY: ${{ steps.runtime.outputs.sha }}
+        run: |
+          python -B automation/scripts/recovered_selection_anchor.py "$RUNNER_TEMP/recovered-close-chain" daily-result/checkpoint.json
+          if [[ -s "$RUNNER_TEMP/selection-anchor/checkpoint.json" ]]; then
+            python -B microcap/scripts/member_period_handoff.py verify --checkpoint "$RUNNER_TEMP/selection-anchor/checkpoint.json"
+            artifact_name=$(python -B automation/scripts/restore_microcap_member_checkpoint.py --strategy-sha "$STRATEGY" --describe-checkpoint "$RUNNER_TEMP/selection-anchor/checkpoint.json")
+            echo "artifact_name=$artifact_name" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish verified preceding selection anchor
+        if: always() && steps.recovered_anchor.outcome == 'success' && steps.recovered_anchor.outputs.artifact_name != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.recovered_anchor.outputs.artifact_name }}
+          path: ${{ runner.temp }}/selection-anchor/
           if-no-files-found: error
           retention-days: 90
       - name: Build member digest

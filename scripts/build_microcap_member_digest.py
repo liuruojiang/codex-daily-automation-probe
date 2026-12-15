@@ -14,7 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from microcap_member_report_contract import (
-    checkpoint_proof, final_signal_files, member_action, publication_context, saved_close_identity,
+    checkpoint_proof, final_signal_files, member_action, publication_context, saved_close_identity, saved_open_fields,
     validate_publication_clock, validate_signal_identity, versions_for_date,
 )
 
@@ -201,11 +201,46 @@ def saved_context(root, checkpoint_path=None, expected_date=None, source_result=
     return context
 
 
+def saved_display(result, context):
+    """Enrich the view only. The signed source bytes and the final CSVs stay intact."""
+    if result.get('reused_close_checkpoint') is not True:
+        return result
+    fields = saved_open_fields(context['saved_close_proof'])
+    if not fields:
+        return result
+    notes = list(result.get('warnings', []))
+    if fields.get('selection_pending'):
+        notes.append('本日收益按原名单结算，双周名单截止时间为23:00，次一交易日开盘核验。')
+    risk = fields['member_risk']
+    if risk['status'] != 'verified':
+        if risk.get('reason') == 'missing_saved_member_risk':
+            notes.append('原检查点未保存当日风险核验结果，仅展示实际持仓，不提供目标名单。')
+        else:
+            notes.append('持仓估值与名单资格分开。风险警示或待核代码：' + ','.join(risk['restricted'] + risk['unresolved']))
+    event = fields.get('opening')
+    if event:
+        if event['state'] == 'CARRY':
+            notes.append('已确认沿用决议，本期沿用原组合。')
+        elif event['state'] == 'NO_RECEIPT':
+            notes.append('新名单未确认，本期沿用原组合。')
+        elif event.get('opening_action_reason') == 'NO_OPEN_EVIDENCE':
+            notes.append('目标名单已确认，开盘行情凭证不足。原持有篮子继续估值，本次未发生开盘换手费用。')
+        elif not event['bought']:
+            reason = '没有可配对的买卖席位' if event.get('blocked_entries') else '目标与原持有的股票相同'
+            notes.append(reason + '。开盘模拟成交 0 对，原持仓和席位顺序不变，成员开盘费为零。')
+        else:
+            notes.append(f"开盘模拟换入 {len(event['bought'])} 只、换出 {len(event['sold'])} 只，按实际成交计费。")
+        if event.get('retained_exits') or event.get('blocked_entries'):
+            notes.append('未配对的旧席位仍在持仓。')
+    return dict(result, **fields, warnings=notes)
+
+
 def render(result: dict, *, expected_date: str, context=None) -> dict:
     by_version=versions_for_date(result,expected_date,REVISIONS)
     validate_publication_clock(result,expected_date,now_bj())
     context=publication_context(result,context,expected_date,REVISIONS)
     saved=saved_close_identity(result,context,expected_date,REVISIONS)
+    result=saved_display(result,context)
     rows, verified = [], 0
     for version, revision in REVISIONS.items():
         item = by_version[version]
@@ -281,13 +316,19 @@ def main():
     signal_files=final_signal_files(result,args.context_root or args.result.parent,args.expected_date,REVISIONS,context=context)
     if context['presentation_warnings']:
         result=dict(result,warnings=list(result.get('warnings',[]))+context['presentation_warnings'])
-    if result.get("opening"):
+    if result.get("opening") and result.get("reused_close_checkpoint") is not True:
         from microcap_open import fp, syms, check
         effective=result["effective_period"]
         event=result["opening"]
         check(event==effective["transition"] and event["day"]==args.expected_date and event["after"]==fp(syms(effective["effective_members"])) and event["previous_period"]==result["period_sha256"],"Opening report integrity")
         context=dict(context,period=effective)
     metadata = render(result, expected_date=args.expected_date,context=context)
+    if result.get('reused_close_checkpoint') is True:
+        fields=saved_open_fields(context['saved_close_proof'])
+        result=dict(result, **fields)
+        for key in ('selection_pending', 'opening'):
+            if key in fields:
+                metadata[key]=fields[key]
     risk=result.get("member_risk")
     target_withheld=(result.get("selection_pending") is True or
                      bool(risk and risk.get("status")!="verified") or
