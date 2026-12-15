@@ -118,7 +118,7 @@ export async function openingInput(repo, headers, session, request = fetch) {
       rejected = true;
       continue;
     }
-    const claimed = decision.day >= "2026-12-24";
+    const claimed = decision.day >= "2026-12-17";
     const carryAt = deadline + (claimed ? 5 * 60_000_000 : 0);
     if (decision.state !== "READY" && !(decision.state === "CARRY" && observed >= carryAt &&
         published >= carryAt && Array.isArray(decision.target) && decision.target.length === 0))

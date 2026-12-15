@@ -34,6 +34,7 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
     sys.path.insert(0, str(root.resolve()))
     from open_member_signal import calculate_native, load_checkpoint, native_modules
     from microcap_open import MODE, BASE, PIN, LEGACY, verify as verify_open, check, syms, validate_next_session
+    from microcap_open import is_calendar_migration
     from scripts.member_period_handoff import verify
 
     verify(previous)
@@ -53,10 +54,21 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
         verify_open(after,{k:v[1] for k,v in files.items()})
         if bootstrap:
             check(syms(period["effective_members"])==syms(json.loads(old_files["period"][1])["effective_members"]),"bootstrap changed members")
+        elif is_calendar_migration(prior_day, day, before["period"]["sha256"], after["period"]["sha256"]):
+            check(not event and period == dict(json.loads(old_files["period"][1]), next_rebalance_date="2026-12-17"),
+                  "calendar migration changed basket")
         elif changed:
             check(event and event['previous_period']==before['period']['sha256'] and event['origin']==prior_day
                   and event['day']==day and event['before']==json.loads(old_files["period"][1])["members_digest"],'open boundary proof')
-        if event and event["state"]=="READY":
+        if event and event.get("opening_action_reason") == "NO_OPEN_EVIDENCE":
+            previous_period = json.loads(old_files["period"][1])
+            check(event["state"] == "READY" and event["before"] == event["after"]
+                  and event["cost"] == 0 and event["bought"] == [] and event["sold"] == []
+                  and period["effective_members"] == previous_period["effective_members"]
+                  and period["member_as_of"] == previous_period["member_as_of"]
+                  and files["turnover"][1] == old_files["turnover"][1],
+                  "empty opening evidence changed holdings or fees")
+        elif event and event["state"]=="READY":
             check(files["turnover"][1].startswith(old_files["turnover"][1]) and len(turnover)==len(old_turnover)+1 and
                   turnover.iloc[-1].execution_timing=="open" and turnover.iloc[-1].execution_date==day and
                   abs(turnover.iloc[-1].two_side_cost_rate-event["cost"])<1e-12,"opening cost")

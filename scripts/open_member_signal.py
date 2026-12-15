@@ -277,6 +277,8 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
             if opening.get("opening_evidence_issues"):
                 issues="，".join(sorted(opening["opening_evidence_issues"]))
                 result["warnings"].append("开盘证据不完整，以下拟换股没有执行依据："+issues)
+        if day == "2026-12-16":
+            result["next_rebalance_date"] = period["next_rebalance_date"]
         if selection_day(target,sessions):
             result["selection_pending"]=True
             result['warnings'].append("本日收益按原名单结算，双周名单截止时间为23:00，次一交易日开盘核验。")
@@ -302,11 +304,10 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
     modules = native_modules()
     prior_states = prior_states.get("versions", prior_states)
     period_overdue = False
-    if calendar_sessions is not None and period.get("anchor_day"):
-        rebalance = modules["v2.0"].embedded_context.base_mod.build_biweekly_rebalance_dates(pd.DatetimeIndex(calendar_sessions))
-        cut = pd.Timestamp(day)
-        due = [value for value in rebalance if pd.Timestamp(period["anchor_day"]) < value <= cut]
-        period_overdue = bool(due and due[-1] < cut)
+    if member_error is None and period.get("anchor_day"):
+        anchor = date.fromisoformat(period["anchor_day"])
+        cut = date.fromisoformat(day)
+        period_overdue = any(selection_day(value, sessions) for value in sessions if anchor < value < cut)
     result["period_status"] = "overdue_reference" if period_overdue else "current"
     if period_overdue:
         result["warnings"].append("New rebalance handoff unavailable; signals describe the previous basket only, not a confirmed new-period target")

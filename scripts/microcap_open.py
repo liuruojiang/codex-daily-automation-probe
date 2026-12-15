@@ -22,10 +22,32 @@ def syms(rows):
     codes=[x["symbol"] for x in rows]
     check(len(set(codes))==len(codes)==100 and all(re.fullmatch(r'(?:00[0-3]|30[01]|60[0135]|688)\d{3}',k) for k in codes),'member identity')
     return codes
+FIRST_SIGNAL = date(2026, 12, 17)
+
+
+def signal_week(day):
+    # Each Thursday starts a new trading week. Retain the old phase for replay.
+    anchor = FIRST_SIGNAL if day >= FIRST_SIGNAL else date(2016, 1, 7)
+    return ((day - anchor).days // 7) % 2 == 0
+
+
+def first_session_of_week(day, previous):
+    return previous < day - timedelta(days=(day.weekday() - 3) % 7)
+
+
+# 16 Dec close: only next_rebalance_date may change on the sealed Dec 10 basket.
+PRE_PHASE_PERIOD = "273b744ffe136085117306498756b9fe01a2ae244ce1ceac9981e884f66ea137"
+PHASE_PERIOD = "925a961697bbb1aacfc130cb7e5942e72cbb257587519b922eafb1ac38506a3c"
+
+
+def is_calendar_migration(prior_day, day, before, after):
+    return (prior_day == "2026-12-15" and day == "2026-12-16"
+            and before == PRE_PHASE_PERIOD and after == PHASE_PERIOD)
+
+
 def due(d,cal):
     i=cal.index(d)
-    week=lambda x:(x-date(2016,1,7)).days//7
-    return week(d)%2==0 and week(cal[i-1])!=week(d)
+    return i > 0 and signal_week(d) and first_session_of_week(d, cal[i-1])
 def verify(cp,payload):
     p=json.loads(payload["period"])
     check(cp["strategy_sha"]==PIN and cp["handoff_mode"]==MODE and cp["period_status"]=="current" and
@@ -244,6 +266,12 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
             p[field]=[dict(row,name=labels.get(row["symbol"],row["name"])) for row in p[field]]
         p.update(protocol=MODE,bootstrap_sha256=BASE,members_digest=fp(prior))
     validate_next_session(cp, d, cal)
+    if day == "2026-12-16":
+        migrated = dict(p, next_rebalance_date=FIRST_SIGNAL.isoformat())
+        check(fp(p) == cp["period"]["sha256"] and
+              is_calendar_migration(str(last), day, fp(p), fp(migrated)),
+              "unexpected calendar migration source")
+        p = migrated
     transition=None;marks=None
     if due(last,cal):
         check(not p.get('next_rebalance_date') or p['next_rebalance_date']==str(last),"wrong boundary")
@@ -259,10 +287,10 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
         # Historical callers may pass an explicit per-R negative result from the
         # authenticated by-session map. A missing key remains unproved.
         if historical and a is None and not (negative_receipt and
-                (opening_packet == 'ABSENT' or last >= date(2026, 12, 24))):
+                (opening_packet == 'ABSENT' or last >= FIRST_SIGNAL)):
             raise ValueError('Historical opening needs the frozen receipt')
         state = a['decision']['state'] if a else 'NO_RECEIPT'
-        if not a and opening_packet == 'ABSENT' and last < date(2026,12,24):
+        if not a and opening_packet == 'ABSENT' and last < FIRST_SIGNAL:
             state = 'CARRY'
         members=p["effective_members"]
         target=prior;sells=[];buys=[]
