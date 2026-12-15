@@ -399,13 +399,13 @@ def formal_objects(consumer, target):
     for name, expected in files.items():
         path = (root / name).resolve()
         if not path.is_relative_to(root) or not path.is_file():
-            raise ValueError('Successful scoped stage output changed: ' + name)
+            raise ValueError('Successful scoped stage output changed (native file closure changed): ' + name)
         raw=path.read_bytes()
         # Native manifests normalize text line endings; original issuer/ST
         # evidence remains byte-bound. Reuse receipts below still bind raw bytes.
         actual=sha(raw) if name.startswith('data/st_notice_evidence/') else sha(raw.replace(b'\r\n',b'\n'))
         if actual!=expected:
-            raise ValueError('Successful scoped stage output changed: ' + name)
+            raise ValueError('Successful scoped stage output changed (native file closure changed): ' + name)
         paths.append(path)
     return paths
 
