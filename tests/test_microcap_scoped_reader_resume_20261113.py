@@ -198,6 +198,8 @@ def test_pre_registration_receipt_rejects_mixing_old_and_new_runners(tmp_path):
     _, _, original, current, _, _ = setup_case(tmp_path)
     old = copy.deepcopy(current)
     old['controller_sources']['run_microcap_scoped_rebalance.py'] = original['controller_sources']['run_microcap_scoped_rebalance.py']
+    # This receipt predates registration, including its original proof reader.
+    old['controller_sources']['microcap_recovery_handoff.py'] = m.REVIEWED_PROOF_READER
     old['controller_sources']['microcap_scoped_stage_resume.py'] = m.PRE_REGISTRATION_STAGE_READER
     assert m.reviewed_reader_context(encode(original), encode(old))['reader_controller_sources'] == old['controller_sources']
     for changed in ('run_microcap_scoped_rebalance.py', 'microcap_scoped_stage_resume.py'):
@@ -205,3 +207,91 @@ def test_pre_registration_receipt_rejects_mixing_old_and_new_runners(tmp_path):
         mixed['controller_sources'][changed] = current['controller_sources'][changed]
         with pytest.raises(ValueError, match='transaction changed'):
             m.reviewed_reader_context(encode(original), encode(mixed))
+
+
+def registration_context(original):
+    # Complete controller set that signed stage receipts at 9834a8d.
+    context = copy.deepcopy(original)
+    context['controller_sources'].update({
+        'run_microcap_scoped_rebalance.py': m.SCOPED_REGISTRATION_RUNNER,
+        'microcap_scoped_stage_resume.py': m.REGISTRATION_STAGE_READER,
+        'microcap_recovery_handoff.py': m.REVIEWED_PROOF_READER,
+    })
+    return context
+
+
+def test_reopen_original_registration_receipt_without_reissuing_it(tmp_path):
+    out, consumer, original, current, calls, run = setup_case(tmp_path)
+    data = consumer / 'formal.csv'
+    data.write_bytes(b'unchanged software fixture')
+    registered = registration_context(original)
+    # Construct the closed files as written at the registration release.
+    stage = m.StageResume(out, consumer, registered, run)
+    stage.call('refresh', ['refresh', consumer], [data])
+    closed = out / 'stage-receipts'
+    digest = sha(encode(registered))
+    stage.context_path.rename(closed / ('context-reader-' + digest + '.json'))
+    stage.context_path.write_bytes(encode(original))
+    admission = closed / ('reader-admission-' + digest + '.json')
+    admission.write_bytes(encode(dict(schema='microcap_scoped_proof_reader_admission_v1',
+        original_context_sha256=sha(encode(original)), reader_context_sha256=digest,
+        original_controller_sources=original['controller_sources'],
+        reader_controller_sources=registered['controller_sources'],
+        original_context_and_receipts_rewritten=False, native_outputs_recomputed=False)))
+    before = {p: p.read_bytes() for p in closed.glob('*.json')}
+    resumed = m.StageResume(out, consumer, current, run)
+    assert resumed.call('refresh', ['refresh', consumer], [data])['stage_reused']
+    assert all(p.read_bytes() == raw for p, raw in before.items())
+    with pytest.raises(ValueError, match='read-only'):
+        m.StageResume(out, consumer, registered, run)
+    admission.write_bytes(b'{}')
+    with pytest.raises(ValueError, match='original reader admission'):
+        resumed.call('refresh', ['refresh', consumer], [data])
+    assert calls == ['refresh']
+
+
+@pytest.mark.parametrize('script', ['run_microcap_scoped_rebalance.py',
+                                    'microcap_recovery_handoff.py',
+                                    'microcap_scoped_stage_resume.py'])
+def test_no_mixing_registration_and_installed_sources(tmp_path, script):
+    _, _, original, current, _, _ = setup_case(tmp_path)
+    mixed = registration_context(original)
+    mixed['controller_sources'][script] = current['controller_sources'][script]
+    with pytest.raises(ValueError, match='transaction changed'):
+        m.reviewed_reader_context(encode(original), encode(mixed))
+
+
+def test_changed_active_admission_cannot_earn_new_receipt(tmp_path):
+    out, consumer, original, current, calls, run = setup_case(tmp_path)
+    m.StageResume(out, consumer, original, run)
+    resumed = m.StageResume(out, consumer, current, run)
+    next((out / 'stage-receipts').glob('reader-admission-*.json')).write_bytes(b'{}')
+    with pytest.raises(ValueError, match='changed'):
+        resumed.call('check', ['check'], [])
+    assert not calls
+
+
+def test_historical_receipt_does_not_excuse_changed_installed_files(tmp_path, monkeypatch):
+    _, _, original, _, _, _ = setup_case(tmp_path)
+    read = Path.read_bytes
+    def changed(path):
+        raw = read(path)
+        return raw + b'# changed' if path.name == 'microcap_recovery_handoff.py' else raw
+    monkeypatch.setattr(Path, 'read_bytes', changed)
+    with pytest.raises(ValueError, match='source differs'):
+        m.reviewed_reader_context(encode(original), encode(registration_context(original)))
+
+
+@pytest.mark.parametrize('missing', ['context-reader-', 'reader-admission-'])
+def test_reopen_never_recreates_missing_proof_for_completed_stage(tmp_path, missing):
+    out, consumer, original, current, calls, run = setup_case(tmp_path)
+    m.StageResume(out, consumer, original, run)
+    data = consumer / 'formal.csv'
+    data.write_bytes(b'software fixture')
+    resumed = m.StageResume(out, consumer, current, run)
+    resumed.call('refresh', ['refresh', consumer], [data])
+    missing_path = out / 'stage-receipts' / (missing + sha(encode(current)) + '.json')
+    missing_path.unlink()
+    with pytest.raises(ValueError, match='Missing original reader evidence'):
+        m.StageResume(out, consumer, current, run)
+    assert calls == ['refresh'] and not missing_path.exists()

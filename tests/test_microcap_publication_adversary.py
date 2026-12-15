@@ -257,12 +257,18 @@ def test_plan_false_orphan_workflow_preserves_upload_gate_and_skips_new_signal_w
         config=dict(run='true'),
         whole_upload={'artifact-id': '123'} if publish else {},
         portfolio_whole_ready={'ready': 'true'} if publish else {})
+    # No new checkpoint or checked consumer on the archived-only route.
+    outcomes = dict(checkpoint_upload='skipped', checked_consumer='skipped',
+                    whole_upload='success' if publish else 'skipped')
     def enabled(step):
         expression = step.get('if', 'true')
         if expression.startswith('${{'):
             expression = expression[3:-2].strip()
         expression = re.sub(r'steps\.([\w_]+)\.outputs\.([\w-]+)',
             lambda match: repr(outputs.get(match[1], {}).get(match[2], '')), expression)
+        expression = re.sub(r'steps\.([\w_]+)\.outcome\b',
+            lambda match: repr(outcomes[match[1]]), expression)
+        expression = expression.replace('inputs.reviewed_notice_asset_id', repr(''))
         expression = expression.replace('inputs.task', repr('rebalance_recovery'))
         expression = expression.replace('inputs.requested_recovery_date', repr(''))
         expression = expression.replace("startsWith(inputs.dispatch_key, 'microcap-recovery-v1-')", 'False')
@@ -274,6 +280,9 @@ def test_plan_false_orphan_workflow_preserves_upload_gate_and_skips_new_signal_w
     active = {step.get('name') for step in steps if enabled(step)}
     assert 'Restore sealed partial scoped recovery evidence' in active
     assert 'Validate preserved earned whole archive without refreshing' in active
+    assert 'Retrieve the reviewed Dec 11 notice generation' not in active
+    assert 'Stage checked consumer files before packing the whole state' not in active
+    assert 'Preserve checked consumer files before packing the whole state' not in active
     for expensive in ['Prepare current close sources for exactly 300 candidates',
             'Earn original formal rebalance and next-session handoff', 'Publish verified member checkpoint',
             'Restore verified scoped whole delivery']:
