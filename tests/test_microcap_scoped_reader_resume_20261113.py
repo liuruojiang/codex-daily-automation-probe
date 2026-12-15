@@ -295,3 +295,156 @@ def test_reopen_never_recreates_missing_proof_for_completed_stage(tmp_path, miss
     with pytest.raises(ValueError, match='Missing original reader evidence'):
         m.StageResume(out, consumer, current, run)
     assert calls == ['refresh'] and not missing_path.exists()
+
+
+@pytest.mark.parametrize('previous', [m._DEC11_READER, m._DEC15_READER])
+def test_previous_ordinary_root_resumes_only_with_unchanged_inputs(tmp_path, previous):
+    out, consumer, original, current, calls, run = setup_case(tmp_path)
+    native = json.loads((Path(m.__file__).parents[1] / 'config/microcap_scoped_rebalance.json').read_bytes())['runtime_sha']
+    root = dict(original, consumer_sha=native, target='2026-12-15', controller_sources=previous)
+    live = dict(current, consumer_sha=native, target='2026-12-15')
+    data = consumer / 'formal.csv'
+    data.write_bytes(b'software fixture')
+    m.StageResume(out, consumer, root, run).call('refresh', ['refresh', consumer], [data])
+    before = {p:p.read_bytes() for p in (out / 'stage-receipts').glob('*.json')}
+    with pytest.raises(ValueError, match='transaction changed'):
+        m.StageResume(out, consumer, dict(live, parent_checkpoint_sha256='9'*64), run)
+    mixed = dict(previous, **{'run_microcap_scoped_rebalance.py': m.SCOPED_REGISTRATION_RUNNER})
+    with pytest.raises(ValueError, match='transaction changed'):
+        m.reviewed_reader_context(encode(dict(root, controller_sources=mixed)), encode(live))
+    special = json.loads((Path(m.__file__).parents[1] / 'config/microcap_dec10_recovery_runtime.json').read_bytes())['runtime_sha']
+    with pytest.raises(ValueError, match='transaction changed'):
+        m.reviewed_reader_context(encode(dict(root, consumer_sha=special)), encode(dict(live, consumer_sha=special)))
+    resumed = m.StageResume(out, consumer, live, run)
+    assert resumed.call('refresh', ['refresh', consumer], [data])['stage_reused']
+    assert calls == ['refresh'] and all(p.read_bytes() == raw for p, raw in before.items())
+
+
+def test_dec15_closed_reader_is_proof_only(tmp_path):
+    out, consumer, original, _, calls, run = setup_case(tmp_path)
+    prior = dict(original, controller_sources=m._DEC15_READER)
+    digest = sha(encode(prior))
+    proof = m.reviewed_reader_context(encode(original), encode(prior))
+    files = {'context-reader-' + digest + '.json':encode(prior),
+             'reader-admission-' + digest + '.json':encode(proof)}
+    assert m.receipt_context(encode(original), digest, files.__getitem__) == encode(prior)
+    m.StageResume(out, consumer, original, run)
+    with pytest.raises(ValueError, match='read-only'):
+        m.StageResume(out, consumer, prior, run)
+    assert not calls
+
+
+@pytest.mark.parametrize('remove_sidecars', [True, False])
+def test_missing_root_cannot_reclassify_a_bridged_stage_as_native(tmp_path, remove_sidecars):
+    out, consumer, original, current, calls, run = setup_case(tmp_path)
+    data = consumer / 'formal.csv'
+    data.write_bytes(b'original fixture')
+    m.StageResume(out, consumer, original, run)
+    m.StageResume(out, consumer, current, run).call('refresh', ['refresh', consumer], [data])
+    receipts = out / 'stage-receipts'
+    (receipts / 'context.json').unlink()
+    if remove_sidecars:
+        for path in receipts.glob('*-*.json'):
+            path.unlink()
+    with pytest.raises(ValueError, match='Missing original'):
+        m.StageResume(out, consumer, current, run)
+    assert not (receipts / 'context.json').exists() and calls == ['refresh']
+
+
+@pytest.mark.parametrize('fault', ['dropped_output', 'changed_required', 'dropped_log', 'swapped_logs'])
+def test_receipt_must_cover_current_expected_outputs_and_original_logs(tmp_path, fault):
+    out, consumer, original, current, calls, run = setup_case(tmp_path)
+    data = consumer / 'formal.csv'
+    data.write_bytes(b'unchanged fixture')
+    m.StageResume(out, consumer, original, run).call('check', ['check', consumer], [data])
+    receipt = out / 'stage-receipts/check.json'
+    row = json.loads(receipt.read_bytes())
+    required = [data]
+    if fault == 'dropped_output':
+        row['objects'] = [item for item in row['objects'] if item['role'] != 'consumer']
+    elif fault == 'changed_required':
+        additional = consumer / 'extra.csv'
+        additional.write_bytes(b'new required output')
+        required.append(additional)
+    elif fault == 'dropped_log':
+        row['objects'] = [item for item in row['objects'] if not item['path'].endswith('stdout.log')]
+    else:
+        row['command_evidence']['stdout'] = row['command_evidence']['stderr']
+    receipt.write_bytes(encode(row))
+    resumed = m.StageResume(out, consumer, current, run)
+    with pytest.raises(ValueError):
+        resumed.call('check', ['check', consumer], lambda: required)
+    assert calls == ['check']
+
+
+@pytest.mark.parametrize('status', ['success', 'interrupted', 'incomplete', 'unconfirmed', 'failed'])
+def test_uuid_attempt_without_receipt_only_allows_confirmed_failure_retry(tmp_path, status):
+    from run_microcap_scoped_rebalance import Commands
+    out, consumer, _, current, _, _ = setup_case(tmp_path)
+    stage = m.StageResume(out, consumer, current, Commands(out))
+    count = consumer / 'attempt-count.txt'
+    command = [sys.executable, '-B', '-c',
+               "import sys; open(sys.argv[1], 'ab').write(b'1')", str(count)]
+    stage.call('check', command, [count])
+    (out / 'stage-receipts/check.json').unlink()
+    process = next((out / 'commands').glob('check-*/process.json'))
+    record = json.loads(process.read_bytes())
+    if status == 'interrupted':
+        process.unlink()
+    elif status != 'success':
+        record.update(exit_code=None if status == 'incomplete' else 1, completion_unconfirmed=status == 'unconfirmed')
+        process.write_bytes(encode(record))
+    reopened = m.StageResume(out, consumer, current, Commands(out))
+    if status == 'failed':
+        reopened.call('check', command, [count])
+        assert reopened.call('check', command, [count])['stage_reused']
+        assert count.read_bytes() == b'11'
+    else:
+        with pytest.raises(ValueError, match='completion'):
+            reopened.call('check', command, [count])
+        assert count.read_bytes() == b'1'
+
+
+@pytest.mark.parametrize('fault', ['exit_only', 'missing_log', 'changed_argv', 'missing_time'])
+def test_failed_attempt_needs_full_evidence_before_retry(tmp_path, fault):
+    from run_microcap_scoped_rebalance import Commands
+    out, consumer, _, current, _, _ = setup_case(tmp_path)
+    stage = m.StageResume(out, consumer, current, Commands(out))
+    command = [sys.executable, '-B', '-c', 'import sys; sys.exit(1)']
+    with pytest.raises(RuntimeError):
+        stage.call('check', command, [consumer/'data.csv'])
+    path = next((out/'commands').glob('check-*/process.json'))
+    row = json.loads(path.read_bytes())
+    if fault == 'exit_only':
+        row = {'exit_code':1}
+    elif fault == 'missing_log':
+        path.with_name('stderr.log').unlink()
+    elif fault == 'changed_argv':
+        row['command'][-1] = 'different process'
+    else:
+        del row['started_at']
+    path.write_bytes(encode(row))
+    with pytest.raises(ValueError):
+        stage.call('check', command, [consumer/'data.csv'])
+    assert len(list((out/'commands').iterdir())) == 1
+
+
+@pytest.mark.parametrize('change', ['append', 'replace'])
+def test_command_receipt_cannot_disagree_with_original_process(tmp_path, change):
+    out, consumer, _, current, calls, run = setup_case(tmp_path)
+    data = consumer/'data.csv'
+    data.write_bytes(b'fixture')
+    stage = m.StageResume(out, consumer, current, run)
+    command = ['check', consumer, '--old']
+    stage.call('check', command, [data])
+    if change == 'append':
+        command.append('--unexpected')
+    else:
+        command[-1] = '--new'
+    path = out/'stage-receipts/check.json'
+    row = json.loads(path.read_bytes())
+    row['command'] = stage._argv(command)
+    path.write_bytes(encode(row))
+    with pytest.raises(ValueError, match='process command'):
+        stage.call('check', command, [data])
+    assert calls == ['check']

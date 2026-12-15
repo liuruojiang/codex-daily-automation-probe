@@ -312,7 +312,7 @@ def earned_recovery(tmp_path,monkeypatch):
         command=out/'commands'/label
         command.mkdir(parents=True,exist_ok=True)
         process,stdout,stderr=(command/name for name in ('process.json','stdout.log','stderr.log'))
-        process.write_bytes(encode(dict(exit_code=0)))
+        process.write_bytes(encode(dict(command=list(map(str, argv)), exit_code=0)))
         stdout.write_bytes(b'confirmed')
         stderr.write_bytes(b'')
         return dict(process=process,stdout=stdout,stderr=stderr)

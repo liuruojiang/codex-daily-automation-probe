@@ -314,6 +314,10 @@ def validate_report_clock(payload: dict[str, Any], day: date) -> None:
     checked = _validation_clock()
     if completed.tzinfo is None or not completed <= checked:
         raise ValueError("report completion is later than independent validation clock or lacks timezone")
+    if day >= date(2026, 12, 15) and payload.get("publication_mode") == "realtime":
+        if (not _continuous_session(completed.astimezone(BEIJING), day)
+                or payload.get("signal_timing") != "intraday_hypothetical_if_now_close"):
+            raise ValueError("intraday report timing differs from its trading session")
     for value in values:
         generated = datetime.fromisoformat(str(value))
         if generated.tzinfo is None or generated > completed:
@@ -574,6 +578,13 @@ INTRADAY_FALLBACK_STATUS = "intraday_previous_session"
 def flexible_source(signal):
     return signal.get("fear_source_policy_revision") == SOURCE_POLICY_REVISION
 
+def _continuous_session(stamp: datetime, day: date) -> bool:
+    # The exchange calendar is checked independently by adjacent_session.
+    return stamp.date() == day and (
+        time(9, 30) <= stamp.time() < time(11, 30) or time(13) <= stamp.time() < time(15)
+    )
+
+
 def validate_source_evidence(signal: dict[str, Any], *, validation_clock: datetime | None = None) -> None:
     """Independent consumer checks; missing page clocks are never fabricated."""
     if not flexible_source(signal):
@@ -623,6 +634,13 @@ def validate_source_evidence(signal: dict[str, Any], *, validation_clock: dateti
     available = signal.get("fear_available_sources")
     if not isinstance(available, list) or len(set(available)) != len(available) or any(x not in {"csv", "page"} for x in available):
         raise RuntimeError("恐贪来源清单无效")
+    if day >= date(2026, 12, 15) and signal.get("close_confirmed") is False:
+        # A single source cannot silently discard contradictory evidence.
+        for source, fields in (
+                ("csv", ("fear_csv_latest_date", "fear_csv_latest_value", "fear_csv_observations", "fear_csv_sha256")),
+                ("page", ("fear_page_updated_at", "fear_page_data_date", "fear_page_value", "fear_page_sha256"))):
+            if source not in available and any(signal.get(field) is not None for field in fields):
+                raise RuntimeError("盘中来源清单与留存的恐慌数据不一致")
     selected = signal.get("fear_selected_source")
     quality = signal.get("fear_cross_validation")
     if len(available) == 2:
@@ -686,12 +704,22 @@ def validate_source_evidence(signal: dict[str, Any], *, validation_clock: dateti
                 or status != (CLOSE_FALLBACK_STATUS if signal.get("close_confirmed") else INTRADAY_FALLBACK_STATUS)
                 or signal.get("fear_fallback_reason") not in {"same_day_not_published", "same_day_not_close_confirmed"}):
             raise RuntimeError("恐贪只允许严格上一实际交易日值")
+        # Cross-source display precision may vary, but the selected input is
+        # copied from one exact observation, including at a grid threshold.
         if intraday_carry and (
-                stamps["fear_fetch_started_at"].date() != day
-                or (generated is not None and (generated.date() != day or generated.time() >= time(15)))
+                signal.get("fear_strategy_metric") != "legacy_six_component_sentiment"
+                or float(value) != float(observed_value)
+                or ("csv" in available and (csv_day != prior or float(observations[prior.isoformat()]) != float(csv_value)))
+                or generated is None or signal.get("mode") != "intraday"
+                or signal.get("signal_generation_timing") != "intraday_hypothetical_if_now_close"
+                or not all(_continuous_session(t, day) for t in
+                           (stamps["fear_fetch_started_at"], retrieved, generated))
+                or ("page" in available and stamps["fear_page_updated_at"] <=
+                    datetime.combine(prior, time(15), tzinfo=BEIJING))
+                or prior.isoformat() not in str(signal.get("fear_source_warning") or "")
+                or "上一交易日" not in str(signal.get("fear_source_warning") or "")
                 or quality not in {"matched", "single_source"}
                 or signal.get("fear_latest_available_date") != prior.isoformat()
-                or ("csv" in available and csv_day != prior)
                 or ("page" in available and signal.get("fear_page_data_date") != prior.isoformat())):
             raise RuntimeError("盘中沿用须在当日收盘前取得一致的上一交易日证据")
         today_observed = ("csv" in available and (day.isoformat() in observations or csv_day == day)) or (

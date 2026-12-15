@@ -3,6 +3,7 @@
 Receipts are private recovery inputs. They never authorize publication or replace
 the independent native delivery check. Failed/unknown commands are never cached.
 """
+from datetime import datetime
 from pathlib import Path
 import json
 import re
@@ -22,6 +23,9 @@ SCOPED_REGISTRATION_RUNNER = 'a7e5d531e41f7a43bd593632158e0d122dc4e32cebb0c418c1
 # Exact registration release (9834a8d) and the reader shipped in b80c204.
 REGISTRATION_STAGE_READER = 'c8305c4e0800c1fbe7de25fb64230add78545af1252f58ef0ffc994c9e5bf9e5'
 DEC11_STAGE_READER = '6e2e4b972ed26b772a8a84d28341d0a9e7a78f099f2779c20205ab8d952f8ef8'
+# The two ordinary controller releases immediately preceding this repair.
+DEC15_STAGE_READER = '874013b1c066f394d6ca7dec5ef5e864c7652985d725b8891022f0ed5fe5a584'
+ORDINARY_NATIVE = 'ac8d7f4ec2748b09037d05889086deffda36f064'
 PRE_REGISTRATION_STAGE_READER = '53ded507f6d24cef0965d14b08e6463ce6fa438a0483d9f5925afd4e331b0b5f'
 DEC01_PROOF_READER = 'e59e59861a4f583da19af5f93ff1b88e4840be89f2b5c407eea8fb568376c60a'
 DEC01_STAGE_READER = '6bddf2a7d433151c7b532ef22ffaed1fc118fcf1386320f0c128d9fe4e782421'
@@ -85,6 +89,9 @@ _LEGACY_READERS = (
 _DEC11_READER = _sources(DEC11_STAGE_READER, DEC11_PREFIX_REVIEW_PROOF_READER, DEC11_PREFIX_REVIEW_RUNNER)
 
 
+_DEC15_READER = _sources(DEC15_STAGE_READER, DEC11_PREFIX_REVIEW_PROOF_READER, DEC11_PREFIX_REVIEW_RUNNER)
+
+
 def _installed_sources():
     return _sources(sha(Path(__file__).read_bytes().replace(b'\r\n', b'\n')),
                     DEC11_PREFIX_REVIEW_PROOF_READER, DEC11_PREFIX_REVIEW_RUNNER)
@@ -97,11 +104,17 @@ def reviewed_reader_context(original_raw, current_raw):
     original_sha = sha(original_raw)
     if original_sha == DEC11_EARNED_CONTEXT_SHA:
         # Only this sealed transaction may use the dated continuation reader.
-        allowed = (installed, _DEC11_READER)
+        allowed = (installed, _DEC11_READER, _DEC15_READER)
+    elif (original.get('schema') == 'microcap_scoped_recovery_transaction_v1'
+          and original.get('consumer_sha') == ORDINARY_NATIVE
+          and original.get('controller_sources') in (_DEC11_READER, _DEC15_READER)):
+        # Ordinary jobs started directly on either release. Neither release
+        # admitted the other as a sidecar for these ordinary jobs.
+        allowed = (installed,)
     elif (original.get('schema') == 'microcap_scoped_recovery_transaction_v1'
           and original.get('consumer_sha') == REVIEWED_NATIVE
           and original.get('controller_sources') == LEGACY_CONTROLLER_SOURCES):
-        allowed = (installed, *_LEGACY_READERS)
+        allowed = (installed, _DEC15_READER, *_LEGACY_READERS)
     else:
         allowed = ()
     if supplied not in allowed or dict(original, controller_sources=supplied) != current:
@@ -151,6 +164,15 @@ def _admit_proof_reader(directory, original_raw, current_raw):
     return path
 
 
+_LOG_NAMES = {'process': 'process.json', 'stdout': 'stdout.log', 'stderr': 'stderr.log'}
+_STAGES = ('refresh', 'check', 'pack-formal', 'bootstrap-period', 'handoff', 'verify-handoff')
+
+
+def _attempt_name(label, name):
+    # The native runner uses a fresh UUID per attempt. Older logs use the label.
+    return name == label or re.fullmatch(re.escape(label) + r'-[0-9a-f]{32}', name) is not None
+
+
 class StageResume:
     def __init__(self, out, consumer, context, run, input_roles=None):
         self.out, self.consumer = Path(out).resolve(), Path(consumer).resolve()
@@ -159,6 +181,8 @@ class StageResume:
         if any(name not in context.get('input_object_bindings',{}) for name in self.input_roles):
             raise ValueError('Relocatable stage input lacks its exact source-object binding')
         self.directory = self.out / 'stage-receipts'
+        if self.directory.is_symlink() or (self.out / 'commands').is_symlink():
+            raise ValueError('Linked scoped recovery directory')
         self.directory.mkdir(parents=True, exist_ok=True)
         self.context_path = self.directory / 'context.json'
         self.write_context_path = self.context_path
@@ -170,6 +194,10 @@ class StageResume:
             if original != raw:
                 self.write_context_path = _admit_proof_reader(self.directory, original, raw)
         else:
+            # Only a genuinely new stage directory may create a root. Earlier
+            # delivery checks such as verify-current use the same commands root.
+            if any(self.directory.iterdir()) or any(self._attempts(label) for label in _STAGES):
+                raise ValueError('Missing original scoped recovery context')
             atomic(self.context_path, raw)
         protected = {self.context_path, self.write_context_path}
         if self.context_path != self.write_context_path:
@@ -196,6 +224,63 @@ class StageResume:
             return path.read_bytes()
 
         receipt_context(self.context_objects[self.context_path], digest, read_closed)
+
+    def _attempts(self, label):
+        root = self.out / 'commands'
+        if root.is_symlink():
+            raise ValueError('Linked scoped commands directory')
+        return [p for p in root.iterdir() if _attempt_name(label, p.name)] if root.exists() else []
+
+    def _check_process(self, attempt, process, command, *, fresh=False):
+        # Older log sets have explicit completion but no timestamps. Native
+        # UUID attempts record both timestamps, including on command failure.
+        if any((attempt/name).is_symlink() or not (attempt/name).is_file() for name in _LOG_NAMES.values()):
+            raise ValueError('Missing scoped stage completion evidence')
+        if 'started_at' in process or 'completed_at' in process:
+            start = datetime.fromisoformat(str(process.get('started_at')))
+            end = datetime.fromisoformat(str(process.get('completed_at')))
+            if start.tzinfo is None or end.tzinfo is None or end < start:
+                raise ValueError('Invalid scoped stage completion times')
+        elif re.search(r'-[0-9a-f]{32}$', attempt.name) and process.get('completion_unconfirmed') is not False:
+            raise ValueError('Missing scoped stage completion times')
+        raw = process.get('command')
+        if (not isinstance(raw, list) or not raw or not all(isinstance(v, str) for v in raw)
+                or len(raw) != len(command)):
+            raise ValueError('Missing or changed scoped process command')
+        if self._argv(raw) == command:
+            return
+        # Only completed evidence can come from a different private root.
+        # Keep the executable, flags, relative suffixes and repeated roots exact.
+        roots = {}
+        for source, expected in zip(raw, command):
+            source = source.replace('\\', '/')
+            match = re.fullmatch(r'\{(out|consumer|input:[^}]+)\}(/.*)?', expected)
+            if not match or fresh:
+                if source != expected:
+                    raise ValueError('Changed scoped process command')
+                continue
+            role, suffix = match[1], match[2] or ''
+            prefix = source.removesuffix(suffix)
+            if (not source.endswith(suffix) or not re.match(r'^(?:[A-Za-z]:)?/', prefix)
+                    or '..' in prefix.split('/') or roots.setdefault(role, prefix) != prefix):
+                raise ValueError('Changed scoped process command root')
+            if role.startswith('input:'):
+                bound = self.input_roles.get(role[6:])
+                if not bound or Path(source).name != Path(bound).name:
+                    raise ValueError('Changed scoped process input role')
+
+    def _require_retryable(self, label, command):
+        # A failed command can be retried. Success without a stage receipt,
+        # interrupted commands and partial logs need explicit reconciliation.
+        for attempt in self._attempts(label):
+            path = attempt / 'process.json'
+            if attempt.is_symlink() or path.is_symlink() or not path.is_file():
+                raise ValueError('Missing scoped stage completion evidence')
+            process = json.loads(path.read_bytes())
+            if (not isinstance(process, dict) or type(process.get('exit_code')) is not int
+                    or process['exit_code'] <= 0 or process.get('completion_unconfirmed', False) is not False):
+                raise ValueError('Missing completion receipt. Check for the original successful scoped stage: ' + label)
+            self._check_process(attempt, process, command)
 
     def _location(self, path):
         path = Path(path).resolve()
@@ -239,19 +324,45 @@ class StageResume:
             result.append(value.replace('\\', '/'))
         return result
 
+    def _stage_objects(self, label, output_paths, logs, command, *, fresh=False):
+        if set(logs) != set(_LOG_NAMES):
+            raise ValueError('Incomplete scoped stage command evidence')
+        attempt = logs['process'].parent
+        if (attempt.parent != self.out / 'commands' or not _attempt_name(label, attempt.name)
+                or attempt.is_symlink() or attempt.parent.is_symlink()
+                or any(logs[k] != attempt / name or logs[k].is_symlink() for k, name in _LOG_NAMES.items())):
+            raise ValueError('Scoped stage logs do not belong to one original command')
+        process = json.loads(logs['process'].read_bytes())
+        if (type(process.get('exit_code')) is not int or process['exit_code'] != 0
+                or process.get('completion_unconfirmed', False) is not False):
+            raise ValueError('Unknown or unsuccessful stage cannot earn a reuse receipt')
+        self._check_process(attempt, process, command, fresh=fresh)
+        outputs = list(output_paths() if callable(output_paths) else output_paths)
+        if not outputs or any(Path(path).is_symlink() for path in outputs):
+            raise ValueError('Missing or linked scoped stage outputs')
+        return self._objects(outputs + list(logs.values()))
+
     def call(self, label, argv, output_paths):
         receipt_path = self.directory / (label + '.json')
         command = self._argv(argv)
+        if receipt_path.is_symlink():
+            raise ValueError('Linked scoped stage receipt')
         if receipt_path.exists():
             receipt = json.loads(receipt_path.read_bytes())
             if (receipt.get('schema') != 'microcap_scoped_successful_stage_v1'
-                    or receipt.get('command') != command or receipt.get('exit_code') != 0):
+                    or receipt.get('command') != command
+                    or type(receipt.get('exit_code')) is not int or receipt.get('exit_code') != 0):
                 raise ValueError('Successful scoped stage has another command or source context')
             self._verify_receipt_context(receipt.get('context_sha256'))
-            for item in receipt['objects']:
-                path = self._path(item)
-                if not path.is_file() or path.is_symlink() or sha(path.read_bytes()) != item['sha256']:
-                    raise ValueError('Successful scoped stage output changed; restore its original objects: ' + str(path))
+            result = {k: self._path(item) for k, item in receipt['command_evidence'].items()}
+            if any(self._location(path) != receipt['command_evidence'][k] for k, path in result.items()):
+                raise ValueError('Scoped command evidence has a different path')
+            # Recompute the expected output inventory, not just the subset
+            # that survived in the receipt. Relocation may change sort order.
+            expected = self._stage_objects(label, output_paths, result, command)
+            key = lambda item: (item['role'], item['path'])
+            if sorted(receipt['objects'], key=key) != sorted(expected, key=key):
+                raise ValueError('Successful scoped stage output changed; restore its original objects')
             if self.write_context_path != self.context_path and label in ('handoff', 'verify-handoff'):
                 checkpoints = [self._path(item) for item in receipt['objects']
                                if item.get('role') == 'out' and item.get('path') == 'handoff/checkpoint.json']
@@ -259,26 +370,19 @@ class StageResume:
                     raise ValueError('Reused recovery handoff lacks its original checkpoint closure')
                 from member_checkpoint_policy import validate_checkpoint_directory
                 validate_checkpoint_directory(checkpoints[0], None)
-            result = {}
-            for key, item in receipt['command_evidence'].items():
-                result[key] = self._path(item)
             result['stage_reused'] = True
             return result
         self._verify_context()
+        self._require_retryable(label, command)
         result = self.run(label, argv)
         if not isinstance(result, dict) or not all(key in result for key in ('process', 'stdout', 'stderr')):
             raise ValueError('Scoped recovery commands must retain original process/log receipts')
-        process_path = Path(result['process'])
-        process = json.loads(process_path.read_bytes())
-        if process.get('exit_code') != 0 or process.get('completion_unconfirmed'):
-            raise ValueError('Unknown or unsuccessful stage cannot earn a reuse receipt')
-        outputs = output_paths() if callable(output_paths) else output_paths
-        logs = [Path(result[key]) for key in ('process', 'stdout', 'stderr')]
+        logs = {k: Path(result[k]) for k in _LOG_NAMES}
+        objects = self._stage_objects(label, output_paths, logs, command, fresh=True)
         self._verify_context()
         receipt = dict(schema='microcap_scoped_successful_stage_v1', exit_code=0,
                        context_sha256=sha(self.write_context_path.read_bytes()), command=command,
-                       objects=self._objects([*outputs, *logs]),
-                       command_evidence={key: self._location(result[key]) for key in ('process', 'stdout', 'stderr')})
+                       objects=objects, command_evidence={k: self._location(path) for k, path in logs.items()})
         atomic(receipt_path, encode(receipt))
         return result
 
@@ -295,13 +399,13 @@ def formal_objects(consumer, target):
     for name, expected in files.items():
         path = (root / name).resolve()
         if not path.is_relative_to(root) or not path.is_file():
-            raise ValueError('Native successful-stage closure changed: ' + name)
+            raise ValueError('Successful scoped stage output changed (native file closure changed): ' + name)
         raw=path.read_bytes()
         # Native manifests normalize text line endings; original issuer/ST
         # evidence remains byte-bound. Reuse receipts below still bind raw bytes.
         actual=sha(raw) if name.startswith('data/st_notice_evidence/') else sha(raw.replace(b'\r\n',b'\n'))
         if actual!=expected:
-            raise ValueError('Native successful-stage closure changed: ' + name)
+            raise ValueError('Successful scoped stage output changed (native file closure changed): ' + name)
         paths.append(path)
     return paths
 
