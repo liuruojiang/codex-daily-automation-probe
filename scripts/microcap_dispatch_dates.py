@@ -5,6 +5,10 @@ import re
 
 def daily_target(key, today, latest_completed, *, external, mode, is_trading):
     if not external:
+        # The workflow handles dated no-send slots before reaching this
+        # resolver. A missing dispatch flag must not turn one into a manual run.
+        if key.strip().lower().startswith(('microcap-daily-', 'microcap-prepare-', 'microcap-intraday-')):
+            raise ValueError('A reserved microcap dispatch key requires its matching scheduled route')
         return latest_completed if mode == 'close_confirmed' else today
     match = re.fullmatch(r'microcap-daily-(\d{8}T0800[0-5]\d)\d{3}Z', key)
     if not match or mode != 'close_confirmed':
