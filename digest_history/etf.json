@@ -16253,6 +16253,390 @@
       "source": "Bogleheads.org Forum (comments/replies 5; views 183)",
       "title": "Investing - Theory, News & General • Do M* Star Ratings Help to Widen \"the Investor Return Gap?\"",
       "url": "https://www.bogleheads.org/forum/viewtopic.php?p=8918555"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "This ETF Is Crushing the S&P 500 by Nearly 5X in 2026. Dividend Investors Have Wall Street’s AI Obsession to Thank.",
+      "url": "https://247wallst.com/investing/etf/2026/12/15/this-etf-is-crushing-the-sp-500-by-nearly-5x-in-2026-dividend-investors-have-wall-streets-ai-obsession-to-thank/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "This Mortgage Bond ETF Yields Over 4% and Pays Monthly but Income Isn’t the Whole Story",
+      "url": "https://247wallst.com/investing/2026/12/15/this-mortgage-bond-etf-yields-over-4-and-pays-monthly-but-income-isnt-the-whole-story/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "Warren Buffett First Bought Bank of America Stock in 2007. $5,000 Invested Then Is Now Worth This Much.",
+      "url": "https://247wallst.com/investing/2026/12/15/warren-buffett-first-bought-bank-of-america-stock-in-2007-5000-invested-then-is-now-worth-this/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "WSJ Says Retirees Are 60% in Stocks. It’s Really a Handful of Tech Giants, and 4 of Them Are in Bear Markets",
+      "url": "https://247wallst.com/investing/2026/12/15/wsj-says-retirees-are-60-in-stocks-its-really-a-handful-of-tech-giants-and-4-of-them-are-in-bear-markets/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "Choosing the right gold ETF: cost, liquidity, and structure compared",
+      "url": "https://finance.yahoo.com/markets/commodities/articles/choosing-gold-etf-cost-liquidity-210348502.html?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "What a Gold Dealer’s “Spread” Is, and Why It Decides Whether a Retiree Ever Breaks Even",
+      "url": "https://247wallst.com/personal-finance/2026/12/15/what-a-gold-dealers-spread-is-and-why-it-decides-whether-a-retiree-ever-breaks-even/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "Nvidia Just Introduced Buy Now, Pay Later to the AI Boom. That’s Not a Good Sign for Wall Street.",
+      "url": "https://247wallst.com/investing/2026/12/15/nvidia-just-introduced-buy-now-pay-later-to-the-ai-boom-thats-not-a-good-sign-for-wall-street/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "The WSJ Found a 55-Year-Old With 80% in Stocks. At 55 You Can Ride Out an AI Crash. At 63 You Can’t",
+      "url": "https://247wallst.com/investing/2026/12/15/the-wsj-found-a-55-year-old-with-80-in-stocks-at-55-you-can-ride-out-an-ai-crash-at-63-you-cant/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.TR",
+      "title": "From Games to Frictional Markets: How Experience Organization Governs the Transfer of Self-Discovered RL Rules",
+      "url": "https://arxiv.org/abs/2612.19051"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.TR",
+      "title": "Concentrated Liquidity Provision via Reinforcement Learning",
+      "url": "https://arxiv.org/abs/2608.19389"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.ST",
+      "title": "Are Extreme Price Spikes Recurrent? Raw Persistence and Characteristic-Based Explanations in Low-Priced Chinese A-Shares",
+      "url": "https://arxiv.org/abs/2612.19063"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.ST",
+      "title": "Corporate Bond Valuation with Machine Learning: Model Choice and Investment Performance",
+      "url": "https://arxiv.org/abs/2612.21541"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.ST",
+      "title": "QuantaAlpha: An Evolutionary Framework for LLM-Driven Alpha Mining",
+      "url": "https://arxiv.org/abs/2602.07085"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.ST",
+      "title": "The Price of Permission: Classification Uncertainty in Constrained Capital Markets",
+      "url": "https://arxiv.org/abs/2608.12634"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.ST",
+      "title": "Implementing Topological Data Analysis to Optimize Forecasting of Short-Horizon Volatility in High Frequency Cryptocurrency Markets",
+      "url": "https://arxiv.org/abs/2612.19077"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.ST",
+      "title": "Hyperbolic Geometry of Correlation",
+      "url": "https://arxiv.org/abs/2612.20289"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.RM",
+      "title": "HardMonotonicRiskNet: A Cross-Horizon Monotonically Constrained Expert System for Credit Risk Assessment",
+      "url": "https://arxiv.org/abs/2612.19173"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.RM",
+      "title": "From Predictive Evidence to Ethical Judgment: A Retrospective Audit of Automobile Insurance Models",
+      "url": "https://arxiv.org/abs/2612.20338"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.RM",
+      "title": "Systemic Risk Surveillance",
+      "url": "https://arxiv.org/abs/2601.08598"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.RM",
+      "title": "Liquidity Commitments and Strategic Settlement in Financial Networks",
+      "url": "https://arxiv.org/abs/2612.19120"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.PM",
+      "title": "Multi-Period Portfolio Optimization via Spatio-Temporal Graph Attention Networks for Tactical Wealth Accumulation",
+      "url": "https://arxiv.org/abs/2612.19974"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.TR",
+      "title": "The Missing Response Rule: How AI Informed Traders Misjudge Their Own Price Impact",
+      "url": "https://arxiv.org/abs/2612.19340"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.TR",
+      "title": "Passive-Action Residual Flow Matching for Agent-Responsive Limit Order Book Simulation",
+      "url": "https://arxiv.org/abs/2612.19711"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.TR",
+      "title": "Reinforcement Learning in Queue-Reactive Models: Application to Optimal Execution",
+      "url": "https://arxiv.org/abs/2511.15262"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Quantocracy",
+      "title": "Recent Quant Links from Quantocracy as of 12/14/2026",
+      "url": "https://quantocracy.com/recent-quant-links-from-quantocracy-as-of-12142026/"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.ST",
+      "title": "Sorting, Not Calibration: A Price-Blind Comparison of Language Models and Prediction Markets",
+      "url": "https://arxiv.org/abs/2612.19068"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.ST",
+      "title": "The CDS-Bond Basis in Mature Markets and Implications for Russia",
+      "url": "https://arxiv.org/abs/2612.20291"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.RM",
+      "title": "Optimal Insurance with Background Risk under Monotone Mean-Variance Preferences",
+      "url": "https://arxiv.org/abs/2612.21517"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "arXiv q-fin.RM",
+      "title": "Optimal Risk Sharing Without Preference Convexity: An Aggregate Convexity Approach",
+      "url": "https://arxiv.org/abs/2509.08832"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Bogleheads.org Forum (comments/replies 175; views 169173)",
+      "title": "US Chapters • \"Pre-Retirement/Early Retirement\" Life Stage Virtual Chapter \"Master Thread\"",
+      "url": "https://www.bogleheads.org/forum/viewtopic.php?p=8920016#p8920016"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "A Wealth of Common Sense",
+      "title": "Where Have All the Recessions Gone?",
+      "url": "https://awealthofcommonsense.com/2026/12/where-have-all-the-recessions-gone"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "ETF Trends",
+      "title": "Powering the AI Buildout: How Energy Complements Concentrated Tech Portfolios",
+      "url": "https://www.etftrends.com/equity-etf-content-hub/powering-ai-buildout-energy-complements-concentrated-tech-portfolios"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "ETF Trends",
+      "title": "Valuations Resetting as Tailwinds Build for This Defense Tech ETF",
+      "url": "https://www.etftrends.com/thematic-investing-content-hub/valuations-resetting-tailwinds-build-defense-tech-etf-drnz"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "ETF Trends",
+      "title": "BNY Debuts Active Small-Cap & International ETFs",
+      "url": "https://www.etftrends.com/portfolio-strategies-content-hub/bny-debuts-active-small-cap-international-etfs"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "ETF Trends",
+      "title": "Beyond the Mega-Caps: State Street’s 2027 Playbook as AI Spending and Rate Risks Collide",
+      "url": "https://www.etftrends.com/sector-investing-content-hub/beyond-mega-caps-state-streets-2027-playbook-ai-spending-rate-risks-collide"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "ETF Trends",
+      "title": "Options ETFs Are Hot. Have They Delivered This Year for Investors?",
+      "url": "https://www.etftrends.com/future-etfs-content-hub/options-etfs-hot-delivered-for-investors"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "ETF Trends",
+      "title": "Using ETFs as a Sentiment Barometer: Todd Sohn",
+      "url": "https://www.etftrends.com/equity-etf-content-hub/using-etfs-sentiment-barometer-todd-sohn"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "ETF Trends",
+      "title": "Nuclear Energy Outlook 2027: Building Momentum",
+      "url": "https://www.etftrends.com/nuclear-energy-content-hub/nuclear-energy-outlook-2027-building-momentum"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "UGA For 2027: A Downgrade To A Hold Because There Is No 'Trade' Rating",
+      "url": "https://seekingalpha.com/article/4977760-uga-for-2027-a-downgrade-to-a-hold-because-there-is-no-trade-rating"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "EWA: Better To Focus On Cheaper And Recession Resistant Select Australian Equities",
+      "url": "https://seekingalpha.com/article/4977744-ewa-better-to-focus-on-cheaper-and-recession-resistant-select-australian-equities"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "SPYG: Growth And Value Are Difficult To Separate, Why That's Bullish (Rating Upgrade)",
+      "url": "https://seekingalpha.com/article/4977738-spyg-growth-and-value-are-difficult-to-separate-why-thats-bullish-upgrade"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "FDIS: Consumer Discretionary Sector Dashboard For December",
+      "url": "https://seekingalpha.com/article/4977724-fdis-consumer-discretionary-sector-dashboard-for-december"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "RNIN: Strong SMID Strategy Worth Shortlisting, Hold Maintained",
+      "url": "https://seekingalpha.com/article/4977718-rnin-strong-smid-strategy-worth-shortlisting-hold-maintained"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "DIVO: A Dividend Income Fund Investors Should Consider",
+      "url": "https://seekingalpha.com/article/4977708-divo-a-dividend-income-fund-investors-should-consider"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "Upgrading PGX To A Hold, The First Time That I Haven't Rated A Preferred Share ETF As A Sell",
+      "url": "https://seekingalpha.com/article/4977693-upgrading-pgx-to-a-hold-the-first-time-that-i-havent-rated-a-preferred-share-etf-as-a-sell"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "BGT: Let Higher Rates Work For You (Rating Upgrade)",
+      "url": "https://seekingalpha.com/article/4977674-bgt-let-higher-rates-work-for-you-rating-upgrade"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "XOVR: Held Up Through The Nvidia Sell-Off, Positioned For The AI Rebound (Rating Upgrade)",
+      "url": "https://seekingalpha.com/article/4977666-xovr-held-up-through-the-nvidia-sell-off-positioned-for-the-ai-rebound"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "AMZA: MLPs Are Off The Highs, But Still Posting Alpha Into 2027",
+      "url": "https://seekingalpha.com/article/4977647-amza-mlps-are-off-the-highs-but-still-posting-alpha-into-2027"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "BGX: Potentially Becoming A Term CEF, Implications For Investors (Rating Upgrade)",
+      "url": "https://seekingalpha.com/article/4977632-bgx-potentially-becoming-a-term-cef-implications-for-investors"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "FYEE: Small Changes Make A Big Impact",
+      "url": "https://seekingalpha.com/article/4977591-fyee-small-changes-make-a-big-impact"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "JPC: The Fed Is Hurting Weak Borrowers, The Fund Owns The Strong Ones",
+      "url": "https://seekingalpha.com/article/4977579-jpc-fed-hurting-weak-borrowers-fund-owns-strong-ones"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "When AI Cools, ADX Pays Twice (Rating Downgrade)",
+      "url": "https://seekingalpha.com/article/4977577-when-ai-cools-adx-pays-twice"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "ROCQ Vs. QDTE: A Choice Between Weekly Income Or Income That Lasts",
+      "url": "https://seekingalpha.com/article/4977576-rocq-vs-qdte-a-choice-between-weekly-income-or-income-that-lasts"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "XT: Exciting Opportunities Ahead, But Few That Are Undiscovered",
+      "url": "https://seekingalpha.com/article/4977573-xt-exciting-opportunities-ahead-but-few-that-are-undiscovered"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Seeking Alpha ETFs",
+      "title": "QDPL: Collect 4x The S&P 500's Yield While The Market Misreads The AI Buildout",
+      "url": "https://seekingalpha.com/article/4977558-qdpl-collect-4x-the-s-and-p-500s-yield-while-the-market-misreads-the-ai-buildout"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "Jim Cramer Has a Blunt Message for Buy-and-Hold Investors: ‘It’s Just Lazy’",
+      "url": "https://247wallst.com/investing/2026/12/14/jim-cramer-has-a-blunt-message-for-buy-and-hold-investors-its-just-lazy"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "HKEX News Releases",
+      "title": "香港交易所將於2027年3月推出港元兌人民幣（香港）期貨",
+      "url": "https://www.hkex.com.hk/News/News-Release/2026/2612142news"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Bogleheads.org Forum (comments/replies 5; views 160)",
+      "title": "Investing - Theory, News & General • Year-to-date Qualified & Non-Qualified Dividends",
+      "url": "https://www.bogleheads.org/forum/viewtopic.php?p=8919219"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Bogleheads.org Forum (comments/replies 3; views 145)",
+      "title": "Personal Investments • TLH pairs: (VTSAX, VFIAX) vs. (VTSAX, ITOT)",
+      "url": "https://www.bogleheads.org/forum/viewtopic.php?p=8919147"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Bogleheads.org Forum (comments/replies 3; views 214)",
+      "title": "Investing - Theory, News & General • Managing a legacy slice-and-dice portfolio in retirement",
+      "url": "https://www.bogleheads.org/forum/viewtopic.php?p=8919104"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Bogleheads.org Forum (comments/replies 9; views 456)",
+      "title": "Personal Investments • Managed futures",
+      "url": "https://www.bogleheads.org/forum/viewtopic.php?p=8918852"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Return Stacked（博客）",
+      "title": "Buffers and Defined Outcome: A Stack by Another Name",
+      "url": "https://www.returnstacked.com/a-stack-by-another-name/"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Of Dollars And Data（博客）",
+      "title": "My Favorite Investment Writing of 2026",
+      "url": "https://ofdollarsanddata.com/my-favorite-investment-writing-of-2026/"
+    },
+    {
+      "sent_date": "2026-12-16",
+      "source": "Morningstar The Long View（播客页面）",
+      "title": "Jody Jonsson: The CEO Red Flags I Watch For",
+      "url": "https://www.morningstar.com/podcasts/the-long-view/jody-jonsson-ceo-red-flags-i-watch"
     }
   ]
 }
