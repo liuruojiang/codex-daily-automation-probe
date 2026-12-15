@@ -279,7 +279,7 @@ class StageResume:
             process = json.loads(path.read_bytes())
             if (not isinstance(process, dict) or type(process.get('exit_code')) is not int
                     or process['exit_code'] <= 0 or process.get('completion_unconfirmed', False) is not False):
-                raise ValueError('Scoped stage already succeeded or has unknown completion without a receipt')
+                raise ValueError('Missing completion receipt. Check for the original successful scoped stage: ' + label)
             self._check_process(attempt, process, command)
 
     def _location(self, path):
@@ -399,13 +399,13 @@ def formal_objects(consumer, target):
     for name, expected in files.items():
         path = (root / name).resolve()
         if not path.is_relative_to(root) or not path.is_file():
-            raise ValueError('Native successful-stage closure changed: ' + name)
+            raise ValueError('Successful scoped stage output changed: ' + name)
         raw=path.read_bytes()
         # Native manifests normalize text line endings; original issuer/ST
         # evidence remains byte-bound. Reuse receipts below still bind raw bytes.
         actual=sha(raw) if name.startswith('data/st_notice_evidence/') else sha(raw.replace(b'\r\n',b'\n'))
         if actual!=expected:
-            raise ValueError('Native successful-stage closure changed: ' + name)
+            raise ValueError('Successful scoped stage output changed: ' + name)
         paths.append(path)
     return paths
 
