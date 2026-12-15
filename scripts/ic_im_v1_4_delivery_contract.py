@@ -259,6 +259,9 @@ def validate_fear_clock(signal: dict[str, Any], day: date, mode: str) -> None:
     if day >= date(2026, 12, 2) and not flexible_source(signal):
         raise ValueError("网格需要信号日对应的百分位来源证据")
     if flexible_source(signal):
+        if (day >= date(2026, 12, 15) and signal.get("fear_fallback_applied") is True
+                and (mode != "realtime" or signal.get("market_date") != day.isoformat())):
+            raise ValueError("Previous-session sentiment is restricted to the matching intraday report")
         validate_source_evidence(signal)
         return
     if day < date(2026, 10, 14):
@@ -319,6 +322,9 @@ def validate_report_clock(payload: dict[str, Any], day: date) -> None:
 
 def validate_fear_fallback(signal: dict[str, Any], day: date, mode: str) -> None:
     if flexible_source(signal):
+        if (day >= date(2026, 12, 15) and signal.get("fear_fallback_applied") is True
+                and (mode != "realtime" or signal.get("market_date") != day.isoformat())):
+            raise ValueError("Previous-session sentiment is restricted to the matching intraday report")
         validate_source_evidence(signal)
         return
     """Independent source/date/time boundary for the explicitly approved carry."""
@@ -579,7 +585,14 @@ def validate_source_evidence(signal: dict[str, Any], *, validation_clock: dateti
         # overnight source against the grid's actual morning decision time.
         signal = {**signal, "signal_generated_at": signal["grid_decision_recorded_at"],
                   "signal_generation_timing": "retrospective_replay"}
-    if day >= date(2026, 12, 2) and (
+    intraday_carry = (
+        day >= date(2026, 12, 15) and signal.get("close_confirmed") is False
+        and signal.get("fear_fallback_applied") is True
+        and signal.get("fear_data_status") == INTRADAY_FALLBACK_STATUS
+        and signal.get("fear_greed_index") is not None
+        and signal.get("fear_fallback_reason") == "same_day_not_published"
+    )
+    if day >= date(2026, 12, 2) and not intraday_carry and (
         signal.get("fear_fallback_applied") is not False
         or signal.get("fear_data_status") in {CLOSE_FALLBACK_STATUS, INTRADAY_FALLBACK_STATUS}
         or (signal.get("fear_greed_index") is not None and signal.get("fear_data_date") != day.isoformat())
@@ -673,6 +686,14 @@ def validate_source_evidence(signal: dict[str, Any], *, validation_clock: dateti
                 or status != (CLOSE_FALLBACK_STATUS if signal.get("close_confirmed") else INTRADAY_FALLBACK_STATUS)
                 or signal.get("fear_fallback_reason") not in {"same_day_not_published", "same_day_not_close_confirmed"}):
             raise RuntimeError("恐贪只允许严格上一实际交易日值")
+        if intraday_carry and (
+                stamps["fear_fetch_started_at"].date() != day
+                or (generated is not None and (generated.date() != day or generated.time() >= time(15)))
+                or quality not in {"matched", "single_source"}
+                or signal.get("fear_latest_available_date") != prior.isoformat()
+                or ("csv" in available and csv_day != prior)
+                or ("page" in available and signal.get("fear_page_data_date") != prior.isoformat())):
+            raise RuntimeError("盘中沿用须在当日收盘前取得一致的上一交易日证据")
         today_observed = ("csv" in available and (day.isoformat() in observations or csv_day == day)) or (
             "page" in available and signal.get("fear_page_data_date") == day.isoformat())
         if signal.get("fear_fallback_reason") == "same_day_not_published" and today_observed:
