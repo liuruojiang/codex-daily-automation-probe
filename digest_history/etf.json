@@ -16637,6 +16637,246 @@
       "source": "Morningstar The Long View（播客页面）",
       "title": "Jody Jonsson: The CEO Red Flags I Watch For",
       "url": "https://www.morningstar.com/podcasts/the-long-view/jody-jonsson-ceo-red-flags-i-watch"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "Energy ETF holdings and concentration: XLE and VDE compared after the selloff",
+      "url": "https://finance.yahoo.com/energy/articles/energy-etf-holdings-concentration-xle-210657119.html?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "The Dow and Nasdaq Have Now Wiped Out All of Their 2026 Gains",
+      "url": "https://247wallst.com/investing/2026/12/16/the-dow-and-nasdaq-have-now-wiped-out-all-of-their-2026-gains/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "Health Care Made 6 Of Every 10 New Jobs. Is The Job Market Weaker Than It Looks?",
+      "url": "https://www.trefis.com/stock/spy/articles/631216/health-care-made-6-of-every-10-new-jobs-is-the-job-market-weaker-than-it-looks/2026-12-16?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "A Wealth of Common Sense",
+      "title": "Animal Spirits: The Fed Just Might Crash the Stock Market",
+      "url": "https://awealthofcommonsense.com/2026/12/animal-spirits-the-fed-just-might-crash-the-stock-market/"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "The “Safe” VYM Dividend Fund Retirees Love Has 6% of Its Money in One Chip Stock That’s Already Fallen 27%",
+      "url": "https://247wallst.com/investing/2026/12/16/the-safe-vym-dividend-fund-retirees-love-has-6-of-its-money-in-one-chip-stock-thats-already-fallen-27/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "Your Target-Date Fund Gets Safer at 65. As the WSJ Reports, Your Brokerage Account Got Riskier Without You Touching It",
+      "url": "https://247wallst.com/investing/2026/12/16/your-target-date-fund-gets-safer-at-65-as-the-wsj-reports-your-brokerage-account-got-riskier-without-you-touching-it/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "If a Bear Market Comes, These Telecom Dividend Stocks Are the Safe Place to Be",
+      "url": "https://247wallst.com/investing/2026/12/16/if-a-bear-market-comes-these-telecom-dividend-stocks-are-the-safe-place-to-be/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "56% of Fund Managers Now Expect Big Tech to Cut AI Spending",
+      "url": "https://247wallst.com/investing/2026/12/16/56-of-fund-managers-now-expect-big-tech-to-cut-ai-spending/?.tsrc=rss"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Quantpedia",
+      "title": "Timing Volatility with RSI – A Potential Crisis Hedge for Equities",
+      "url": "https://quantpedia.com/timing-volatility-with-rsi-a-potential-crisis-hedge-for-equities/"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.TR",
+      "title": "PEG-Bench: Auditing Predictive Rankings Against Post-Cost Performance",
+      "url": "https://arxiv.org/abs/2612.23048"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.TR",
+      "title": "Same Market, Different Pixels: Can Invariance Training Repair Financial Vision Models?",
+      "url": "https://arxiv.org/abs/2612.22999"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.ST",
+      "title": "Lead-Lag Origination for Prioritizing Financial KOL Narratives",
+      "url": "https://arxiv.org/abs/2612.23036"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.ST",
+      "title": "Decoupling Calibration, Cross-Sectional Ranking, and Execution in Financial News Models",
+      "url": "https://arxiv.org/abs/2612.23047"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.ST",
+      "title": "Adaptive Regime-Aware Stock Price Prediction Using Autoencoder-Gated Dual Node Transformers with Reinforcement Learning Control",
+      "url": "https://arxiv.org/abs/2603.19136"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.RM",
+      "title": "Pareto Optimality for Distortion Risk Measures Beyond Risk Aversion",
+      "url": "https://arxiv.org/abs/2612.25119"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.RM",
+      "title": "Bayesian Computation and Monte Carlo Evaluation of Hysteretic Threshold Conditional Autoregressive Range Models",
+      "url": "https://arxiv.org/abs/2612.23520"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.PM",
+      "title": "LEXICON: Making Factors Talk with Language-Grounded Anchors in Stock Return Prediction",
+      "url": "https://arxiv.org/abs/2612.23417"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.TR",
+      "title": "Modeling and optimization of financial networks mediated by a Central Counterparty using delay differential equations",
+      "url": "https://arxiv.org/abs/2612.22985"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.TR",
+      "title": "When Fabricated Risk Histories Alter LLM Trading Decisions",
+      "url": "https://arxiv.org/abs/2612.22990"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.TR",
+      "title": "Completed Price Tapes Reduce Decision Complexity in AMM Execution",
+      "url": "https://arxiv.org/abs/2612.23034"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.RM",
+      "title": "Optimal insurance design with expectiles and heterogeneous beliefs",
+      "url": "https://arxiv.org/abs/2612.23867"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.PM",
+      "title": "Can a Fund Deliver a Forecast?",
+      "url": "https://arxiv.org/abs/2612.23261"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Bogleheads.org Forum (comments/replies 49; views 2890)",
+      "title": "Personal Investments • dividends and capital gains",
+      "url": "https://www.bogleheads.org/forum/viewtopic.php?p=8920711#p8920711"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Bogleheads.org Forum (comments/replies 35; views 1806)",
+      "title": "Personal Investments • Switching from Target date fund to all equities now with market down",
+      "url": "https://www.bogleheads.org/forum/viewtopic.php?p=8920721#p8920721"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Bogleheads.org Forum (comments/replies 20; views 2436)",
+      "title": "Personal Investments • Monarch Plus",
+      "url": "https://www.bogleheads.org/forum/viewtopic.php?p=8920720#p8920720"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "arXiv q-fin.TR",
+      "title": "Probabilistic mid-price forecasting with relative order book representations",
+      "url": "https://arxiv.org/abs/2612.21695"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "ETF Trends",
+      "title": "Will International Equities Deliver in 2027? What to Watch",
+      "url": "https://www.etftrends.com/core-strategies-content-hub/international-equities-deliver-2027-watch"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "ETF Trends",
+      "title": "Counterpunch Concentration With a Fundamental Approach",
+      "url": "https://www.etftrends.com/smart-beta-content-hub/counterpunch-concentration-fundamental-approach"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "ETF Trends",
+      "title": "Understanding the State of Play for the Uranium Industry",
+      "url": "https://www.etftrends.com/gold-silver-investing-content-hub/state-play-uranium-industry"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "ETF Trends",
+      "title": "India an Intriguing EM Idea for 2027",
+      "url": "https://www.etftrends.com/model-portfolio-content-hub/india-intriguing-em-idea-2027"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "ETF Trends",
+      "title": "Check Bond Lists Twice to Make Sure Munis Are There",
+      "url": "https://www.etftrends.com/etf-building-blocks-content-hub/check-bond-lists-twice-ensure-munis-there"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "ETF Trends",
+      "title": "How Puts Helped This Derivative Income ETF Spike in Its First Year",
+      "url": "https://www.etftrends.com/active-etf-content-hub/puts-helped-derivative-income-etf-tput-spike-first-year"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "ETF Trends",
+      "title": "Target Maturity ETFs Are Evolving; So Are Their Benchmarks",
+      "url": "https://www.etftrends.com/fixed-income-content-hub/target-maturity-etfs-evolving-their-benchmarks"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Seeking Alpha ETFs",
+      "title": "DIV: Real Estate A Sneaky Winner, Improved Valuation In A Defensive Market (Upgrade)",
+      "url": "https://seekingalpha.com/article/4978106-div-real-estate-a-sneaky-winner-improved-valuation-in-a-defensive-market-upgrade"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Seeking Alpha ETFs",
+      "title": "Treasury Bond Diversification In This High Risk Environment",
+      "url": "https://seekingalpha.com/article/4978087-treasury-bond-diversification-in-this-high-risk-environment"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Seeking Alpha ETFs",
+      "title": "The S&P Global 500 Index: A Focused Approach To Global Equity Exposure",
+      "url": "https://seekingalpha.com/article/4977883-sp-global-500-index-focused-approach-to-global-equity-exposure"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "The S&P 500 Fell 1.1% Monday. Here’s What That Cost a Retiree With $500,000 in an Index Fund",
+      "url": "https://247wallst.com/investing/etf/2026/12/15/the-sp-500-fell-1-1-monday-heres-what-that-cost-a-retiree-with-500000-in-an-index-fund"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Yahoo Finance ETF Headlines",
+      "title": "Which 3 ETFs Change How Much UnitedHealth You Really Own?",
+      "url": "https://finance.yahoo.com/markets/stocks/articles/3-etfs-change-much-unitedhealth-210824859.html"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "HKEX Market Communications",
+      "title": "香港交易所與金管局推出衍生產品收市後交易時段數碼支付方案",
+      "url": "https://www.hkex.com.hk/News/Market-Communications/2026/2612152news"
+    },
+    {
+      "sent_date": "2026-12-17",
+      "source": "Alpha Architect（博客）",
+      "title": "We Made a 33-Minute Factor Investing Mini-Documentary",
+      "url": "https://alphaarchitect.com/factor-investing-mini-documentary/"
     }
   ]
 }
