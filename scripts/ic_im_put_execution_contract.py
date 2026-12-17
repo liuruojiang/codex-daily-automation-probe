@@ -97,6 +97,17 @@ def _plan(product: str, plan: Any, kind: str, day: date, is_session, adjacent_se
                                              security_id=plan.get("old_security_id"), kind="option")))
     else:
         raise ValueError("unknown Put opening event kind")
+    import ic_im_option_maintenance_notice as maintenance
+    cap_needed = (kind == "short_put" and product == "IM" and action == "ENTER_SHORT_PUT"
+                  and signal >= maintenance.MONTHLY_FROM and qty > new_qty
+                  and maintenance._valid_maintenance_day(signal, is_session))
+    if cap_needed:
+        if _number(plan.get("monthly_cap_open_qty"), "monthly seller cap") != new_qty:
+            raise ValueError("monthly seller cap does not match opening short-Put quantity")
+        expected.add(_identity(product, dict(contract=previous.get("post_core_put_contract"),
+                                             security_id=None, kind="option")))
+    elif "monthly_cap_open_qty" in plan:
+        raise ValueError("unexpected monthly seller cap")
     quotes = plan.get("required_quotes")
     if not isinstance(quotes, list) or not quotes:
         raise ValueError("opening plan lacks required quote identities")
