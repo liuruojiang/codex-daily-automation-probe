@@ -34,7 +34,7 @@ def contract_terms(contract):
 
 def monthly_candidate(signal):
     """A dated ordinary monthly preview is separate from a lifecycle 3x plan."""
-    return not signal.get('monthly_put_locked') and signal.get('close_confirmed') is False and bool(maintenance_notice.reminder(
+    return not signal.get('monthly_put_locked') and signal.get('close_confirmed') is False and bool(signal.get('monthly_put_reference') or maintenance_notice.reminder(
         signal.get('product'), signal, is_session=delivery_contract.is_session))
 
 

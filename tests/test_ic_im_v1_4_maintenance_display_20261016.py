@@ -1,5 +1,6 @@
 """Real saved monthly maintenance result plus clearly marked synthetic guards."""
 from copy import deepcopy
+import pytest
 import hashlib
 import json
 from pathlib import Path
@@ -96,3 +97,56 @@ def test_deferred_monthly_reference_actual_report_both_formats(monkeypatch):
         assert item["signals"]["IM"]["core_put_target_contract"] in text
         assert text.count("2026-10-19 收盘执行") >= 2
         assert "自行判断" not in text and "当天收盘完成换仓" not in text
+
+    item["signals"]["IC"]["monthly_put_reference"]["core"]["qty"] += 1
+    with pytest.raises(ValueError, match="选约目标"):
+        digest.build_success(item, "", "")
+    with pytest.raises(ValueError, match="选约目标"):
+        digest.build_success_html(item, "")
+
+
+def test_monthly_execution_holiday_and_bad_snapshot():
+    from datetime import date
+    import ic_im_option_maintenance_notice as notice
+    holiday = {date(2026, 12, 18), date(2026, 12, 22)}
+    session = lambda day: day.weekday() < 5 and day not in holiday
+    ordinary = dict(market_date="2026-12-25", option_monthly_reset_execution_date="2026-12-25", close_confirmed=False)
+    assert not notice.reminder("IC", ordinary, is_session=session)
+    notice.validate_monthly("IC", ordinary, session)
+    core = dict(contract="MO2703-P-5600", security_id=None, qty=1.)
+    legs = dict(core=core, momentum=dict(contract=None, security_id=None, qty=0.))
+    plan = dict(revision="monthly_put_next_close_20261218_v1", decision="2026-12-21",
+                product="IM", execution="2026-12-23", old=legs, new=legs)
+    row = dict(contract=core["contract"], security_id=None, source="fixture", close=400., day=plan["execution"])
+    event = dict(phase="close", plan=plan, prices=[row])
+    signal = dict(market_date=plan["execution"], close_confirmed=True, monthly_put_close_event=event)
+    notice.validate_monthly("IM", signal, session)
+    assert "合约和数量未变" in notice.reminder("IM", signal, is_session=session)
+    for bad in [None, dict(event, phase="open"), dict(event, prices=[]), dict(event, prices=[row,row]),
+                dict(event, prices=[dict(row, close=0)]), dict(event, prices=[dict(row, day=plan["decision"])]),
+                dict(event, plan=dict(plan, execution="2026-12-25")), dict(event, plan=dict(plan, decision="2026-12-18"))]:
+        changed = dict(signal, monthly_put_close_event=bad)
+        with pytest.raises(ValueError):
+            notice.validate_monthly("IM", changed, session)
+        assert "模型换仓" not in notice.reminder("IM", changed, is_session=session)
+    with pytest.raises(ValueError):
+        notice.validate_monthly("IM", dict(market_date=plan["decision"], close_confirmed=False,
+                                            next_trade_date=plan["execution"], monthly_put_plan=plan), session)
+
+
+def test_monthly_short_open_requires_old_hedge_quote():
+    from datetime import date
+    from ic_im_put_execution_contract import REVISION, _plan
+    import ic_im_v1_4_delivery_contract as contract
+    quotes = [dict(contract=code, security_id=None, kind=kind)
+              for code, kind in [("IM2703", "future"), ("MO2703-P-5500", "option"), ("MO2703-P-5600", "option")]]
+    plan = dict(product="IM", action="ENTER_SHORT_PUT", new_contract=quotes[1]["contract"], new_qty=1.,
+                core_eod_contract="IM2703", signal_premium=100., execution_revision=REVISION,
+                signal_day="2026-12-18", execution_day="2026-12-21", required_quotes=quotes,
+                previous_anchor=dict(v14_route_state="future", verified_core_put_qty_normalized=1.5,
+                                     post_core_put_contract=quotes[2]["contract"]), monthly_cap_open_qty=1.)
+    check = lambda data: _plan("IM", data, "short_put", date(2026,12,18), contract.is_session, contract.adjacent_session)
+    check(plan)
+    for changed in [dict(plan, required_quotes=quotes[:2]), dict(plan, monthly_cap_open_qty=1.5)]:
+        with pytest.raises(ValueError):
+            check(changed)
