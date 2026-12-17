@@ -34,7 +34,7 @@ def contract_terms(contract):
 
 def monthly_candidate(signal):
     """A dated ordinary monthly preview is separate from a lifecycle 3x plan."""
-    return signal.get('close_confirmed') is False and bool(maintenance_notice.reminder(
+    return not signal.get('monthly_put_locked') and signal.get('close_confirmed') is False and bool(maintenance_notice.reminder(
         signal.get('product'), signal, is_session=delivery_contract.is_session))
 
 
@@ -51,6 +51,8 @@ def ic_contract(signal, when, leg):
     if leg == 'core':
         if when == 'current':
             return signal.get('v14_core_put_current_contract')
+        if signal.get('monthly_put_reference'):
+            return signal['monthly_put_reference']['core']['contract']
         if monthly_candidate(signal):
             return signal.get('put_target_contract')
         return signal.get('v14_core_put_contract') or signal.get('put_target_contract')
@@ -88,7 +90,7 @@ def evidence(product, signal):
         tables[1] = ('当前与分时点研究目标规范化数量',
             ['袖', f"当前（账本来源{s.get('state_anchor_day', 'N/A')}）期货 / Put",
              f"期货：下一交易日{s.get('next_trade_date', 'N/A')}研究目标",
-             f"Put：{s.get('market_date', 'N/A')}收盘维护候选（盘尾复核）"],
+             "Put：盘中参考，收盘锁定" if s.get("monthly_put_reference") else f"Put：{s.get('market_date', 'N/A')}收盘维护候选（盘尾复核）"],
             [[names[leg], tables[1][2][i][1],
               value(s.get(f'{leg}_units_target') if leg in ('core', 'momentum') else s.get('grid_target') if leg == 'grid' else s.get('total_units_target')),
               value(qty('target', leg))]

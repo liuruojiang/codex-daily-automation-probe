@@ -71,6 +71,7 @@ def _calendar_trace_uses(product, signal):
     covered(signal.get('next_trade_date'), 'next session')
     contract(signal.get('core_target'), 'core target')
     target_day = (signal.get('market_date') if signal.get('option_monthly_reset_due')
+                  and str(signal.get('market_date'))[:10] < '2026-12-18'
                   else signal.get('next_trade_date', signal.get('market_date')))
     shared_qty = (signal.get('put_target_momentum_qty') if signal.get('v14_core_put_contract')
                   and signal.get('v14_core_put_contract') != signal.get('put_target_contract')

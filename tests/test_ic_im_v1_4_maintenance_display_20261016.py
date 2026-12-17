@@ -75,3 +75,24 @@ def test_saved_oct09_render_hashes_unchanged():
     actual = {k: hashlib.sha256(v.encode('utf-8')).hexdigest()
               for k, v in dict(subject=subject, plain=plain, html=html).items()}
     assert actual == provenance['oct09_render_sha256_before_patch']
+
+
+def test_deferred_monthly_reference_actual_report_both_formats(monkeypatch):
+    from datetime import date
+    import ic_im_option_maintenance_notice as notice
+    monkeypatch.setattr(notice, "MONTHLY_FROM", date(2026, 10, 16))
+    item = real_result()
+    for product, signal in item["signals"].items():
+        signal["monthly_put_reference"] = {leg: dict(
+            qty=signal[f"put_target_{leg}_qty" if product == "IC" else f"{leg}_put_target_qty_normalized"],
+            contract=signal["put_target_contract" if product == "IC" else f"{leg}_put_target_contract"],
+            security_id=signal.get("put_target_security_id") if product == "IC" else None)
+            for leg in ("core", "momentum")}
+    subject, plain, _ = digest.build_success(item, "", "")
+    html = digest.build_success_html(item, "")
+    for text in (plain, html):
+        assert text.count("盘中参考换仓合约（未锁定）") == 2
+        assert "510500P2612M06500" in text
+        assert item["signals"]["IM"]["core_put_target_contract"] in text
+        assert text.count("2026-10-19 收盘执行") >= 2
+        assert "自行判断" not in text and "当天收盘完成换仓" not in text
