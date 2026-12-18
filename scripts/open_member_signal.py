@@ -255,7 +255,7 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
         level = member_level(quotes, symbols, cp["as_of_date"], float(history.microcap.iloc[-1]), day, mode, now, previous_raw)
         level,period,turn,marks,opening=process(cp,period,symbols,day,sessions,quotes,
             float(history.microcap.iloc[-1]),level,mode,out,turn,opening_packet=opening_packet,
-            historical=historical)
+            historical=historical,checkpoint_hash=result["checkpoint_sha256"])
         if verify_risk and not historical:
             risk=risk_snapshot([r["symbol"] for r in period["effective_members"]],day,out,datetime.now(BJ))
             result["member_risk"]=risk
@@ -266,6 +266,8 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
             if now.date()==datetime.now(BJ).date():result['generated_at']=datetime.now(BJ).isoformat()
             result["opening"]=opening
             result["effective_period"]=period
+            if opening.get("model_correction"):
+                result["warnings"].append("12月18日按模型修正换仓，依据17日正式名单及18日09:39留存的开盘价。原自动交接为 UNAVAILABLE，仅计模型收益，不代表实盘成交。")
             if opening.get("opening_action_reason") == "NO_OPEN_EVIDENCE":
                 result["warnings"].append("目标名单已确认，开盘行情凭证不足。原持有篮子继续估值，本次未发生开盘换手费用。")
             elif opening.get("opening_action_reason") == "NO_EXECUTABLE_PAIRS":

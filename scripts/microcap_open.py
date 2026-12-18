@@ -253,8 +253,34 @@ def settled_rotation(prior,target,quotes,available,day,mode,out,*,entry_marks=No
     mark={k:float(rows[k]['raw_close']) if k in rows else float(marks[k][3]) for k in after}
     return after,sells,buys,float(growth/100),mark
 
+# One approved model accounting correction. Never used as a pre-open receipt.
+MODEL_1218_SHA = "66de624a60d524bd4d29395132f72aeaaef3ffcfb334f7a53cb105585b28fcf3"
+
+
+def correction_1218(cp, checkpoint_hash, prior, receipt):
+    import gzip
+    check(receipt == "UNAVAILABLE" and os.environ.get("MODEL_20261218_AUTH") == "success",
+          "18 Dec model correction requires authenticated original UNAVAILABLE")
+    blob = os.environ.get("MODEL_20261218", "")
+    check(0 < len(blob) < 48000, "18 Dec model correction missing")
+    raw = gzip.decompress(base64.b64decode(blob, validate=True))
+    check(sha(raw) == MODEL_1218_SHA, "18 Dec model record changed")
+    record = json.loads(raw)
+    decision = record["decision"]
+    check(record["schema"] == "model_correction_20261218_v1"
+          and record["original_state"] == receipt
+          and checkpoint_hash == record["checkpoint_sha256"]
+          and cp["period"]["sha256"] == record["previous_period"]
+          and cp["as_of_date"] == decision["day"] == "2026-12-17"
+          and record["opening_session"] == decision["next_session"] == "2026-12-18"
+          and decision["prior"] == prior and decision["parent"] == fp(prior)
+          and decision["state"] == "READY" and decision["production"] is True
+          and fp(decision) == record["digest"], "18 Dec model origin mismatch")
+    return record
+
+
 def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *,
-            opening_packet=None, historical=False):
+            opening_packet=None, historical=False, checkpoint_hash=None):
     d=date.fromisoformat(day);last=date.fromisoformat(cp['as_of_date'])
     active=cp.get('handoff_mode')==MODE
     if not active:
@@ -289,6 +315,11 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
         if historical and a is None and not (negative_receipt and
                 (opening_packet == 'ABSENT' or last >= FIRST_SIGNAL)):
             raise ValueError('Historical opening needs the frozen receipt')
+        corrected = day == "2026-12-18" and checkpoint_hash is not None and (
+            checkpoint_hash == "dde3f5c245688bc4f78e6037e4510d629f1c99f5e1bf7e68d67b6de9bfc94b4c"
+            or bool(os.environ.get("MODEL_20261218_AUTH")))
+        if corrected:
+            a = correction_1218(cp, checkpoint_hash, prior, opening_packet)
         state = a['decision']['state'] if a else 'NO_RECEIPT'
         if not a and opening_packet == 'ABSENT' and last < FIRST_SIGNAL:
             state = 'CARRY'
@@ -329,9 +360,17 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
                         opening_evidence_issues=issues,
                         blocked_entries=sorted(set(target)-set(syms(members))),
                         retained_exits=sorted(set(syms(members))-set(target)))
+        if corrected:
+            check(not issues and not retain_reason and len(sells) == len(buys) == 9
+                  and syms(members) == target, "18 Dec model correction fill mismatch")
+            transition.update(preopen_receipt=opening_packet, model_correction=dict(
+                schema=a["schema"], sha256=MODEL_1218_SHA, original=a["original_state"],
+                original_as_of=a["original_as_of"], instance_sha256=a["original_sha256"],
+                selection_artifact=a["artifact"], selection_archive=a["archive"],
+                observed_at=a["opening_quotes"]["observed_at"], execution="model_only"))
         if retain_reason:
             transition["opening_action_reason"] = retain_reason
-        if archived_packet_sha256 is not None:
+        if archived_packet_sha256 is not None and not corrected:
             archive_field = "archived_signed_outcome_sha256" if a else "archived_signed_negative_sha256"
             transition[archive_field] = archived_packet_sha256
         future=next((str(x) for x in cal if x>=d and due(x,cal)),None)
@@ -340,7 +379,11 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
                next_rebalance_date=future,effective_members=members,target_members=roster(target) if state=='READY' else members,
                members_digest=transition['after'],transition=transition,rebalance_events=[],
                source_files={"previous_period":cp['period']['sha256']},source_manifest_sha256=fp(transition))
-        (out/'opening.json').write_bytes(encode(dict(packet=a,transition=transition)))
+        detail = dict(packet=a, transition=transition)
+        if corrected:
+            detail.update(packet=None, original_signed_state=opening_packet,
+                          archived_signed_negative_sha256=archived_packet_sha256)
+        (out/'opening.json').write_bytes(encode(detail))
     if due(d,cal):check(p.get("next_rebalance_date") in (None,day),"calendar mismatch")
     return level,p,turn,marks,transition
 

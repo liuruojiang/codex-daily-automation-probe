@@ -219,6 +219,8 @@ def saved_display(result, context):
             notes.append('持仓估值与名单资格分开。风险警示或待核代码：' + ','.join(risk['restricted'] + risk['unresolved']))
     event = fields.get('opening')
     if event:
+        if event.get("model_correction"):
+            notes.append("12月18日按模型修正换仓，依据17日正式名单及18日09:39留存的开盘价。原自动交接为 UNAVAILABLE，仅计模型收益，不代表实盘成交。")
         if event['state'] == 'CARRY':
             notes.append('已确认沿用决议，本期沿用原组合。')
         elif event['state'] == 'NO_RECEIPT':

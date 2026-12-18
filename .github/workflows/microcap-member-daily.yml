@@ -325,6 +325,7 @@ jobs:
           name: ${{ steps.gate.outputs.marker_name }}
           path: delivery-marker/run-url.txt
       - name: Verify authenticated opening receipt before collection
+        id: opening_auth
         if: (!inputs.cloud_prepare && inputs.external_schedule && steps.session.outputs.trading == 'true') || inputs.opening_packet != '' || inputs.opening_packets_by_session != ''
         env:
           OPENING_HANDOFF_KEY: ${{ secrets.MICROCAP_OPEN_HANDOFF_KEY }}
@@ -368,6 +369,7 @@ jobs:
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           cp=json.load(open('checkpoint/checkpoint.json'))
+          print("model_1218="+str(cp["as_of_date"] == "2026-12-17").lower())
           print('same_day='+str(cp['as_of_date']=='${{ steps.session.outputs.date }}').lower())
           PY
       - name: Preserve exact Microcap morning checkpoint readback
@@ -405,6 +407,9 @@ jobs:
       - name: Compute three member daily signals
         id: compute
         env:
+          # Restricted to the computation step after the regular signed handoff.
+          MODEL_20261218_AUTH: ${{ steps.opening_auth.outcome }}
+          MODEL_20261218: ${{ steps.opening_auth.outcome == 'success' && steps.previous.outputs.model_1218 == 'true' && secrets.MICROCAP_MODEL_20261218 || '' }}
           OPENING_PACKET: ${{ inputs.opening_packet }}
           OPENING_PACKETS_BY_SESSION: ${{ inputs.opening_packets_by_session }}
         if: >
