@@ -280,4 +280,14 @@ test("an identity conflict or a denied lookup cannot become dispatchable on retr
     assert.deepEqual(calls.map(c=>c[1]),["GET"]);
     assert.equal(records.has("claim-"+item.id),false);
   }
+  for(const temporary of [520,429,408]){
+    const {env,records,events,at}=fixture();
+    const calls=[];
+    records.set(item.id,{status:"complete",output:{id:item.id,definition,conclusion:"failure",dispatch:"not_sent",phase:"original_lookup",retryable:true}});
+    await at(2);
+    const request=send([temporary,runs(),runs(),{workflow_run_id:222},run,jobs(false),artifacts(watch)],calls);
+    const proof=await executeSlot(events.get("takeover-"+item.id),env,retrying,request,()=>stamp+2*minute);
+    assert.equal(proof.run_id,222);
+    assert.equal(calls.filter(c=>c[1]==="POST").length,1);
+  }
 });
