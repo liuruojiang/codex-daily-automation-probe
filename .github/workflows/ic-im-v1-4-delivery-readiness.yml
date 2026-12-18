@@ -351,7 +351,11 @@ jobs:
         run: exit 1
 
   cloud-intraday-entry:
-    if: github.event_name == 'workflow_dispatch' && (inputs.cloud_phase == 'prepare' || inputs.cloud_phase == 'intraday')
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'liuruojiang/codex-daily-automation-probe' &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.cloud_phase == 'prepare' || inputs.cloud_phase == 'intraday')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -410,6 +414,11 @@ jobs:
               print("run=true")
               print("session=" + day.isoformat())
               print("anchor=" + native._latest_completed_exchange_day(now_at_open).isoformat())
+              if phase == "intraday":
+                  import json
+                  anchors = {k: native.FROZEN[k]["gov10y"] for k in ("IC", "IM")}
+                  anchors["anchor"] = native.DATA_CUTOFF.isoformat()
+                  print("anchors=" + json.dumps(anchors))
               print("cutoff=" + now_at_open.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
           PY
       - name: Restore the exact official ledger available to morning preparation
@@ -424,6 +433,7 @@ jobs:
         env:
           SESSION: ${{ steps.slot.outputs.session }}
           ANCHOR: ${{ steps.slot.outputs.anchor }}
+          NATIVE_INTRADAY_ANCHORS: ${{ steps.slot.outputs.anchors }}
           LEDGER: ${{ steps.ledger.outputs.artifact_id }}
         run: |
           python -B automation/scripts/run_icim_intraday_cloud.py "$PHASE" --strategy strategy             --state-dir "$RUNNER_TEMP/icim-ledger" --out icim-cloud-entry             --session "$SESSION" --anchor "$ANCHOR" --ledger-artifact "$LEDGER"
@@ -442,6 +452,12 @@ jobs:
           import json
           from pathlib import Path
           report = json.loads(Path("icim-cloud-entry/cloud-entry.json").read_bytes())
+          import hashlib
+          inputs = report["auxiliary_inputs"]
+          note = Path("icim-cloud-entry/intraday-inputs.md").read_bytes()
+          if (inputs["report_sha256"] != report["report_sha256"]
+                  or hashlib.sha256(note).hexdigest() != inputs["note_sha256"]):
+              raise SystemExit("Intraday input disclosure does not match the report")
           if report["status"] != "verified":
               raise SystemExit("Incomplete intraday products remain open in the native report receipt")
           PY

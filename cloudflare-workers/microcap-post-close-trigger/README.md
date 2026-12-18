@@ -127,3 +127,28 @@ clock tick. A grace interval allows the prior dispatcher to finish before lookup
 A date-only title is restricted to a single time and a dated dispatch key.
 An app-backed target uses a dedicated single-repository installation held only
 on the primary worker. Never put private task entries in this repository.
+
+### Reading recovery evidence
+
+Use the original task ID and UTC millisecond stamp across both clocks. A
+`complete` status records the end of an instance. Inspect its payload too.
+
+* Only an explicit `not_sent` result from a temporary pre-dispatch read,
+  with the original definition hash, permits one `takeover-` instance.
+  It checks the owner and GitHub again within the original nine-minute
+  window. The atomic `claim-` reservation has one ID across both senders.
+  It does not prove GitHub accepted a request. Never delete or restart it.
+* An errored original can start only a `review-` reconciliation. It cannot
+  submit the business task. Check the exact run, attempt, required job and
+  applicable downstream receipt. An unknown outcome needs investigation.
+  Neither a missing run nor a lost acknowledgement permits a second POST.
+* Inspect every recovery receipt row, including historical receipts with no
+  `ok` flag. Any failed row requires review. Follow pending work through the
+  final audit. Check Worker logs for cancellation and RPC errors independently.
+* The probe checks distinct repository/workflow pairs in groups of four.
+  Review `rounds` and `calls` for retries and remaining evidence. The budget
+  is 50 external calls including app authorization. Only transient targets
+  retry, up to three attempts. Use `node --test task-clock*.test.mjs` in
+  shells with glob expansion, or pass all three clock test files explicitly.
+
+A failed review or takeover can have one further read-only reconciliation at +7 minutes under the same slot with the recheck- prefix. Neither reader can post a dispatch. A Workflow completion alone does not prove a usable opening. The 09:25 and 09:40 Beijing checks use the authenticated private comparison path, without creating durable archives. For a changed roster, the second check shares the report's opening-pair evaluator.
