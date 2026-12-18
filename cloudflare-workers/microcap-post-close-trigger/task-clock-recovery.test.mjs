@@ -265,3 +265,19 @@ test("a cancellation failure cannot change the original HTTP result",async()=>{
     assert.equal(cancelled,1);
   }
 });
+
+test("an identity conflict or a denied lookup cannot become dispatchable on retry",async()=>{
+  const retrying={...step,do:async(_,opts,fn)=>{
+    for(let i=0;;i++){
+      try{return await fn();}catch(err){if(i>=opts.retries.limit)throw err;}
+    }
+  }};
+  for(const conflict of [403,runs({...run,actor:{login:"different"}}),runs(run,{...run,id:223})]){
+    const {env,records}=fixture();
+    const calls=[];
+    const request=send([conflict,runs(),runs(),{workflow_run_id:222},run,jobs(false),artifacts(watch)],calls);
+    await assert.rejects(executeSlot(primary,env,retrying,request,()=>stamp));
+    assert.deepEqual(calls.map(c=>c[1]),["GET"]);
+    assert.equal(records.has("claim-"+item.id),false);
+  }
+});

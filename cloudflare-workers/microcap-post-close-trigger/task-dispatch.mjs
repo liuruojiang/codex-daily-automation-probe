@@ -219,7 +219,9 @@ export async function executeSlot(event,env,step,request=fetch,now=Date.now) {
   };
   let id;
   if (role!=="review" && role!=="recheck") {
-    id=await step.do("Check original slot",reads,()=>lookup("original_lookup"));
+    // A later empty list cannot clear an identity conflict or a denied lookup.
+    // Temporary primary failures already have a durable not_sent recovery path.
+    id=await step.do("Check original slot",{...reads,retries:{...reads.retries,limit:0}},()=>lookup("original_lookup"));
     if (!id) id=await step.do("One dispatch",{retries:{limit:0,delay:"1 second"},timeout:"1 minute"},async()=>{
       await checkOwner();
       const current=await lookup("last_lookup");
