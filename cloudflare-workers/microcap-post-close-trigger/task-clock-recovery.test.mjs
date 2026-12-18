@@ -265,3 +265,29 @@ test("a cancellation failure cannot change the original HTTP result",async()=>{
     assert.equal(cancelled,1);
   }
 });
+
+test("an identity conflict or a denied lookup cannot become dispatchable on retry",async()=>{
+  const retrying={...step,do:async(_,opts,fn)=>{
+    for(let i=0;;i++){
+      try{return await fn();}catch(err){if(i>=opts.retries.limit)throw err;}
+    }
+  }};
+  for(const conflict of [403,runs({...run,actor:{login:"different"}}),runs(run,{...run,id:223})]){
+    const {env,records}=fixture();
+    const calls=[];
+    const request=send([conflict,runs(),runs(),{workflow_run_id:222},run,jobs(false),artifacts(watch)],calls);
+    await assert.rejects(executeSlot(primary,env,retrying,request,()=>stamp));
+    assert.deepEqual(calls.map(c=>c[1]),["GET"]);
+    assert.equal(records.has("claim-"+item.id),false);
+  }
+  for(const temporary of [520,429,408]){
+    const {env,records,events,at}=fixture();
+    const calls=[];
+    records.set(item.id,{status:"complete",output:{id:item.id,definition,conclusion:"failure",dispatch:"not_sent",phase:"original_lookup",retryable:true}});
+    await at(2);
+    const request=send([temporary,runs(),runs(),{workflow_run_id:222},run,jobs(false),artifacts(watch)],calls);
+    const proof=await executeSlot(events.get("takeover-"+item.id),env,retrying,request,()=>stamp+2*minute);
+    assert.equal(proof.run_id,222);
+    assert.equal(calls.filter(c=>c[1]==="POST").length,1);
+  }
+});
