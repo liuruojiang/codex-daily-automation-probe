@@ -77,10 +77,15 @@ def packet(raw,day,anchor,prior):
     admitted=datetime.fromisoformat(a['as_of'])
     earliest=datetime.fromisoformat(day+'T09:10:00+08:00')
     gate=datetime.fromisoformat(day+'T09:25:00+08:00')
-    check(a['opening_session']==day and earliest<=admitted<=gate,'opening packet needs dated pre-open receipt')
+    check(a['opening_session']==day and earliest<=admitted<gate,'opening packet needs dated pre-open receipt')
     cutoff=datetime.fromisoformat(anchor+'T23:00:00+08:00')
-    check((v['state']=='CARRY' and not v['target'] and cutoff<=seen<=admitted) or
-          (v['state']=='READY' and cutoff-timedelta(hours=7,minutes=50)<=seen<=cutoff and valid_hash(v['source'])
+    multi_source = anchor >= '2026-12-31'
+    if multi_source:
+        check(v.get('ranking_rule') == 'independent_two_of_three_cap_v2', 'opening ranking rule')
+    start = cutoff - timedelta(hours=7, minutes=0 if multi_source else 50)
+    carry_at = cutoff + timedelta(minutes=5 if multi_source else 0)
+    check((v['state']=='CARRY' and not v['target'] and carry_at<=seen<=admitted) or
+          (v['state']=='READY' and start<=seen<=cutoff and valid_hash(v['source'])
            and syms([{'symbol':k} for k in v['target']])),"opening decision time")
     return a
 
@@ -127,24 +132,46 @@ def risk_snapshot(codes, day, out, now):
 
 def market(codes, day, mode, out, *, member_quotes=None):
     data={}
-    rows=quote_rows(codes,out,'open')
-    if mode=='intraday' and member_quotes:
+    if mode=='intraday':
         from microcap_top100_mom16_biweekly_live_v2_0 import realtime_core
-        parse=realtime_core.base_mod.parse_realtime_source_timestamp
-        old_times=[parse(r.get('quote_time')) for r in member_quotes['rows']]
-        check(all(x is not None and x.date().isoformat()==day for x in old_times),
+        core=realtime_core.base_mod
+        # The scheduled slot constrains requests, not the last trade of each stock.
+        start=datetime.fromisoformat(day+'T14:15:00+08:00')
+        cutoff=datetime.fromisoformat(day+'T15:00:00+08:00')
+        check(member_quotes and member_quotes.get('market_date')==day,'missing or wrong-day basket for bought marks')
+        collected=datetime.fromisoformat(member_quotes['collected_at'])
+        check(collected.tzinfo is not None and start<=collected<cutoff,'basket collection outside intraday slot')
+        old_times=[core.parse_realtime_source_timestamp(r.get('quote_time')) for r in member_quotes['rows']]
+        check(old_times and all(x is not None and x.date().isoformat()==day and x<=collected for x in old_times),
               'cannot align bought marks to member quote times')
         oldest,newest=min(old_times),max(old_times)
+        requested=datetime.now(BJ)
+        check(collected<=requested<cutoff,'bought quote request outside intraday slot')
+    rows=quote_rows(codes,out,'open')
+    received=datetime.now(BJ)
+    if mode=='intraday':
+        check(requested<=received<cutoff,'bought quote response outside intraday slot')
     for k in codes:
         a=rows.get(k)
         check(a is not None,f'missing opening quote: {k}')
+        if mode=='intraday':
+            venue='sh' if k.startswith('6') else 'sz'
+            check(a[0].startswith(f'v_{venue}{k}="') and a[2]==k and a[1].strip(),f'bought quote identity: {k}')
+            check(re.fullmatch('[0-9]{14}',a[30]),f'bought quote timestamp: {k}')
         stamp=quote_time(a)
-        check(stamp.date().isoformat()==day and stamp<=datetime.now(BJ) and
-              stamp.time()>=(time(14,15) if mode=='intraday' else time(15)) and a[1].strip(),
-              f'opening clock or identity: {k}')
-        if mode=='intraday' and member_quotes:
-            check(max(newest,stamp)-min(oldest,stamp)<=timedelta(minutes=5),
+        if mode=='intraday':
+            check(stamp.date().isoformat()==day,f'wrong-day bought quote: {k}')
+            check(stamp<=received,f'future bought quote: {k}')
+            # Same native age rule as the held basket, evaluated at receipt.
+            check(core.realtime_quote_clock_is_valid(stamp,received,day,received),f'stale bought quote: {k}')
+            oldest,newest=min(oldest,stamp),max(newest,stamp)
+            check(newest-oldest<=timedelta(minutes=5),
                   f'bought and held quote times differ by more than five minutes: {k}')
+        else:
+            check(stamp.date().isoformat()==day and stamp<=received and stamp.time()>=time(15) and a[1].strip(),
+                  f'opening clock or identity: {k}')
+        if mode=='intraday':
+            check(re.fullmatch(r'[0-9]+(?:[.][0-9]+)?',a[6]),f'invalid bought quote volume: {k}')
         ref,op,price=map(D,(a[4],a[5],a[3]))
         check(min(ref,op,price,D(a[6]))>0,f'unverified suspension or missing open: {k}')
         lo,hi=D(a[48]),D(a[47])
@@ -176,6 +203,9 @@ def sealed_opening(archive, expected, day):
             stamp=datetime.strptime(stamp,'%Y%m%d%H%M%S').replace(tzinfo=BJ)
             if not start<=stamp<=observed:
                 blocked[k]='opening quote time not verified'
+                continue
+            if not re.fullmatch(r'[0-9]+(?:[.][0-9]+)?',vol):
+                blocked[k]='malformed opening volume'
                 continue
             ref,px,vol,lo,hi=map(D,(ref,px,vol,lower,upper))
             if not name.strip() or not (0<lo<ref<hi and lo<=px<=hi and vol>0):
@@ -370,15 +400,16 @@ def process(cp, p, prior, day, cal, quotes, old_level, level, mode, out, turn, *
                 observed_at=a["opening_quotes"]["observed_at"], execution="model_only"))
         if retain_reason:
             transition["opening_action_reason"] = retain_reason
-        if archived_packet_sha256 is not None and not corrected:
-            archive_field = "archived_signed_outcome_sha256" if a else "archived_signed_negative_sha256"
-            transition[archive_field] = archived_packet_sha256
         future=next((str(x) for x in cal if x>=d and due(x,cal)),None)
         p=dict(schema="member_period_v1",protocol=MODE,bootstrap_sha256=BASE,package_id=fp(transition),
                anchor_day=str(last),member_as_of=str(last) if sells else p['member_as_of'],effective_from=day,
                next_rebalance_date=future,effective_members=members,target_members=roster(target) if state=='READY' else members,
                members_digest=transition['after'],transition=transition,rebalance_events=[],
                source_files={"previous_period":cp['period']['sha256']},source_manifest_sha256=fp(transition))
+        # Archive transport evidence belongs in the audit, not in the period hash.
+        if archived_packet_sha256 is not None and not corrected:
+            archive_field = "archived_signed_outcome_sha256" if a else "archived_signed_negative_sha256"
+            transition = {**transition, archive_field: archived_packet_sha256}
         detail = dict(packet=a, transition=transition)
         if corrected:
             detail.update(packet=None, original_signed_state=opening_packet,

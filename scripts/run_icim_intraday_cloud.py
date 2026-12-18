@@ -18,7 +18,14 @@ PRODUCTS = {'IC', 'IM'}
 
 
 def ledger_environment(directory):
-    return {**os.environ, 'ICIM_STATE_DIR': str(Path(directory).resolve()),
+    # This entry only opens a prior ledger or produces a pre-close estimate.
+    # Neither same-day close feed is eligible in this slot. Keep snapshots,
+    # including inherited secrets and file overrides, out of BOTH child processes.
+    env = os.environ.copy()
+    for key in ('ICIM_LEGULEGU_DAILY_SNAPSHOT', 'ICIM_LEGULEGU_SNAPSHOT_FILE',
+                'ICIM_CHINABOND_SNAPSHOT_FILE'):
+        env.pop(key, None)
+    return {**env, 'ICIM_STATE_DIR': str(Path(directory).resolve()),
             'ICIM_REQUIRE_MIGRATION': '1', 'ICIM_DISABLE_INTERNAL_REFRESH': '1'}
 
 
@@ -69,6 +76,33 @@ def _check_section(section, signal, partial):
             f"- 恐贪读数：**{score}**；数据日 `{data_day}`；"
             f"数据状态 `{signal['fear_data_status']}`；使用口径：**{basis}**；"):
         raise ValueError('IC/IM report differs from its dated Fear observation')
+    grid_delta = 'N/A'
+    action = 'UNCONFIRMED'
+    source = 'N/A（未确认）'
+    if not partial:
+        movement = signal['grid_target'] - signal['grid_current']
+        grid_delta = f"{movement:+g}倍"
+        action = 'ADD_GRID' if movement > 0 else 'EXIT_GRID' if movement < 0 else 'HOLD'
+        source = signal.get('grid_entry_source_target', 'N/A')
+    previous = signal.get('grid_entry_source_current', 'N/A')
+    if (signal.get('grid_action') != action or not unique('- 恐贪读数：').endswith(
+            f'；网格来源 `{previous}` → `{source}`。')):
+        raise ValueError('IC/IM grid action or entry source differs')
+    warning = signal.get('fear_source_warning')
+    shown = warning or ('百分位CSV与网页读数一致，已完成双侧验证。'
+                        if signal.get('fear_cross_validation') == 'matched' else '百分位来源验证状态以原始记录为准。')
+    if unique('- **百分位取数提示：') != f'- **百分位取数提示：{shown}**':
+        raise ValueError('IC/IM sentiment disclosure differs')
+    if warning and warning in signal.get('data_notes', []) and '- 数据审计：' + warning not in section.splitlines():
+        raise ValueError('IC/IM sentiment audit differs')
+    if (not unique('| 裸滚核心袖').startswith(
+            f"| 裸滚核心袖 | {signal['core_units_current']:g}倍 `{signal['core_current']}` | "
+            f"{signal['core_units_target']:g}倍 `{signal['core_target']}` |")
+            or not unique('| 动量指引袖').startswith(
+                f"| 动量指引袖 | {signal['momentum_units_current']:g}倍（权重 {signal['momentum_current_weight']:g}） | "
+                f"{signal['momentum_units_target']:g}倍（权重 {signal['momentum_next_weight']:g}） | "
+                f"{signal['momentum_units_change']:+g}倍 |")):
+        raise ValueError('IC/IM core or momentum differs')
     target = 'N/A' if partial else f"{signal['total_units_target']:g}倍"
     delta = 'N/A' if partial else f"{signal['total_units_change']:+g}倍"
     current = f"{signal['total_units_current']:g}倍"
@@ -78,7 +112,7 @@ def _check_section(section, signal, partial):
             or not unique('| **期货合计**').startswith(
                 f'| **期货合计** | **{current}** | **{target}** | **{delta}** |')
             or not unique('| 独立网格').startswith(
-                f"| 独立网格（估值/恐慌） | {signal['grid_current']}倍 | {grid} |")):
+                f"| 独立网格（估值/恐慌） | {signal['grid_current']}倍 | {grid} | {grid_delta} |")):
         raise ValueError('IC/IM report grid or total differs from the native result')
 
 
@@ -174,6 +208,80 @@ def report_readback(out, result, day, ledger, finished, *, started=None):
                 incomplete_components=incomplete, report_sha256=digest)
 
 
+def intraday_inputs(result, report, expected):
+    """Bind the as-of disclosure to the actual native signals and report.
+
+    ic_im_daily_valuation.resolve and ic_im_chinabond.resolve require same-day
+    data at/after 15:00 and 17:30 respectively. No official snapshot can pass
+    in this slot, even if the supplier has already returned a response.
+    """
+    rows = {}
+    lines = [f"## IC / IM 盘中估值和利率核对｜{result['market_date']}（北京时间）", "",
+             "本次计算早于两项日终数据的最早准入时间，未请求日终快照。"
+             "原报告中的未收到或未接入指本次没有使用日终快照，不能据此推断供应商故障。",
+             "乐咕当日 PE/PB 最早 15:00 可用，中债十年期国债收益率最早 17:30 可用。"
+             "以上是策略时间门槛，实际发布时间另核。", ""]
+    sections = report.decode('utf8').split('\n### ')
+    if len(sections) != 3:
+        raise ValueError('Missing intraday product sections')
+    for name, section in zip(('IC', 'IM'), sections[1:]):
+        signal = result['signals'][name]
+        at = _instant(signal['signal_generated_at'])
+        provenance = signal.get('valuation_provenance') or {}
+        rate = provenance.get('gov10y') or {}
+        if (not section.startswith(name + ' 1.4 / ') or at.date().isoformat() != result['market_date']
+                or not time(14, 15) <= at.time() < time(15)
+                or provenance.get('market_date') != result['market_date']
+                or provenance.get('mode') != 'proxy' or rate.get('mode') != 'frozen_fallback'
+                or provenance.get('revision') != 'legulegu_daily_v1'
+                or rate.get('revision') != 'chinabond_10y_daily_v1'
+                or rate.get('source') != 'https://yield.chinabond.com.cn/cbweb-pbc-web/pbc/more?locale=cn_zh'
+                or any(item.get(k) is not None for item in (provenance, rate)
+                       for k in ('fetched_at', 'real_data_date', 'observed_date'))):
+            raise ValueError(f'{name} daily input evidence conflicts with the pre-close slot')
+        anchor = provenance.get('proxy_anchor_date')
+        yield_date = rate.get('used_date')
+        value = rate.get('yield_decimal')
+        if (anchor != yield_date or anchor != expected['anchor'] or value != expected[name]
+                or not isinstance(anchor, str)
+                or datetime.strptime(anchor, '%Y-%m-%d').date() >= at.date()
+                or type(value) not in (int, float) or not -0.05 <= value <= 0.30):
+            raise ValueError(f'{name} invalid native fallback')
+        # Check both rendered copies, without rewriting the original signed-off report.
+        if '真实PE/PB：乐咕VIP' in section or '国债利率：中债官方10年期' in section:
+            raise ValueError(f'{name} conflicting daily input disclosure')
+        vip_reason = '未收到VIP估值快照'
+        bond_reason = '未接入中债当日快照'
+        auxiliary = '股息和相对估值阈值沿用原冻结口径'
+        if (provenance.get('reason') != vip_reason or rate.get('reason') != bond_reason
+                or provenance.get('auxiliary_inputs') != auxiliary):
+            raise ValueError(f'{name} unsupported fallback reason')
+        # Match the pinned renderer and both visible copies against the underlying notes.
+        text = (f'代理估值／非当日真实PE、PB：{vip_reason}；可用真实数据日期 未收到/未通过校验；'
+                f'代理锚点 {anchor}，按指数价格比例推算。国债利率回退：{bond_reason}；'
+                f'沿用 {yield_date} 冻结值 {value:.4%}，非当日利率；本次源日期 未取得（估值与期权定价共用）。'
+                f'{auxiliary}。')
+        notes = signal.get('data_notes')
+        if (not isinstance(notes, list) or [n for n in notes if '代理估值／' in n] != [text]
+                or [line for line in section.splitlines() if '代理估值／' in line]
+                != ['**' + text + '**', '- 数据审计：' + text]):
+            raise ValueError(f'{name} native report differs from the valuation or rate evidence')
+        rows[name] = dict(as_of=at.isoformat(), valuation_mode='proxy', valuation_anchor=anchor,
+                          gov10y_mode='frozen_fallback', gov10y_used_date=yield_date, yield_decimal=value)
+        lines.append(f"- {name} {at:%H:%M:%S} 按当日指数价格与 {anchor} 锚点的比例估算 PE/PB，"
+                     f"十年期国债利率沿用 {yield_date} 冻结值 {value:.4%}。")
+    if rows['IC']['valuation_anchor'] != rows['IM']['valuation_anchor'] or (
+            rows['IC']['yield_decimal'] != rows['IM']['yield_decimal']):
+        raise ValueError('IC and IM have inconsistent fallback evidence')
+    lines.extend(["", "网格估值使用代理 PE/PB，股权风险溢价与期权定价共用冻结利率。"
+                  "盘中结果仅供预估，不推进账本，收盘须独立核验。", ""])
+    note = '\n'.join(lines).encode('utf8')
+    return dict(status='before_daily_eligibility', timezone='Asia/Shanghai',
+                valuation_earliest='15:00', gov10y_earliest='17:30', products=rows,
+                note='intraday-inputs.md', note_sha256=sha256(note).hexdigest(),
+                report_sha256=sha256(report).hexdigest()), note
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', choices=('prepare', 'intraday'))
@@ -218,8 +326,13 @@ def main():
             if check_ledger(root, state, args.anchor) != ledger:
                 raise ValueError('Realtime calculation advanced the prepared ledger')
             result = json.loads((out / 'result.json').read_bytes())
-            value.update(report_readback(out, result, args.session, ledger, finish, started=start),
-                         report_ready_at=finish.isoformat())
+            checked = report_readback(out, result, args.session, ledger, finish, started=start)
+            inputs, note = intraday_inputs(result, (out / result['report_file']).read_bytes(),
+                                           json.loads(os.environ['NATIVE_INTRADAY_ANCHORS']))
+            if inputs['report_sha256'] != checked['report_sha256']:
+                raise ValueError('Native report changed during intraday input audit')
+            (out / inputs['note']).write_bytes(note)
+            value.update(checked, auxiliary_inputs=inputs, report_ready_at=finish.isoformat())
     except Exception as error:
         value.update(status='blocked', error_type=type(error).__name__, reason=str(error)[:500])
         raise

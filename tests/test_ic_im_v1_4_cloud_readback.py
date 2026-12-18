@@ -63,6 +63,7 @@ def sample(folder, monkeypatch, *, partial=False):
                    fear_previous_exchange_date=PREVIOUS, fear_latest_available_date=PREVIOUS,
                    fear_csv_latest_date=PREVIOUS, fear_csv_latest_value=40., fear_csv_observations={PREVIOUS: 40.},
                    fear_fallback_applied=True, fear_fallback_timing='intraday', fear_fallback_reason='same_day_not_published')
+        row.update(core_current=name+"2612", core_target=name+"2612", grid_action='HOLD')
         text += (f'\n### {name} 1.4 / Fixture\n'
                  '信号日：**2026-12-15**；下一交易日：**2026-12-16**；状态：**盘中值，必须等待本交易日收盘确认**。\n')
         if partial:
@@ -87,6 +88,11 @@ def sample(folder, monkeypatch, *, partial=False):
                      '| **期货合计** | **0.5倍** | **0.5倍** | **+0倍** | 三条期货腿相加 |\n'
                      '- 恐贪读数：**40.0**；数据日 `2026-12-14`；数据状态 `intraday_previous_session`；'
                      '使用口径：**沿用上一交易日 2026-12-14（当日未发布；盘中预估）**；\n')
+        source = "N/A（未确认）" if partial else "none"
+        text = text.rstrip() + f"网格来源 `none` → `{source}`。\n"
+        text += (f"| 裸滚核心袖 | 0.5倍 `{name}2612` | 0.5倍 `{name}2612` | 维持 |\n"
+                 "| 动量指引袖 | 0倍（权重 0） | 0倍（权重 0） | +0倍 |\n"
+                 f"- **百分位取数提示：{row['fear_source_warning']}**\n")
     write_report(folder, result, text)
     return result
 

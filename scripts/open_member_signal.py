@@ -252,6 +252,8 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
             raise ValueError("Signal does not follow the checkpoint's immediately preceding exchange session")
         previous_raw = {str(row["symbol"]).zfill(6): float(row["previous_raw_close"])
                         for row in json.loads(files["prices"][1])["rows"]}
+        # Canonicalize price calculation and persistence, never the exit priority.
+        quotes = dict(quotes, rows=sorted(quotes["rows"], key=lambda row:str(row["symbol"]).zfill(6)))
         level = member_level(quotes, symbols, cp["as_of_date"], float(history.microcap.iloc[-1]), day, mode, now, previous_raw)
         level,period,turn,marks,opening=process(cp,period,symbols,day,sessions,quotes,
             float(history.microcap.iloc[-1]),level,mode,out,turn,opening_packet=opening_packet,
@@ -369,7 +371,12 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
         (out / "history.csv").write_bytes(append_history_bytes(files['history'][1], extended, day))
         write_json(out / "version_state.json", dict(schema="member_version_state_v1", versions=signals))
         write_json(out / "member_prices.json", dict(schema="member_price_basis_v1", as_of_date=day, rows=price_rows))
-        next_cp = dict(cp, as_of_date=day, generated_at=now.isoformat(), period_status="awaiting_handoff" if period_overdue else "current")
+        # A replay of the same dated inputs must generate the same chain identity.
+        # The result and replay receipts retain the actual processing time.
+        observation = max(datetime.fromisoformat(doc["collected_at"]) for doc in (quotes, hedge))
+        next_cp = dict(cp, as_of_date=day, generated_at=observation.astimezone(BJ).isoformat(),
+                       generated_at_basis="latest_validated_close_input_v1",
+                       period_status="awaiting_handoff" if period_overdue else "current")
         next_cp.update(strategy_sha=PIN,handoff_mode=MODE,previous_checkpoint_sha256=result["checkpoint_sha256"])
         for obsolete in ("recovery_controller","handoff_from","member_risk"):next_cp.pop(obsolete,None)
         next_days = [value.isoformat() for value in sessions if value.isoformat() > day]

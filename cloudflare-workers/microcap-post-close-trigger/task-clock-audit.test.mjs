@@ -116,13 +116,13 @@ test("first audit distinguishes in-progress execution, and final audit checks an
   assert.equal((await at(37))[0].run_id,123);
 });
 
-test("late rescue leaves a known failed reservation alone",async()=>{
-  let creates = 0;
+test("late rescue allows only a final reader after a failed review",async()=>{
+  const creates = [];
   const binding = {
-    async create() { creates++; throw Error("already reserved"); },
+    async create({id}) { creates.push(id); throw Error("already reserved"); },
     async get() { return {status:async()=>({status:"errored"})}; }
   };
   const stamp = slot+7*minute;
-  await assert.rejects(tick(bindings([task],binding),recovery(stamp),true,stamp),/Existing slot is errored/);
-  assert.equal(creates,1);
+  await assert.rejects(tick(bindings([task],binding),recovery(stamp),true,stamp),/needs review: errored/);
+  assert.deepEqual(creates,[plan(task,slot).id,"review-"+plan(task,slot).id,"recheck-"+plan(task,slot).id]);
 });

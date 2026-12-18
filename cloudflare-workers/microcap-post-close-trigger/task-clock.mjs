@@ -35,7 +35,8 @@ export function registry(raw, extra) {
   for (const t of tasks) {
     if (!record(t)) throw Error("Invalid task entry");
     const route = t.target + "/" + t.workflow;
-    if (typeof t.id !== "string" || t.id === "pulse" || !/^[a-z][a-z0-9-]{1,48}$/.test(t.id) ||
+    if (typeof t.id !== "string" || t.id === "pulse" || /^(takeover|review|recheck|claim)-/.test(t.id) ||
+        !/^[a-z][a-z0-9-]{1,48}$/.test(t.id) ||
         ids.has(t.id) ||
         typeof t.enabled !== "boolean" || !targets.has(t.target) ||
         typeof t.workflow !== "string" || !/^[a-zA-Z0-9_-]+\.ya?ml$/.test(t.workflow) ||
@@ -106,43 +107,101 @@ export function plan(task, stamp) {
 }
 
 export function admit(event, env, now) {
-  const {task,stamp} = event.payload;
+  const {task,stamp,role} = event.payload;
   const def = registry(env.TASK_REGISTRY,env.TASK_REGISTRY_EXTRA).find(t=>t.id===task);
   const item = def && plan(def,stamp);
-  if (!Number.isFinite(now) || !item || item.id !== event.instanceId || now < stamp || now >= stamp + 9*MINUTE)
+  const prefix = role===undefined ? "" : role+"-";
+  if (!Number.isFinite(now) || !item || ![undefined,"takeover","review","recheck","claim"].includes(role) ||
+      prefix+item.id!==event.instanceId || now<stamp || now>=stamp+9*MINUTE)
     throw Error("Unknown, disabled or expired task slot");
   return {def,item};
 }
 
-async function ensure(binding, item, mode, definition) {
-  const {id,task,stamp} = item;
-  if (!mode.startsWith("audit")) {
+// Don't leak a Workflow instance stub or return an RPC-bound status to a caller.
+function dispose(value) {
+  value?.[Symbol.dispose]?.();
+}
+export async function slotState(binding,id) {
+  const instance = await binding.get(id);
+  try {
+    const state = await instance.status();
     try {
-      await binding.create({id,params:{task,stamp,definition:await definitionFingerprint(definition)}});
+      return {status:state.status,output:state.output==null ? null : JSON.parse(JSON.stringify(state.output))};
+    } finally { dispose(state); }
+  } finally { dispose(instance); }
+}
+export async function reserve(binding,id,params) {
+  const instance = await binding.create({id,params});
+  dispose(instance);
+}
+const pending = state => ["queued","running","waiting"].includes(state.status);
+
+export function unsent(state,item,definition) {
+  const o = state.output;
+  return state.status==="complete" && o?.id===item.id && o.definition===definition &&
+    o.conclusion==="failure" && o.dispatch==="not_sent" &&
+    ["original_lookup","last_lookup"].includes(o.phase) && o.retryable===true;
+}
+
+function inspect(state,item,definition,mode,via) {
+  const {id} = item;
+  const extra = via ? {via} : {};
+  if (pending(state) && mode!=="audit-final")
+    return {id,mode,result:mode==="audit" ? "pending" : state.status,status:state.status,...extra};
+  const output = state.output;
+  const positive = value => Number.isSafeInteger(value) && value>0;
+  if (state.status!=="complete" || output?.id!==id || output?.conclusion!=="success" ||
+      output.job!==definition.job || !positive(output.run_id) || !positive(output.run_attempt) ||
+      !positive(output.job_id) || (definition.id==="microcap-open-notice" && !positive(output.watch_id)))
+    throw Error(id+" needs review: "+state.status+(via ? " ("+via+")" : ""));
+  const {run_id,run_attempt,job,job_id,watch_id,delivery} = output;
+  return {id,mode,result:"github_success",run_id,run_attempt,job,job_id,...extra,...(watch_id ? {watch_id,delivery} : {})};
+}
+
+async function ensure(binding,item,mode,definition) {
+  const {id,task,stamp} = item;
+  const audit = mode.startsWith("audit");
+  const params = {task,stamp,definition:await definitionFingerprint(definition)};
+  if (!audit) {
+    try {
+      await reserve(binding,id,params);
       return {id,mode,result:"created"};
-    } catch (err) {
-      // The create acknowledgement may have been lost. Never issue a second write here.
-      try {
-        const previous = await (await binding.get(id)).status();
-        if (["queued","running","waiting","complete"].includes(previous.status))
-          return {id,mode,result:previous.status};
-        throw Error("Existing slot is "+previous.status);
-      } catch (readError) {
-        throw Error(id + " failed to start or reconcile: " + readError.message,{cause:err});
-      }
+    } catch {
+      // Never replace the original. A duplicate and a lost acknowledgement both require a status read.
     }
   }
-  const state = await (await binding.get(id)).status();
-  if (mode === "audit" && ["queued","running","waiting"].includes(state.status))
-    return {id,mode,result:"pending",status:state.status};
-  const output = state.output;
-  const positive = value => Number.isSafeInteger(value) && value > 0;
-  if (state.status !== "complete" || output?.id !== id || output?.conclusion !== "success" ||
-      output.job !== definition.job || !positive(output.run_id) ||
-      !positive(output.run_attempt) || !positive(output.job_id))
-    throw Error(id + " needs review: " + state.status);
-  const {run_id,run_attempt,job,job_id} = output;
-  return {id,mode,result:"github_success",run_id,run_attempt,job,job_id};
+  const state = await slotState(binding,id);
+  const role = unsent(state,item,params.definition) ? "takeover" :
+    state.status==="errored" ? "review" : null;
+  if (!role || mode==="primary") return inspect(state,item,definition,mode);
+  const alternate = role+"-"+id;
+  if (!audit) {
+    try {
+      await reserve(binding,alternate,{...params,role});
+      if (role==="review") return {id,mode,result:"failed",reason:"Existing slot is errored; read-only reconciliation started"};
+      return {id,mode,result:"created",via:alternate};
+    } catch {
+      // Repeated +2/+7 ticks use one deterministic recovery ID; a failed recovery is never replaced.
+    }
+  }
+  let recovery;
+  try { recovery = await slotState(binding,alternate); }
+  catch { throw Error("Existing slot is "+state.status+"; "+role+" status unknown"); }
+  // An accepted POST can become visible only after the first review failed.
+  // A distinct later reader has no authority to post or replace the claim.
+  if (recovery.status==="errored" && (audit || mode==="rescue-late")) {
+    const later = "recheck-"+id;
+    if (!audit) {
+      try {
+        await reserve(binding,later,{...params,role:"recheck"});
+        return {id,mode,result:"failed",reason:"Second read-only reconciliation started"};
+      } catch { /* Verify a prior receipt, including lost create acknowledgements. */ }
+    }
+    return inspect(await slotState(binding,later),item,definition,mode,later);
+  }
+  if (role==="review" && recovery.status!=="complete")
+    throw Error("Existing slot is errored; read-only reconciliation "+recovery.status);
+  return inspect(recovery,item,definition,mode,alternate);
 }
 
 export async function fingerprint(tasks) {
@@ -168,15 +227,15 @@ export async function pulse(binding,tasks,stamp,check) {
   const hash=await fingerprint(tasks);
   if (!check) {
     try {
-      await binding.create({id,params:{pulse:stamp}});
+      await reserve(binding,id,{pulse:stamp});
       return {id,mode:"pulse",result:"created"};
     } catch (error) {
-      const status=await (await binding.get(id)).status();
+      const status=await slotState(binding,id);
       if (!["queued","running","complete"].includes(status.status)) throw error;
       return {id,mode:"pulse",result:status.status};
     }
   }
-  const state=await (await binding.get(id)).status();
+  const state=await slotState(binding,id);
   if (state.status!=="complete" || state.output?.pulse!==stamp || state.output?.hash!==hash)
     throw Error("Missing primary or mismatched registry: "+id);
   return {id,mode:"pulse",result:"healthy"};
@@ -212,7 +271,7 @@ function failure(id, mode, error) {
   return {id,mode,result:"failed",reason:String(error?.message ?? error).slice(0,240)};
 }
 
-function requireHealthy(rows) {
+export function requireHealthy(rows) {
   const failed = rows.filter(row => row.result === "failed");
   if (failed.length) throw Error(failed.map(row => row.id+": "+row.reason).join(", "));
 }
@@ -220,16 +279,20 @@ function requireHealthy(rows) {
 async function retainAudit(binding, stamp, rows) {
   const id = "audit-"+stamp;
   try {
-    await binding.create({id,params:{stamp,rows}});
+    await reserve(binding,id,{stamp,rows});
   } catch (err) {
     // Lost acknowledgement or repeated cron event. Keep the first durable receipt.
     let known;
     try {
-      known = await (await binding.get(id)).status();
+      known = await slotState(binding,id);
     } catch {
       throw err;
     }
-    if (!["queued","running","waiting","complete"].includes(known.status)) throw err;
+    if (known.status==="complete") {
+      if (known.output?.stamp!==stamp || !Array.isArray(known.output?.rows) || !known.output.rows.length)
+        throw Error("Incomplete audit "+id);
+      requireHealthy(known.output.rows);
+    } else if (!pending(known)) throw err;
   }
 }
 

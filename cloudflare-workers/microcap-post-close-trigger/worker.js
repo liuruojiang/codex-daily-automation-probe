@@ -23,9 +23,9 @@ async function readDecisionArchive(endpoint, headers, artifact, request, frozen 
   });
   if (link.status !== 302) throw Error("decision archive redirect");
   const url = new URL(link.headers.get("location"));
-  if (url.protocol !== "https:" || !/\.(blob\.core\.windows\.net|githubusercontent\.com)$/.test(url.hostname))
+  if (url.protocol !== "https:" || url.username || url.password || url.port || !/\.(blob\.core\.windows\.net|githubusercontent\.com)$/.test(url.hostname))
     throw Error("unexpected archive host");
-  const response = await request(url, {redirect: "error", signal: AbortSignal.timeout(12_000)});
+  const response = await request(url, {redirect: "manual", signal: AbortSignal.timeout(12_000)});
   if (!response.ok) throw Error("decision archive download");
   const data = new Uint8Array(await response.arrayBuffer());
   const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)),
@@ -109,7 +109,8 @@ export async function openingInput(repo, headers, session, request = fetch) {
         !/^\d{4}-\d{2}-\d{2}$/.test(decision.day) || decision.day >= session ||
         decision.next_session !== session || !/^[0-9a-f]{64}$/.test(packet.digest))
       throw Error("decision identity");
-    const started = openingEpochMicros(decision.day + "T15:10:00+08:00");
+    const multiSource = decision.day >= "2026-12-31";
+    const started = openingEpochMicros(decision.day + (multiSource ? "T16:00:00+08:00" : "T15:10:00+08:00"));
     const deadline = openingEpochMicros(decision.day + "T23:00:00+08:00");
     const published = openingEpochMicros(artifact.created_at);
     const observed = openingEpochMicros(decision.observed);
@@ -125,7 +126,7 @@ export async function openingInput(repo, headers, session, request = fetch) {
         published >= carryAt && Array.isArray(decision.target) && decision.target.length === 0))
       throw Error("decision outcome");
     const jobs = await read("runs/" + runId + "/jobs?filter=all&per_page=100");
-    if (claimed && decision.ranking_rule !== "em_cap_with_qq_rounding_confirmation_v1")
+    if (claimed && decision.ranking_rule !== (multiSource ? "independent_two_of_three_cap_v2" : "em_cap_with_qq_rounding_confirmation_v1"))
       throw Error("decision requires the active ranking rule");
     if (!Array.isArray(jobs.jobs) || jobs.jobs.length !== jobs.total_count)
       throw Error("publication job listing incomplete");
@@ -166,23 +167,40 @@ export async function freezeOpening(env, slot, now = Date.now, request = fetch, 
     const target = githubTarget(env, PORTFOLIO_WORKFLOW);
     for (let attempt = 0; attempt < 3; attempt++) {
       if (now() >= slot.cutoff) break;
+      let stage = "lookup", status;
+      const observe = async (url, options) => {
+        stage = url instanceof URL ? "download" : url.endsWith("/zip") ? "link" :
+          url.includes("/jobs?") ? "publication" : url.includes("/runs/") ? "origin" : "lookup";
+        status = undefined;
+        const response = await request(url, options);
+        status = response.status;
+        return response;
+      };
       try {
-        packet = await openingInput(target.repo, target.headers, slot.day, request);
+        packet = await openingInput(target.repo, target.headers, slot.day, observe);
         break;
-      } catch {
+      } catch (error) {
+        const reason = ["TimeoutError","AbortError","TypeError","SyntaxError"].includes(error?.name)
+          ? error.name : !status ? "request_failed" : status >= 300 && status !== 302 ? "http_error" :
+          error?.message === "decision archive digest" ? "digest_mismatch" : "validation_failed";
+        console.warn({event:"microcap_opening_freeze_attempt_failed", session:slot.day,
+          attempt:attempt+1, stage, status, reason});
         if (attempt < 2 && now() + 3000 < slot.cutoff) await delay(2000);
       }
     }
   }
+  console.log({event:"microcap_opening_freeze_result",session:slot.day,
+    outcome:packet?.decision?.state ?? packet, credential_configured:!!env.ASHARE_GITHUB_TOKEN});
   const asOf = now();
   if (asOf >= slot.cutoff) throw Error("opening decision observation missed the preopen cutoff");
   return {session: slot.day, as_of: new Date(asOf).toISOString(), packet};
 }
 
-async function readFrozenOpening(env, day, preserveNegative = false) {
+async function readFrozenOpening(env, day, preserveNegative = false, health = false) {
   try {
-    const instance = await env.QUANT_CLOUD_SLOT.get("microcap-opening-freeze-" + day);
-    const {status, output} = await instance.status();
+    const {status, output} = await datedState(env.QUANT_CLOUD_SLOT, "microcap-opening-freeze-" + day);
+    if (health && ["errored","terminated"].includes(status))
+      return {opening_health:"UNREADABLE",session:day};
     if (status !== "complete" || output?.session !== day ||
         !(Date.parse(output?.as_of) >= Date.parse(day + "T09:10:00+08:00") &&
           Date.parse(output?.as_of) < Date.parse(day + "T09:25:00+08:00"))) return undefined;
@@ -207,7 +225,7 @@ export async function archivedHistory(env, session, request = fetch) {
   const endpoint = "https://api.github.com/repos/" + repo + "/actions/";
   const name = "microcap-frozen-v2-" + session;
   async function get(path) {
-    const res = await request(endpoint + path, {headers, redirect:"error", signal:AbortSignal.timeout(5000)});
+    const res = await request(endpoint + path, {headers, redirect:"manual", signal:AbortSignal.timeout(5000)});
     if (!res.ok) throw Error("archive lookup failed");
     return res.json();
   }
@@ -303,6 +321,38 @@ export async function archiveOpeningPacket(env, scheduledTime, request = fetch, 
   const frozen = await readFrozenOpening(env, day, true);
   if (!frozen || !["READY", "CARRY", "ABSENT", "UNAVAILABLE"].includes(frozen.decision?.state ?? frozen.state))
     return;
+  return dispatchOpeningProof(env, day, frozen, request, false);
+}
+
+// A check never writes an archive. Only a completed freeze can supply a receipt.
+// 09:25 READY normally sleeps until 09:35. At 09:40 alert on missing output too.
+export async function checkOpeningHealth(env, stamp, request = fetch) {
+  const day = beijingDay(stamp);
+  const early = new Date(stamp).getUTCMinutes() === 25;
+  const frozen = await readFrozenOpening(env, day, true, true);
+  if (frozen?.decision?.state === "CARRY") return;
+  if (frozen?.opening_quotes?.rows?.length) {
+    // A partial or stale batch is still evidence, but it may contain no executable
+    // pairs. Use the same native evaluator as the daily report on changed rosters.
+    const {prior, target} = frozen.decision;
+    if (Array.isArray(prior) && Array.isArray(target) && target.every(code => prior.includes(code))) return;
+  }
+  if (!frozen && early) return;
+  if (frozen?.state === "ABSENT") {
+    const {repo, headers} = githubTarget(env, PORTFOLIO_WORKFLOW);
+    try {
+      const response = await request("https://api.github.com/repos/" + repo +
+        "/actions/artifacts?name=micro-open-" + day + "&per_page=1",
+        {headers, redirect:"manual", signal:AbortSignal.timeout(9000)});
+      if (response.ok && (await response.json()).total_count === 0) return;
+    } catch {
+      console.warn({event:"microcap_opening_health_lookup_failed",session:day});
+    }
+  }
+  await dispatchOpeningProof(env, day, frozen ?? {opening_health:"UNREADABLE",session:day}, request, true);
+}
+
+async function dispatchOpeningProof(env, day, frozen, request, checkOnly) {
   const dispatchKey = "microcap-intraday-" + day;
   const packet = JSON.stringify(frozen);
   if (new TextEncoder().encode(packet).length > 56000) throw Error("Opening archive envelope exceeds its bound");
@@ -312,9 +362,9 @@ export async function archiveOpeningPacket(env, scheduledTime, request = fetch, 
   const {repo, headers} = githubTarget(env, PORTFOLIO_WORKFLOW);
   const response = await request(
     "https://api.github.com/repos/" + repo + "/actions/workflows/microcap-opening-archive.yml/dispatches",
-    {method: "POST", headers: {...headers, "Content-Type": "application/json"},
+    {method: "POST", headers: {...headers, "Content-Type": "application/json"}, redirect:"manual",
      signal: AbortSignal.timeout(16000),
-     body: JSON.stringify({ref: "main", inputs: {session: day, dispatch_key: dispatchKey, packet, history, key_version: keyVersion, proof}})});
+     body: JSON.stringify({ref: "main", inputs: {session: day, dispatch_key: dispatchKey, packet, history, key_version: keyVersion, proof, ...(checkOnly ? {alert_only:true} : {})}})});
   if (!response.ok) throw Error("Private opening archive dispatch rejected (" + response.status + ")");
 }
 
@@ -327,7 +377,7 @@ export async function recoverOpeningArchive(env, scheduledTime, request = fetch)
   const url = "https://api.github.com/repos/" + repo +
     "/actions/workflows/microcap-opening-archive.yml/runs?event=workflow_dispatch&branch=main&per_page=100&created=" +
     encodeURIComponent(">=" + after);
-  const response = await request(url, {headers, signal: AbortSignal.timeout(9000)});
+  const response = await request(url, {headers, redirect:"manual", signal: AbortSignal.timeout(9000)});
   if (!response.ok) throw Error("Opening archive backfill lookup failed");
   const {total_count, workflow_runs: runs} = await response.json();
   if (!Array.isArray(runs) || runs.length !== total_count) throw Error("Opening archive backfill listing incomplete");
@@ -436,7 +486,7 @@ export async function captureOpeningQuotes(frozen, now = Date.now, request = fet
       let response;
       try {
         response = await request("https://qt.gtimg.cn/q=" + ids.join(","), {
-          headers: {"User-Agent": "Mozilla/5.0"}, redirect: "error", signal: AbortSignal.timeout(15_000),
+          headers: {"User-Agent": "Mozilla/5.0"}, redirect: "manual", signal: AbortSignal.timeout(15_000),
         });
       } catch (error) {
         throw new Error("opening quote upstream request failed", {cause: error});
@@ -458,7 +508,10 @@ export async function captureOpeningQuotes(frozen, now = Date.now, request = fet
         cursor = endOfLine + 1;
         if (fields.length < 49) continue;
         const code = ascii.decode(fields[2]);
-        if (!group.includes(code) || dates.has(code) || ascii.decode(fields[0]).slice(4, 10) !== code ||
+        const prefix = "v_" + (code[0] === "6" ? "sh" : "sz") + code;
+        const identity = ascii.decode(fields[0]);
+        if (!group.includes(code) || dates.has(code) ||
+            !(identity === prefix || identity.startsWith(prefix + '="')) ||
             fields[1].length > 180) throw Error("opening quote member identity");
         dates.add(code);
         const name = "gb18030:" + btoa(String.fromCharCode(...fields[1]));
@@ -868,15 +921,25 @@ export async function requireLeguleguDailyReceipt(env, runId, date, releasedAt) 
   return rows[0].id;
 }
 
+async function datedState(binding, id) {
+  const instance = await binding.get(id);
+  try {
+    const result = await instance.status();
+    try {
+      return {status:result.status,output:result.output == null ? null : JSON.parse(JSON.stringify(result.output))};
+    } finally { result?.[Symbol.dispose]?.(); }
+  } finally { instance?.[Symbol.dispose]?.(); }
+}
+
 async function startDatedWorkflow(binding, id, scheduledTime) {
   try {
-    await binding.create({ id, params: { scheduledTime } });
+    const instance = await binding.create({ id, params: { scheduledTime } });
+    instance?.[Symbol.dispose]?.();
   } catch (error) {
     // The same scheduled event may be delivered again. Never dispatch a second run.
     let status;
     try {
-      const existing = await binding.get(id);
-      status = (await existing.status()).status;
+      status = (await datedState(binding,id)).status;
     } catch {
       throw error;
     }
@@ -1130,6 +1193,9 @@ export default {
       if (env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && env.ASHARE_GITHUB_TOKEN &&
           clock.getUTCHours() === 6 && clock.getUTCMinutes() === 25)
         ctx.waitUntil(recoverOpeningArchive(env, stamp));
+      if (env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && env.ASHARE_GITHUB_TOKEN &&
+          clock.getUTCHours() === 1 && [25,40].includes(clock.getUTCMinutes()))
+        ctx.waitUntil(checkOpeningHealth(env, stamp));
       const freeze = env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && openingFreezeSlot(stamp);
       if (freeze) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, freeze.id, stamp));
       const repair = env.QUANT_COLLECTION_RECOVERY_ENABLED === "true" && quantReadOnlyRepairSlot(stamp);

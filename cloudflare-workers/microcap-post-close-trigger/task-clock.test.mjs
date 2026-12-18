@@ -11,7 +11,7 @@ const task = {id:"clock-one",enabled:true,target:"automation",workflow:"local-ex
 const other = {...task,id:"clock-two",workflow:"independent.yml",target:"allocation"};
 const item = plan(task,stamp);
 const event = {instanceId:item.id,payload:{task:task.id,stamp,definition:await definitionFingerprint(task)},timestamp:new Date(stamp)};
-const env = {TASK_REGISTRY:JSON.stringify([task,other]),GITHUB_TOKEN:"test-only"};
+const env = {TASK_REGISTRY:JSON.stringify([task,other]),GITHUB_TOKEN:"test-only",TASK_SLOT:{create:async()=>({})}};
 const run = {id:123,event:"workflow_dispatch",head_branch:"main",display_title:item.title,
   path:".github/workflows/"+task.workflow,created_at:item.slot,status:"completed",conclusion:"success",
   run_attempt:1,head_sha:"a".repeat(40),
@@ -91,7 +91,10 @@ test("write step adopts a newly visible run and fails closed on a fresh read err
   assert.equal((await send([get([]),get([run]),run,jobs(job)],calls)).run_id,run.id);
   assert.deepEqual(calls,["GET","GET","GET","GET"]);
   const rejected=[];
-  await assert.rejects(send([get([]), 502],rejected),/Run lookup failed: 502/);
+  const failed=await send([get([]), 502],rejected);
+  assert.equal(failed.dispatch,"not_sent");
+  assert.equal(failed.phase,"last_lookup");
+  assert.equal(failed.reason,"Run lookup failed: 502");
   assert.deepEqual(rejected,["GET","GET"]);
 });
 test("prior runs suppress POST, invalid state or identity never passes",async()=>{
@@ -166,7 +169,7 @@ test("bad or expired instance cannot submit",async()=>{
   assert.deepEqual(calls,["GET","GET"]);
 });
 test("a silent primary, disabled workflow, or stale registry is visible even on idle days",async()=>{
-  const stamp=Date.parse("2026-12-11T23:10:00Z");
+  const stamp=Date.parse("2026-12-11T23:20:00Z");
   const check=b=>tick({...env,TASK_SLOT:b},{scheduledTime:stamp+120000,cron:SECONDARY},true,stamp+120000);
   const id="pulse-"+stamp;
   const signal={instanceId:id,payload:{pulse:stamp}};
