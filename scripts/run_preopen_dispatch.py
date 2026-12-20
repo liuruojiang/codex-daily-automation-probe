@@ -25,6 +25,9 @@ def write_record(path, value):
 
 
 def launch_disposition(day, started):
+    # Monday 21 Dec still belongs to Friday's legacy close.
+    if started.date().isoformat() > "2026-12-21":
+        return "valuation_only_no_preopen"
     if not time(9) <= started.time() < time(9, 30):
         return "outside_preopen_window"
     if (day / "dispatch-intent.json").exists():

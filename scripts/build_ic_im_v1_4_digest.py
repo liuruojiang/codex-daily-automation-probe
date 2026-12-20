@@ -532,7 +532,17 @@ def momentum_reason(product: str, signal: dict[str, Any]) -> str:
     )
 
 
+def valuation_only(data):
+    day = str(data.get("market_date") or data.get("completed_day") or "")[:10]
+    return bool(day and day[0].isdigit() and day >= str(delivery_contract.VALUATION_ONLY_FROM))
+
+
 def grid_reason(product: str, signal: dict[str, Any]) -> str:
+    if valuation_only(signal):
+        entry, exit_ = (.5, 1.) if product == "IC" else (.9, 1.7)
+        return (f"纯估值网格：估值分 {decimal(signal['score'])}，≤{entry:g} 入场、≥{exit_:g} 退出，中间维持。"
+                f"当前 {number(signal['grid_current'])} 倍，目标 {number(signal['grid_target'])} 倍。"
+                "网格不额外买 Put。")
     if signal.get("grid_action") == "UNCONFIRMED":
         return "独立网格：百分位缺少合格读数，网格及合计目标未确认；其他模块照常展示。" + jiu_reference_text(signal)
     if str(signal.get("market_date", ""))[:10] >= "2026-10-08":
@@ -1077,6 +1087,8 @@ def product_reasons(product: str, signal: dict[str, Any]) -> list[str]:
         valuation_disclosure(signal),
         momentum_reason(product, signal),
         grid_reason(product, signal),
+        *([signal["core_calibration_text"], "核心买 Put 以连续持仓加权平均成本为准，收盘达到三倍时按规则兑现并重买。"]
+          if valuation_only(signal) else []),
         put_reason(product, signal),
         f"Put报价口径：{signal.get('put_market') or 'N/A（缺少报价证据）'}",
         call_reason(product, signal),
@@ -1227,6 +1239,8 @@ def composite_reference_text(payload: dict[str, Any]) -> str:
 
 def fear_observation_text(payload: dict[str, Any]) -> str:
     day = str(payload.get("market_date", "未知日期"))
+    if valuation_only(payload):
+        return "网格仅依据估值分，收盘确认、下一交易日开盘执行。期货倍数是模型目标，账户手数按普通底仓校准单独核对。"
     if day < "2026-10-08":
         return f"当日恐慌指数（{day}）：历史日报未接入该来源，未核验。"
     if payload.get("status") in {"ok", "partial"} and payload.get("signals"):
@@ -1294,7 +1308,7 @@ def product_card(product: str, signal: dict[str, Any], actionable: bool) -> str:
         [
             leg_row("核心期货", core_current, core_target, f"动作：{action_cn(signal.get('core_action'))}"),
             leg_row("动量袖", momentum_current, momentum_target, f"动作：{action_cn(signal.get('momentum_action'))}"),
-            leg_row("估值/恐慌网格" if str(signal.get("market_date", ""))[:10] >= "2026-10-08" else "估值网格",
+            leg_row("纯估值网格" if valuation_only(signal) else "估值/恐慌网格" if str(signal.get("market_date", ""))[:10] >= "2026-10-08" else "估值网格",
                     grid_current, grid_target, f"动作：{action_cn(signal.get('grid_action'))}"),
             leg_row("Put保护", put_current, put_target, f"动作：{action_cn(signal.get('put_action'))}"),
             leg_row("Call", call_current, call_target, "IC明确禁止Call" if product == "IC" else f"动作：{action_cn(signal.get('call_action'))}"),
@@ -1344,6 +1358,8 @@ def build_success_html(payload: dict[str, Any], run_url: str) -> str:
     day = str(payload.get("market_date" if realtime else "completed_day", "未知日期"))
     mode_text = "盘中实时预估" if realtime else "收盘确认"
     headline = "存在预估调整" if actionable and realtime else "盘中暂时无需调整" if realtime else "存在下一交易日调整" if actionable else "无需调整"
+    if valuation_only(payload):
+        headline = "模型" + headline
     warning = (
         "盘中结果会随行情变化，必须等待收盘确认；本邮件不会自动下单。"
         if realtime
@@ -1393,7 +1409,7 @@ def build_success_html(payload: dict[str, Any], run_url: str) -> str:
   </td></tr>
   <tr><td style="padding:18px 18px 2px;background:#f8fafc;">
     {notice_html}<div style="margin-bottom:16px;padding:14px 15px;background:{banner_bg};border:1px solid {accent}33;border-radius:12px;color:#344054;font-size:14px;line-height:1.6;"><strong style="color:{accent};">{escaped(headline)}</strong><br>{escaped(warning)}</div>
-    <div style="margin-bottom:16px;padding:14px 15px;background:#fffaeb;border:1px solid #fedf89;border-radius:12px;color:#7a2e0e;font-size:14px;line-height:1.6;"><strong>今日恐慌指数</strong><br>{escaped(fear_observation_text(payload))}</div>
+    <div style="margin-bottom:16px;padding:14px 15px;background:#fffaeb;border:1px solid #fedf89;border-radius:12px;color:#7a2e0e;font-size:14px;line-height:1.6;"><strong>{"纯估值网格" if valuation_only(payload) else "今日恐慌指数"}</strong><br>{escaped(fear_observation_text(payload))}</div>
     <div style="margin-bottom:16px;padding:14px 15px;background:#fffaeb;border:1px solid #fedf89;border-radius:12px;color:#7a2e0e;font-size:14px;line-height:1.6;"><strong>估值数据来源</strong><br>{escaped(valuation_banner(signals))}</div>
     <div style="margin-bottom:16px;font-size:14px;line-height:1.6;">{escaped(payload.get('grid_release_note', ''))}</div>
     {cards}
@@ -1503,7 +1519,7 @@ def build_failure_html(payload: dict[str, Any], run_url: str) -> str:
 <body style="margin:0;padding:24px 10px;background:#f2f4f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',Arial,sans-serif;color:#101828;">
 <div style="max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #fecdca;border-radius:16px;overflow:hidden;">
   <div style="padding:22px;background:#b54708;color:#ffffff;"><div style="font-size:12px;font-weight:700;">IC / IM 1.4-r1 · {escaped(mode_text)}</div><div style="margin-top:8px;font-size:24px;font-weight:760;">当日信号警告</div></div>
-  <div style="padding:20px;color:#344054;font-size:14px;line-height:1.7;"><strong>当日新目标尚未确认，请勿依据旧邮件调整。</strong>{notice_html}<p>{escaped(fear_observation_text(payload))}</p><p>{escaped(payload.get('fear_warning', '恐慌读数仅供独立观察'))}</p><p>提示：{escaped(payload.get('error_type', 'RuntimeError'))}: {escaped(payload.get('error', '未知原因'))}</p><p>持久账本不会把未确认目标记为当日信号。</p>{link}</div>
+  <div style="padding:20px;color:#344054;font-size:14px;line-height:1.7;"><strong>当日新目标尚未确认，请勿依据旧邮件调整。</strong>{notice_html}<p>{escaped(fear_observation_text(payload))}</p>{'' if valuation_only(payload) else '<p>' + escaped(payload.get('fear_warning', '恐慌读数仅供独立观察')) + '</p>'}<p>提示：{escaped(payload.get('error_type', 'RuntimeError'))}: {escaped(payload.get('error', '未知原因'))}</p><p>持久账本不会把未确认目标记为当日信号。</p>{link}</div>
 </div></body></html>'''
 
 
@@ -1562,7 +1578,11 @@ def validate_success_payload(payload: dict[str, Any]) -> None:
         raise ValueError("result must contain IC and IM signals")
     from ic_im_v1_4_delivery_contract import validate_report_clock
     validate_report_clock(payload, days["market_date"])
-    if days["market_date"] >= date(2026, 10, 8):
+    if days["market_date"] >= delivery_contract.VALUATION_ONLY_FROM:
+        # marker_name checked the independent score, state, action and real generation clock.
+        if payload.get("grid_policy_revision") != delivery_contract.VALUATION_ONLY_GRID:
+            raise ValueError("expected pure valuation grid")
+    elif days["market_date"] >= date(2026, 10, 8):
         expected_grid = ("ic_im_or_fear15_paired_exit50_20261203_v1" if days["market_date"] >= FIX12_EFFECTIVE_DATE
                          else "ic_im_or_fear25_paired_exit50_20261008_v1")
         if payload.get("grid_policy_revision") != expected_grid:
@@ -1627,7 +1647,7 @@ def validate_success_payload(payload: dict[str, Any]) -> None:
                     not math.isfinite(active_abs) or
                     signal.get("momentum_abs_on") is not (active_abs > 0.0)):
                 raise ValueError("fix11 IC Abs40 static signal fields missing or inconsistent")
-        if days["market_date"] >= date(2026, 10, 8):
+        if date(2026, 10, 8) <= days["market_date"] < delivery_contract.VALUATION_ONLY_FROM:
             if signal.get("grid_policy_revision") != payload.get("grid_policy_revision"):
                 raise ValueError(f"{product} fix10 grid policy mismatch")
             for field, units in (("grid_entry_source_current", signal["grid_current"]),
@@ -1698,6 +1718,8 @@ def build_success(payload: dict[str, Any], run_url: str, subject_prefix: str) ->
         else ("需调整" if actionable else "无需调整")
     )
     mode_tag = "盘中实时" if realtime else "收盘确认"
+    if valuation_only(payload):
+        tag = "模型" + tag
     replay = payload.get("signal_timing") == "retrospective_replay"
     if replay:
         mode_tag, tag = "历史模型补录", "参考差异" if actionable else "模型持仓维持"
@@ -1736,6 +1758,8 @@ def build_success(payload: dict[str, Any], run_url: str, subject_prefix: str) ->
             if realtime
             else "**存在下一交易日调整，请查看逐腿变化。**"
             if actionable
+            else "**IC、IM 模型目标均无需调整，实际账户底仓手数另行核对。**"
+            if valuation_only(payload)
             else "**IC、IM均无需调整。**"
         ),
         "",
@@ -1764,7 +1788,7 @@ def build_success(payload: dict[str, Any], run_url: str, subject_prefix: str) ->
         target_grid = number(signal.get("grid_target"))
         put = f"{put_text(product, signal, False)} → {put_text(product, signal, True)}"
         call = "明确禁止" if product == "IC" else f"{call_text(signal, False)} → {call_text(signal, True)}"
-        action = "；".join(actions[product]) or "无调整"
+        action = "；".join(actions[product]) or ("模型无调整" if valuation_only(payload) else "无调整")
         lines.append(
             f"| {product} | {current_total} → {target_total} | {current_mom} → {target_mom} | "
             f"{current_grid} → {target_grid} | {put} | {call} | {action} |"
@@ -1819,7 +1843,7 @@ def build_failure(payload: dict[str, Any], run_url: str, subject_prefix: str) ->
             "",
             *(["仅维护日历提醒；当日合约及数量尚未确认。", "", *[n + "\n" for n in notices]] if notices else []),
             f"- {fear_observation_text(payload)}",
-            f"- 恐慌数据提示：{payload.get('fear_warning', '读数仅供独立观察')}",
+            *([] if valuation_only(payload) else [f"- 恐慌数据提示：{payload.get('fear_warning', '读数仅供独立观察')}"]),
             f"- 构建：`{payload.get('build', 'N/A')}`",
             f"- 未确认原因：{payload.get('error_type', 'RuntimeError')}: {payload.get('error', '未知原因')}",
             "- 持久账本不会把未确认目标记为当日信号。",
@@ -1863,7 +1887,7 @@ def verified_failure_diagnostic(
         "diagnostic_report_market_date", "diagnostic_report_generated_at", "diagnostic_report_mode",
     }
     if not fields.intersection(payload):
-        if isinstance(proof, dict) and proof.get("release") in {"20261113-held-put-close-v1", "20261113-held-put-close-v2", "20261120-report-tenor-spreads-v1", "20261120-monthly-old-leg-digest-v1", "20261123-previous-session-master-v1", "20261124-report-index-basis-v1", "20261124-report-close-curve-v2", "20261124-report-close-observation-v3", "20261202-fear-formal-page-v1", "20261202-same-session-fear-v1", "20261202-same-session-fear-v2", "20261203-fix12-adversarial-repair-v4", "20261204-510500-paired-source-v1", "20261204-510500-paired-source-audit-v2", "20261204-510500-sina-close-identity-v1", "20261204-510500-quote-contract-v1", "20261215-intraday-carry-v1", "20261215-intraday-carry-v2", "20261218-monthly-put-v1", "20261218-monthly-put-v2"}:
+        if isinstance(proof, dict) and proof.get("release") in {"20261113-held-put-close-v1", "20261113-held-put-close-v2", "20261120-report-tenor-spreads-v1", "20261120-monthly-old-leg-digest-v1", "20261123-previous-session-master-v1", "20261124-report-index-basis-v1", "20261124-report-close-curve-v2", "20261124-report-close-observation-v3", "20261202-fear-formal-page-v1", "20261202-same-session-fear-v1", "20261202-same-session-fear-v2", "20261203-fix12-adversarial-repair-v4", "20261204-510500-paired-source-v1", "20261204-510500-paired-source-audit-v2", "20261204-510500-sina-close-identity-v1", "20261204-510500-quote-contract-v1", "20261215-intraday-carry-v1", "20261215-intraday-carry-v2", "20261218-monthly-put-v1", "20261218-monthly-put-v2", "20261221-valuation-basis-band-v1"}:
             raise ValueError("current producer requires a bound failure diagnostic")
         return None, None  # Old failures retain their original warning-only form.
     from datetime import datetime, timezone
@@ -1871,7 +1895,7 @@ def verified_failure_diagnostic(
     from zoneinfo import ZoneInfo
     source_files = proof.get("source_sha256") if isinstance(proof, dict) else None
     if (not isinstance(proof, dict) or proof.get("status") != "verified"
-            or proof.get("release") not in {"20261113-held-put-close-v1", "20261113-held-put-close-v2", "20261120-report-tenor-spreads-v1", "20261120-monthly-old-leg-digest-v1", "20261123-previous-session-master-v1", "20261124-report-index-basis-v1", "20261124-report-close-curve-v2", "20261124-report-close-observation-v3", "20261202-fear-formal-page-v1", "20261202-same-session-fear-v1", "20261202-same-session-fear-v2", "20261203-fix12-adversarial-repair-v4", "20261204-510500-paired-source-v1", "20261204-510500-paired-source-audit-v2", "20261204-510500-sina-close-identity-v1", "20261204-510500-quote-contract-v1", "20261215-intraday-carry-v1", "20261215-intraday-carry-v2", "20261218-monthly-put-v1", "20261218-monthly-put-v2"}
+            or proof.get("release") not in {"20261113-held-put-close-v1", "20261113-held-put-close-v2", "20261120-report-tenor-spreads-v1", "20261120-monthly-old-leg-digest-v1", "20261123-previous-session-master-v1", "20261124-report-index-basis-v1", "20261124-report-close-curve-v2", "20261124-report-close-observation-v3", "20261202-fear-formal-page-v1", "20261202-same-session-fear-v1", "20261202-same-session-fear-v2", "20261203-fix12-adversarial-repair-v4", "20261204-510500-paired-source-v1", "20261204-510500-paired-source-audit-v2", "20261204-510500-sina-close-identity-v1", "20261204-510500-quote-contract-v1", "20261215-intraday-carry-v1", "20261215-intraday-carry-v2", "20261218-monthly-put-v1", "20261218-monthly-put-v2", "20261221-valuation-basis-band-v1"}
             or not re.fullmatch(r"[0-9a-f]{40}", str(proof.get("strategy_sha", "")))
             or not isinstance(source_files, dict)
             or not re.fullmatch(r"[0-9a-f]{64}", str(
@@ -2028,6 +2052,7 @@ def source_provenance(path: str, expected_sha: str, expected_release: str | None
     files = proof.get("source_sha256")
     from hashlib import sha256
     releases = {
+        "20261221-valuation-basis-band-v1": "docs/icim_valuation_basis_band_20261221_v1_manifest.json",
         "20261218-monthly-put-v2": "docs/icim_monthly_put_20261218_v2_manifest.json",
         "20261218-monthly-put-v1": "docs/icim_monthly_put_20261218_v1_manifest.json",
         "20261215-intraday-carry-v2": "docs/icim_intraday_carry_20261215_v2_manifest.json",
@@ -2063,12 +2088,12 @@ def source_provenance(path: str, expected_sha: str, expected_release: str | None
     if (proof.get("status") != "verified" or proof.get("strategy_sha") != expected_sha
             or proof.get("release") not in releases
             or not re.fullmatch(r"[0-9a-f]{64}", str(proof.get("manifest_sha256", "")))
-            or not isinstance(files, dict) or len(files) != (34 if proof.get("release") in {"20261202-same-session-fear-v1", "20261202-same-session-fear-v2", "20261203-fix12-adversarial-repair-v4", "20261204-510500-paired-source-v1", "20261204-510500-paired-source-audit-v2", "20261204-510500-sina-close-identity-v1", "20261204-510500-quote-contract-v1", "20261215-intraday-carry-v1", "20261215-intraday-carry-v2", "20261218-monthly-put-v1", "20261218-monthly-put-v2"} else 32 if proof.get("release") in {"20261113-held-put-close-v1", "20261113-held-put-close-v2", "20261120-report-tenor-spreads-v1", "20261120-monthly-old-leg-digest-v1", "20261123-previous-session-master-v1", "20261124-report-index-basis-v1", "20261124-report-close-curve-v2", "20261124-report-close-observation-v3", "20261202-fear-formal-page-v1"} else 31 if proof.get("release") in {"20261112-expert-review-v5-r2", "20261112-expert-review-v5-r3"} else 29)
+            or not isinstance(files, dict) or len(files) != (34 if proof.get("release") in {"20261202-same-session-fear-v1", "20261202-same-session-fear-v2", "20261203-fix12-adversarial-repair-v4", "20261204-510500-paired-source-v1", "20261204-510500-paired-source-audit-v2", "20261204-510500-sina-close-identity-v1", "20261204-510500-quote-contract-v1", "20261215-intraday-carry-v1", "20261215-intraday-carry-v2", "20261218-monthly-put-v1", "20261218-monthly-put-v2", "20261221-valuation-basis-band-v1"} else 32 if proof.get("release") in {"20261113-held-put-close-v1", "20261113-held-put-close-v2", "20261120-report-tenor-spreads-v1", "20261120-monthly-old-leg-digest-v1", "20261123-previous-session-master-v1", "20261124-report-index-basis-v1", "20261124-report-close-curve-v2", "20261124-report-close-observation-v3", "20261202-fear-formal-page-v1"} else 31 if proof.get("release") in {"20261112-expert-review-v5-r2", "20261112-expert-review-v5-r3"} else 29)
             or "run_ic_im_v1_4_github_digest.py" not in files
             or files != expected_files or proof.get("manifest_sha256") != sha256(expected_raw).hexdigest()
             or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in files.values())):
         raise ValueError("source provenance does not match this run's execution inventory")
-    if proof.get("release") in {"20261112-expert-review-v5-r2", "20261112-expert-review-v5-r3", "20261113-held-put-close-v1", "20261113-held-put-close-v2", "20261120-report-tenor-spreads-v1", "20261120-monthly-old-leg-digest-v1", "20261123-previous-session-master-v1", "20261124-report-index-basis-v1", "20261124-report-close-curve-v2", "20261124-report-close-observation-v3", "20261202-fear-formal-page-v1", "20261202-same-session-fear-v1", "20261202-same-session-fear-v2", "20261203-fix12-adversarial-repair-v4", "20261204-510500-paired-source-v1", "20261204-510500-paired-source-audit-v2", "20261204-510500-sina-close-identity-v1", "20261204-510500-quote-contract-v1", "20261215-intraday-carry-v1", "20261215-intraday-carry-v2", "20261218-monthly-put-v1", "20261218-monthly-put-v2"}:
+    if proof.get("release") in {"20261112-expert-review-v5-r2", "20261112-expert-review-v5-r3", "20261113-held-put-close-v1", "20261113-held-put-close-v2", "20261120-report-tenor-spreads-v1", "20261120-monthly-old-leg-digest-v1", "20261123-previous-session-master-v1", "20261124-report-index-basis-v1", "20261124-report-close-curve-v2", "20261124-report-close-observation-v3", "20261202-fear-formal-page-v1", "20261202-same-session-fear-v1", "20261202-same-session-fear-v2", "20261203-fix12-adversarial-repair-v4", "20261204-510500-paired-source-v1", "20261204-510500-paired-source-audit-v2", "20261204-510500-sina-close-identity-v1", "20261204-510500-quote-contract-v1", "20261215-intraday-carry-v1", "20261215-intraday-carry-v2", "20261218-monthly-put-v1", "20261218-monthly-put-v2", "20261221-valuation-basis-band-v1"}:
         if proof.get("support_sha256") != json.loads(expected_raw)["support_files"]:
             raise ValueError("source provenance lacks exact approved-calendar support bytes")
     from datetime import datetime, timezone
@@ -2092,7 +2117,7 @@ def main() -> int:
                               args.expected_source_release or None)
 
     payload = json.loads(Path(args.result).read_text(encoding="utf-8"))
-    if (proof and proof.get("release") in {"20261109-fear-source-round2-v3", "20261112-expert-review-v5-r2", "20261112-expert-review-v5-r3", "20261113-held-put-close-v1", "20261113-held-put-close-v2", "20261120-report-tenor-spreads-v1", "20261120-monthly-old-leg-digest-v1", "20261123-previous-session-master-v1", "20261124-report-index-basis-v1", "20261124-report-close-curve-v2", "20261124-report-close-observation-v3", "20261202-fear-formal-page-v1", "20261202-same-session-fear-v1", "20261202-same-session-fear-v2", "20261203-fix12-adversarial-repair-v4", "20261204-510500-paired-source-v1", "20261204-510500-paired-source-audit-v2", "20261204-510500-sina-close-identity-v1", "20261204-510500-quote-contract-v1", "20261215-intraday-carry-v1", "20261215-intraday-carry-v2", "20261218-monthly-put-v1", "20261218-monthly-put-v2"}
+    if (proof and proof.get("release") in {"20261109-fear-source-round2-v3", "20261112-expert-review-v5-r2", "20261112-expert-review-v5-r3", "20261113-held-put-close-v1", "20261113-held-put-close-v2", "20261120-report-tenor-spreads-v1", "20261120-monthly-old-leg-digest-v1", "20261123-previous-session-master-v1", "20261124-report-index-basis-v1", "20261124-report-close-curve-v2", "20261124-report-close-observation-v3", "20261202-fear-formal-page-v1", "20261202-same-session-fear-v1", "20261202-same-session-fear-v2", "20261203-fix12-adversarial-repair-v4", "20261204-510500-paired-source-v1", "20261204-510500-paired-source-audit-v2", "20261204-510500-sina-close-identity-v1", "20261204-510500-quote-contract-v1", "20261215-intraday-carry-v1", "20261215-intraday-carry-v2", "20261218-monthly-put-v1", "20261218-monthly-put-v2", "20261221-valuation-basis-band-v1"}
             and payload.get("status") in {"ok", "partial"} and "report_sha256" not in payload):
         raise ValueError("current IC/IM producer requires report_sha256")
     if str(payload.get("strategy_revision")) != "r1":

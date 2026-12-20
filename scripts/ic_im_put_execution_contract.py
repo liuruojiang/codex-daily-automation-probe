@@ -125,6 +125,24 @@ def validate_execution(product: str, signal: dict, *, is_session, adjacent_sessi
         return
     if signal.get("v14_execution_revision") != REVISION or fields - signal.keys():
         raise ValueError("Put opening revision/state missing from current producer")
+    if day >= date(2026, 12, 21) and signal.get("v14_profit_pending") and str(signal.get("v14_profit_trigger_day")) == str(day):
+        basis = _number(signal.get("v14_core_put_entry_premium"), "continuous weighted core premium")
+        mark = _number(signal.get("v14_core_put_mark"), "core closing mark")
+        if (signal.get("close_confirmed") is not True or signal.get("v14_core_put_profit3x_eligible") is not True
+                or (mark < 3 * basis and not math.isclose(mark, 3 * basis, rel_tol=1e-14))):
+            raise ValueError("new 3x plan lacks a confirmed weighted-cost trigger")
+        # The monthly contract has already checked the full lock and dated price set.
+        # A new trigger must sell the newly held leg and use its close, not its cost.
+        monthly = signal.get("monthly_put_close_event")
+        if monthly is not None:
+            core = monthly["plan"]["new"]["core"]
+            leg = (core["contract"], core.get("security_id"))
+            quotes = [row["close"] for row in monthly["prices"]
+                      if (row["contract"], row.get("security_id")) == leg and row["day"] == str(day)]
+            if (quotes != [mark] or leg != (signal.get("v14_profit_old_contract"),
+                                           signal.get("v14_profit_old_security_id"))
+                    or core["qty"] != signal.get("v14_profit_old_qty")):
+                raise ValueError("new 3x plan differs from monthly closing evidence")
     events = signal["v14_opening_events"]
     if not isinstance(events, list):
         raise ValueError("Put opening events must be a list")

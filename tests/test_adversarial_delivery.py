@@ -72,7 +72,13 @@ def test_marker_rejects_invalid_calendar_dates_and_non_sha(day, digest):
 @settings(max_examples=40)
 @given(st.sampled_from(['realtime', 'close_confirmed']), st.dates(min_value=date(2020,1,1), max_value=date(2030,12,31)), st.binary(min_size=32,max_size=32))
 def test_marker_and_gate_roundtrip(mode, day, digest):
-    name = marker.marker_name({'status':'ok', **current_ic_identity(day), 'publication_mode':mode, 'market_date':day.isoformat(), 'digest':digest.hex()})
+    payload = {'status':'ok', **current_ic_identity(day), 'publication_mode':mode,
+               'market_date':day.isoformat(), 'digest':digest.hex()}
+    if day >= date(2026, 12, 21):
+        with pytest.raises(ValueError, match='valuation-only'):
+            marker.marker_name(payload)
+        return
+    name = marker.marker_name(payload)
     assert ic_gate.marker_exists({'artifacts':[{'name':name, 'expired':False}]}, ic_gate.marker_prefix(day, mode))
     assert not ic_gate.marker_exists({'artifacts':[{'name':name, 'expired':True}]}, ic_gate.marker_prefix(day, mode))
 

@@ -10,13 +10,14 @@ import build_ic_im_v1_4_digest as digest
 import ic_im_v1_4_delivery_contract as contract
 
 
-DAY = date(2026, 12, 21)
-PRIOR = "2026-12-18"
+# Exercise the previous-session feed policy before its retirement.
+DAY = date(2026, 12, 18)
+PRIOR = "2026-12-17"
 
 
 @pytest.fixture
 def estimate(monkeypatch):
-    clock = datetime.fromisoformat("2026-12-21T14:20:00+08:00")
+    clock = datetime.fromisoformat("2026-12-18T14:20:00+08:00")
     monkeypatch.setattr(contract, "_validation_clock", lambda: clock)
     return dict(
         fear_strategy_metric="legacy_six_component_sentiment",
@@ -32,10 +33,10 @@ def estimate(monkeypatch):
         fear_csv_sha256="1" * 64, fear_page_sha256="2" * 64,
         fear_csv_observations={PRIOR: 37.6}, fear_csv_latest_date=PRIOR, fear_csv_latest_value=37.6,
         fear_page_data_date=PRIOR, fear_page_value=37.6,
-        fear_page_updated_at="2026-12-21T06:19:00+08:00",
-        fear_fetch_started_at="2026-12-21T14:15:00+08:00",
-        fear_retrieved_at="2026-12-21T14:15:05+08:00",
-        signal_generated_at="2026-12-21T14:16:00+08:00",
+        fear_page_updated_at="2026-12-18T06:19:00+08:00",
+        fear_fetch_started_at="2026-12-18T14:15:00+08:00",
+        fear_retrieved_at="2026-12-18T14:15:05+08:00",
+        signal_generated_at="2026-12-18T14:16:00+08:00",
     )
 
 
@@ -49,7 +50,7 @@ def test_report_names_real_previous_session(estimate):
 
 @pytest.mark.parametrize("mode,patch", [
     ("close_confirmed", {}), ("close_confirmed", {"close_confirmed": True}),
-    ("realtime", {"fear_data_date": "2026-12-17"}),
+    ("realtime", {"fear_data_date": "2026-12-16"}),
     ("realtime", {"fear_page_value": 40.0, "fear_cross_validation": "mismatch"}),
     ("realtime", {"fear_latest_available_date": DAY.isoformat()}),
     ("realtime", {"fear_fallback_applied": False}),
@@ -61,9 +62,9 @@ def test_intraday_carry_cannot_be_promoted(estimate, mode, patch):
 
 @pytest.mark.parametrize("patch", [
     {"signal_generated_at": None}, {"signal_generation_timing": "close_confirmed"},
-    {"mode": "close"}, {"fear_page_updated_at": "2026-12-18T15:00:00+08:00"},
-    {"fear_fetch_started_at": "2026-12-21T08:45:00+08:00"},
-    {"fear_source_warning": ""}, {"fear_retrieved_at": "2026-12-21T12:10:00+08:00"},
+    {"mode": "close"}, {"fear_page_updated_at": "2026-12-17T15:00:00+08:00"},
+    {"fear_fetch_started_at": "2026-12-18T08:45:00+08:00"},
+    {"fear_source_warning": ""}, {"fear_retrieved_at": "2026-12-18T12:10:00+08:00"},
 ])
 def test_carry_requires_consistent_clock_and_disclosure(estimate, patch):
     with pytest.raises(RuntimeError):
