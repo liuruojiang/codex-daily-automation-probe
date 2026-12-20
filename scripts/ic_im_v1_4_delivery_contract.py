@@ -826,15 +826,18 @@ def validate_valuation_grid(product, signal, day, mode):
         raise ValueError("valuation grid thresholds are inconsistent")
     provenance = signal.get("valuation_provenance")
     if (not isinstance(provenance, dict) or provenance.get("market_date") != str(day)
-            or provenance.get("revision") != "legulegu_daily_v1" or not provenance.get("reason")
+            or provenance.get("revision") != "legulegu_daily_v1"
+            or not isinstance(provenance.get("reason"), str) or not provenance["reason"].strip()
             or provenance.get("mode") not in ("vip_actual", "proxy")):
         raise ValueError("missing valuation evidence")
     if provenance["mode"] == "vip_actual":
         if (mode == "realtime" or provenance.get("real_data_date") != str(day)
-                or not re.fullmatch("[0-9a-f]{64}", str(provenance.get("snapshot_sha256")))):
+                or not isinstance(provenance.get("snapshot_sha256"), str)
+                or not re.fullmatch("[0-9a-f]{64}", provenance["snapshot_sha256"])):
             raise ValueError("unverified close valuation")
-    elif date.fromisoformat(str(provenance.get("proxy_anchor_date"))) > day:
-        raise ValueError("proxy valuation must disclose its anchor and reason")
+    elif (provenance.get("proxy_anchor_date") != "2026-08-14"
+          or "snapshot_sha256" in provenance or "fetched_at" in provenance):
+        raise ValueError("proxy valuation has wrong anchor or conflicting actual data")
     score = quantity(signal.get("score"), "valuation score", signed=True)
     held = quantity(signal.get("grid_current"), "grid held")
     target = quantity(signal.get("grid_target"), "grid target")
@@ -856,6 +859,12 @@ def validate_valuation_grid(product, signal, day, mode):
     if (any(t.utcoffset() is None for t in stamps) or not stamps[0] <= stamps[1] <= _validation_clock()):
         raise ValueError("invalid valuation grid generation clock")
     begin, end = [t.astimezone(BEIJING) for t in stamps]
+    if provenance["mode"] == "vip_actual":
+        fetched = datetime.fromisoformat(str(provenance.get("fetched_at")))
+        # Producer records the calculation start at second precision.
+        if (fetched.utcoffset() is None or fetched < datetime.combine(day, time(15), BEIJING)
+                or fetched.replace(microsecond=0) > begin):
+            raise ValueError("close valuation was unavailable at signal calculation")
     if mode == "realtime":
         if not all(_continuous_session(t, day) for t in (begin, end)):
             raise ValueError("valuation preview is outside the trading session")
