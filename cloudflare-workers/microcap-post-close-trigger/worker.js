@@ -969,7 +969,11 @@ export function closeInstanceId(scheduledTime) {
   return "icim-fix12-close-" + new Date(scheduledTime).toISOString().slice(0, 10);
 }
 
+// The final legacy session (2026-12-18) was committed at sequence 61.
+// Do not create a dated instance even if a stale deployment flag is restored.
+const ICIM_PREOPEN_END = Date.parse("2026-12-21T00:00:00+08:00");
 export function icimPreopenSlot(scheduledTime) {
+  if (scheduledTime >= ICIM_PREOPEN_END) return null;
   if (!Number.isSafeInteger(scheduledTime)) return null;
   const clock = new Date(scheduledTime);
   const weekday = clock.getUTCDay();
@@ -981,7 +985,7 @@ export function icimPreopenSlot(scheduledTime) {
 }
 
 function requireIcimPreopenWindow(env, slot, now) {
-  if (env.ICIM_PREOPEN_OWNER !== "cloud" || now < slot.scheduledTime ||
+  if (env.ICIM_PREOPEN_OWNER !== "cloud" || now >= ICIM_PREOPEN_END || now < slot.scheduledTime ||
       now >= slot.scheduledTime + 30 * 60_000) throw new Error("IC/IM preopen owner or window differs");
 }
 
@@ -1246,7 +1250,7 @@ export default {
       }
       return;
     }
-    if (controller.cron === "0 1 * * *" && env.ICIM_PREOPEN_ENABLED === "true") {
+    if (controller.cron === "0 1 * * *" && controller.scheduledTime < ICIM_PREOPEN_END && env.ICIM_PREOPEN_ENABLED === "true") {
       const weekday = new Date(controller.scheduledTime).getUTCDay();
       if (weekday >= 1 && weekday <= 5) {
         if (env.ICIM_PREOPEN_OWNER === "cloud") {

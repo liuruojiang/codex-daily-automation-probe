@@ -417,6 +417,35 @@ test("cloud preopen triggers share one durable identity across sources and retri
   }));
 });
 
+test("retired preopen cannot create a slot or dispatch on either clock, including stale flags", async (t) => {
+  const config = JSON.parse(await readFile(new URL("./wrangler.jsonc", import.meta.url), "utf8"));
+  assert.equal(config.vars.ICIM_PREOPEN_ENABLED, "false");
+  assert.equal(config.vars.ICIM_LEGULEGU_DAILY_ENABLED, "true");
+  const calls = [], slots = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    calls.push(String(url));
+    return new Response(null, {status:204});
+  });
+  for (const day of ["2026-12-21", "2026-12-22", "2027-01-04"]) {
+    for (const owner of ["cloud", undefined]) {
+      const bindings = {...env, MEMBER_DAILY_ENABLED:"false", ICIM_PREOPEN_ENABLED:"true",
+        ICIM_PREOPEN_OWNER:owner, QUANT_CLOUD_SLOT:{async create(slot){slots.push(slot.id);}}};
+      await scheduled("0 1 * * *", day+"T01:00:08Z", bindings);
+      for (const mm of ["00","05","20"]) {
+        const stamp = day+"T01:"+mm+":13Z";
+        assert.equal(icimPreopenSlot(Date.parse(stamp)), null);
+        await scheduled("0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI", stamp, bindings);
+      }
+    }
+  }
+  assert.equal(calls.filter(url=>url.includes("ai-hot-digest.yml")).length, 6);
+  assert.deepEqual(calls.filter(url=>url.includes("ic-im-v1-4")), []);
+  assert.deepEqual(slots.filter(id=>id.startsWith("icim-preopen-")), []);
+  const stamp=Date.parse("2026-12-21T01:00:00Z");
+  await assert.rejects(dispatchIcimPreopen({...env,ICIM_PREOPEN_OWNER:"cloud"},
+    {scheduledTime:stamp,id:"icim-preopen-2026-12-21"}, stamp),/window/);
+});
+
 test("preopen attaches to the exact run and fails closed on ambiguous or incomplete reads", async (t) => {
   const slot = icimPreopenSlot(Date.parse("2026-12-09T01:00:07Z"));
   const bindings = { ...env, ICIM_PREOPEN_OWNER: "cloud" };

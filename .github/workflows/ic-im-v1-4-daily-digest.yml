@@ -379,6 +379,7 @@ jobs:
             --target state
 
       - name: Verify v1.4 ledger chain and migration proof before runner import
+        id: verified_chain
         if: steps.delivery_gate.outputs.should_send == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.external_schedule != true) || steps.calendar.outputs.trade_day == 'true')
         env:
           ICIM_REQUIRE_MIGRATION: "1"
@@ -395,6 +396,9 @@ jobs:
           store = state.StateStore("state")
           latest = store.load_latest()
           state.anchors_from_record(latest)
+          # Only a ledger older than the last confirmed legacy close can lack a pending receipt.
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("legacy_pending=" + str(str(latest["verified_day"])[:10] < "2026-12-18").lower(), file=out)
           target = os.environ["TARGET_DATE"]
           if target and str(latest["verified_day"])[:10] > target:
               raise ValueError(f"Official ICIM ledger {latest['verified_day']} already exceeds planned close {target}")
@@ -410,7 +414,7 @@ jobs:
 
       - name: Restore original pending fear inputs for close catch-up
         id: pending_inputs
-        if: steps.delivery_gate.outputs.should_send == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.external_schedule != true) || steps.calendar.outputs.trade_day == 'true')
+        if: steps.verified_chain.outputs.legacy_pending == 'true' && steps.delivery_gate.outputs.should_send == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.external_schedule != true) || steps.calendar.outputs.trade_day == 'true')
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TARGET_DAY: ${{ steps.calendar.outputs.target_day }}

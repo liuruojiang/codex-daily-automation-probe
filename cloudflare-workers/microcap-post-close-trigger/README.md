@@ -13,6 +13,11 @@ All times below are Beijing / Asia/Shanghai (UTC+8):
 | 20:00 | Monday–Friday | IC/IM v1.4, close-confirmed | Cloudflare |
 | 20:30, 20:50, 21:30, 22:10 | Monday–Friday | A-share portfolio delivery and same-session reconciliation | Owner dispatch |
 
+The legacy IC/IM sentiment pre-open dispatch is retired after the verified
+18 December 2026 close. The shared morning ticks still serve other workflows.
+The separate 09:35 expiry registration is disabled on both registry clocks.
+Keep 19:30 valuation, its 19:40 retry, and the formal close.
+
 The two research digests use `send_email: true`; the China-market digests retain
 their publication-mode inputs. Cron expressions are UTC, so ETF's 23:30 UTC
 trigger belongs to the following Beijing calendar day. Weekend ETF content rules
