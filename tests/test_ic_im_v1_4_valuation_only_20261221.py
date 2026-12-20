@@ -66,6 +66,53 @@ def test_full_intraday_without_sentiment(tmp_path, monkeypatch):
         assert not any(word in body for word in ("恐贪", "恐慌", "9圈", "百分位取数提示"))
 
 
+def test_dated_rule_overrides_stale_release_note(tmp_path, monkeypatch):
+    result = modern(tmp_path, monkeypatch)
+    result["grid_release_note"] = "恐慌≤15 仍开仓"
+    for body in (digest.build_success(result, "", "")[1], digest.build_success_html(result, "")):
+        assert "恐慌" not in body and "IM估值≤0.9进、≥1.7出" in body
+    result["market_date"] = "2026-12-18"
+    assert digest.grid_release_note(result) == result["grid_release_note"]
+
+
+@pytest.mark.parametrize("change", [
+    {"proxy_anchor_date": "2026-08-13"}, {"fetched_at": None}, {"snapshot_sha256": "a"*64},
+    {"reason": "   "}, {"reason": 123},
+])
+def test_mixed_proxy_rejected(change, tmp_path, monkeypatch):
+    result = modern(tmp_path, monkeypatch)
+    result["signals"]["IC"]["valuation_provenance"].update(change)
+    with pytest.raises(ValueError):
+        gate.validate_fear_publication(result)
+
+
+def test_actual_valuation_is_available_before_use(tmp_path, monkeypatch):
+    result = modern(tmp_path, monkeypatch)
+    signal = result["signals"]["IM"]
+    evidence = signal["valuation_provenance"]
+    evidence.update(mode="vip_actual", real_data_date=DAY, snapshot_sha256="a"*64,
+                    fetched_at=DAY+"T15:00:00+08:00", reason="当日完整VIP估值校验通过")
+    with pytest.raises(ValueError):
+        gate.validate_valuation_grid("IM", signal, date.fromisoformat(DAY), "realtime")
+    monkeypatch.setattr(gate, "_validation_clock", lambda: NOW.replace(hour=21))
+    signal.update(close_confirmed=True, persistence_eligible=True, signal_generation_timing="close_confirmed",
+                  signal_generated_at=DAY+"T20:00:02+08:00", signal_calculation_started_at=DAY+"T20:00:01+08:00")
+
+    def check():
+        gate.validate_valuation_grid("IM", signal, date.fromisoformat(DAY), "close_confirmed")
+
+    for fetched in (DAY+"T15:00:00+08:00", DAY+"T12:00:01.123456+00:00"):
+        evidence["fetched_at"] = fetched
+        check()
+    for fetched in (None, DAY+"T19:00:00", DAY+"T14:59:59+08:00", DAY+"T20:00:02+08:00"):
+        evidence["fetched_at"] = fetched
+        with pytest.raises(ValueError):
+            check()
+    evidence.update(fetched_at=DAY+"T18:00:00+08:00", snapshot_sha256=int("1"*64))
+    with pytest.raises(ValueError):
+        check()
+
+
 @pytest.mark.parametrize("change", [
     {"grid_target": .5}, {"score": None}, {"score": True}, {"grid_entry_source_current": "fear_only"},
     {"grid_action": "ADD_GRID"}, {"grid_transition_reason": "exit_valuation"},

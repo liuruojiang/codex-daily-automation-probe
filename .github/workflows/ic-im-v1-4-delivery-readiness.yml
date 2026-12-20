@@ -221,7 +221,7 @@ jobs:
       - name: Validate the normal digest and dated marker without publishing
         id: qualify
         run: |
-          python automation/scripts/build_ic_im_v1_4_digest.py --result readiness-artifacts/result.json --source-provenance readiness-artifacts/program-source.json --expected-source-sha ${{ steps.pin.outputs.sha }} --expected-source-release 20261221-valuation-basis-band-v1 --out-dir readiness-mail
+          python automation/scripts/build_ic_im_v1_4_digest.py --result readiness-artifacts/result.json --source-provenance readiness-artifacts/program-source.json --expected-source-sha ${{ steps.pin.outputs.sha }} --expected-source-release 20261221-valuation-basis-band-v2 --out-dir readiness-mail
           if python -c 'import json,sys;sys.exit(json.load(open("readiness-artifacts/result.json")).get("pending_fear_digest") is None)'; then
             python automation/scripts/icim_pending_fear_artifact.py --state-dir readiness-state --target-day "$COMPLETED_DAY" --strategy-root strategy --verify-only --result readiness-artifacts/result.json
             python - <<'PY'
