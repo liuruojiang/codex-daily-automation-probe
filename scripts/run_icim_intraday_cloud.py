@@ -68,14 +68,22 @@ def _check_section(section, signal, partial):
     if date_row != (f"信号日：**{signal['market_date']}**；下一交易日：**{signal['next_trade_date']}**；"
                     "状态：**盘中值，必须等待本交易日收盘确认**。"):
         raise ValueError('IC/IM report dates or phase differ from the native result')
-    score = 'N/A（未核验/未发布）' if partial else signal['fear_greed_index']
-    data_day = signal.get('fear_data_date') or '未发布'
-    basis = ('以数据日及状态为准' if partial else
-             f'沿用上一交易日 {data_day}（当日未发布；盘中预估）' if signal['fear_fallback_applied'] else '当日读数')
-    if not unique('- 恐贪读数：').startswith(
-            f"- 恐贪读数：**{score}**；数据日 `{data_day}`；"
-            f"数据状态 `{signal['fear_data_status']}`；使用口径：**{basis}**；"):
-        raise ValueError('IC/IM report differs from its dated Fear observation')
+    pure = signal["market_date"] >= "2026-12-21"
+    if pure:
+        if (partial or any(row.startswith(("- 恐贪读数：", "- **百分位取数提示：")) for row in section.splitlines())
+                or unique('- 纯估值网格：') != (
+                    f"- 纯估值网格：估值分 **{signal['score']:.3f}**；网格来源 "
+                    f"`{signal['grid_entry_source_current']}` → `{signal['grid_entry_source_target']}`。")):
+            raise ValueError("IC/IM pure valuation disclosure differs")
+    else:
+        score = 'N/A（未核验/未发布）' if partial else signal['fear_greed_index']
+        data_day = signal.get('fear_data_date') or '未发布'
+        basis = ('以数据日及状态为准' if partial else
+                 f'沿用上一交易日 {data_day}（当日未发布；盘中预估）' if signal['fear_fallback_applied'] else '当日读数')
+        if not unique('- 恐贪读数：').startswith(
+                f"- 恐贪读数：**{score}**；数据日 `{data_day}`；"
+                f"数据状态 `{signal['fear_data_status']}`；使用口径：**{basis}**；"):
+            raise ValueError('IC/IM report differs from its dated Fear observation')
     grid_delta = 'N/A'
     action = 'UNCONFIRMED'
     source = 'N/A（未确认）'
@@ -85,16 +93,22 @@ def _check_section(section, signal, partial):
         action = 'ADD_GRID' if movement > 0 else 'EXIT_GRID' if movement < 0 else 'HOLD'
         source = signal.get('grid_entry_source_target', 'N/A')
     previous = signal.get('grid_entry_source_current', 'N/A')
-    if (signal.get('grid_action') != action or not unique('- 恐贪读数：').endswith(
-            f'；网格来源 `{previous}` → `{source}`。')):
-        raise ValueError('IC/IM grid action or entry source differs')
-    warning = signal.get('fear_source_warning')
-    shown = warning or ('百分位CSV与网页读数一致，已完成双侧验证。'
-                        if signal.get('fear_cross_validation') == 'matched' else '百分位来源验证状态以原始记录为准。')
-    if unique('- **百分位取数提示：') != f'- **百分位取数提示：{shown}**':
-        raise ValueError('IC/IM sentiment disclosure differs')
-    if warning and warning in signal.get('data_notes', []) and '- 数据审计：' + warning not in section.splitlines():
-        raise ValueError('IC/IM sentiment audit differs')
+    if pure:
+        if (signal.get("grid_action") != action
+                or unique('- 普通底仓校准') != '- ' + signal["core_calibration_text"]
+                or unique('- 底仓买 Put 按') != '- 底仓买 Put 按连续持仓加权平均成本满三倍兑现并重买，减持不重置成本。'):
+            raise ValueError("IC/IM valuation grid or core calibration differs")
+    else:
+        if (signal.get('grid_action') != action or not unique('- 恐贪读数：').endswith(
+                f'；网格来源 `{previous}` → `{source}`。')):
+            raise ValueError('IC/IM grid action or entry source differs')
+        warning = signal.get('fear_source_warning')
+        shown = warning or ('百分位CSV与网页读数一致，已完成双侧验证。'
+                            if signal.get('fear_cross_validation') == 'matched' else '百分位来源验证状态以原始记录为准。')
+        if unique('- **百分位取数提示：') != f'- **百分位取数提示：{shown}**':
+            raise ValueError('IC/IM sentiment disclosure differs')
+        if warning and warning in signal.get('data_notes', []) and '- 数据审计：' + warning not in section.splitlines():
+            raise ValueError('IC/IM sentiment audit differs')
     if (not unique('| 裸滚核心袖').startswith(
             f"| 裸滚核心袖 | {signal['core_units_current']:g}倍 `{signal['core_current']}` | "
             f"{signal['core_units_target']:g}倍 `{signal['core_target']}` |")
@@ -106,13 +120,14 @@ def _check_section(section, signal, partial):
     target = 'N/A' if partial else f"{signal['total_units_target']:g}倍"
     delta = 'N/A' if partial else f"{signal['total_units_change']:+g}倍"
     current = f"{signal['total_units_current']:g}倍"
+    grid_label = "纯估值" if pure else "估值/恐慌"
     grid = 'N/A（当日恐慌未核验）' if partial else f"{signal['grid_target']}倍"
     if (unique('当前总期货：' if partial else '**当前总期货：').strip('*') !=
             f'当前总期货：{current}；下一交易日预估目标：{target}；净变化：{delta}。'
             or not unique('| **期货合计**').startswith(
                 f'| **期货合计** | **{current}** | **{target}** | **{delta}** |')
             or not unique('| 独立网格').startswith(
-                f"| 独立网格（估值/恐慌） | {signal['grid_current']}倍 | {grid} | {grid_delta} |")):
+                f"| 独立网格（{grid_label}） | {signal['grid_current']}倍 | {grid} | {grid_delta} |")):
         raise ValueError('IC/IM report grid or total differs from the native result')
 
 
@@ -146,7 +161,10 @@ def _check_current_result(out, result, ledger, finished, started, raw):
     missing = []
     for product, section in zip(('IC', 'IM'), parts[1:]):
         row = signals[product]
-        partial = row.get('fear_greed_index') is None
+        pure = result['market_date'] >= '2026-12-21'
+        partial = not pure and row.get('fear_greed_index') is None
+        first = _instant(row['signal_calculation_started_at' if pure else 'fear_fetch_started_at'])
+        last = first if pure else _instant(row['fear_retrieved_at'])
         expected = ['grid', 'total_futures'] if partial else []
         missing.extend(f'{product}.{key}' for key in expected)
         if (not section.startswith(product + ' 1.4 / ') or row.get('mode') != 'intraday'
@@ -157,7 +175,7 @@ def _check_current_result(out, result, ledger, finished, started, raw):
                 or row.get('signal_completeness', 'complete') != ('partial' if partial else 'complete')
                 or row.get('grid_target_confirmed', True) is not (not partial)
                 or row.get('total_units_target_confirmed', True) is not (not partial)
-                or not second <= _instant(row['fear_fetch_started_at']) <= _instant(row['fear_retrieved_at'])
+                or not second <= first <= last
                 <= _instant(row['signal_generated_at']) <= end):
             raise ValueError(f'{product} result is inconsistent with the intraday collection')
         _check_section(section, row, partial)

@@ -194,7 +194,7 @@ def restore_range(payload, state_dir, target_day):
     start = max(date.fromisoformat(latest["verified_day"]) + timedelta(days=1), date(2026, 12, 2))
     if (target_day - start).days > 40:
         raise ValueError("pending recovery exceeds the existing bounded close catch-up window")
-    while start <= target_day:
+    while start <= target_day and start < calendar.VALUATION_ONLY_FROM:
         if calendar.is_session(start):
             key = start.isoformat()
             recover(key, state_dir / "pending_fear" / (key + ".json"), os.environ["GITHUB_REPOSITORY"],

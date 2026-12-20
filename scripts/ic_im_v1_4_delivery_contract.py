@@ -519,7 +519,8 @@ def validate_pending_plans(product: str, signal: dict[str, Any]) -> None:
             if plan.get("creation_timing") != "retrospective_replay" or plan.get("research_scope") != "retrospective_model_plan":
                 raise ValueError("replayed ordinary Put plan lacks creation identity")
             stamps = [datetime.fromisoformat(str(value)) for value in (
-                signal.get("fear_retrieved_at"), plan.get("created_at"), signal.get("signal_generated_at"))]
+                signal.get("signal_calculation_started_at" if day >= VALUATION_ONLY_FROM else "fear_retrieved_at"),
+                plan.get("created_at"), signal.get("signal_generated_at"))]
             if (any(stamp.tzinfo is None for stamp in stamps)
                     or not stamps[0] <= stamps[1] <= stamps[2] <= _validation_clock()):
                 raise ValueError("replayed ordinary Put plan creation is outside actual collection interval")
@@ -805,9 +806,105 @@ def validate_grid_deadline(signal: dict[str, Any], day: date) -> None:
         raise ValueError("expired grid must preserve positions and entry source")
 
 
+VALUATION_ONLY_FROM = date(2026, 12, 21)
+VALUATION_ONLY_GRID = "icim_valuation_only_20261221_v1"
+
+
+def validate_valuation_grid(product, signal, day, mode):
+    """Rebuild both legs of the valuation-only transition without a feed lookup."""
+    if day < VALUATION_ONLY_FROM or product not in ("IC", "IM"):
+        raise ValueError("wrong date or product for valuation grid")
+    if (signal.get("market_date") != day.isoformat()
+            or signal.get("grid_policy_revision") != VALUATION_ONLY_GRID
+            or "grid_pending_digest" in signal
+            or any(k.startswith(("fear_", "jiu_", "grid_decision_", "reference_grid_")) for k in signal)):
+        raise ValueError("valuation grid has mismatched identity or legacy data")
+    entry, exit_ = (.5, 1.) if product == "IC" else (.9, 1.7)
+    rule = signal.get("grid_policy")
+    if (rule != dict(entry=entry, exit=exit_, units=.5)
+            or any(type(x) is bool for x in rule.values())):
+        raise ValueError("valuation grid thresholds are inconsistent")
+    provenance = signal.get("valuation_provenance")
+    if (not isinstance(provenance, dict) or provenance.get("market_date") != str(day)
+            or provenance.get("revision") != "legulegu_daily_v1" or not provenance.get("reason")
+            or provenance.get("mode") not in ("vip_actual", "proxy")):
+        raise ValueError("missing valuation evidence")
+    if provenance["mode"] == "vip_actual":
+        if (mode == "realtime" or provenance.get("real_data_date") != str(day)
+                or not re.fullmatch("[0-9a-f]{64}", str(provenance.get("snapshot_sha256")))):
+            raise ValueError("unverified close valuation")
+    elif date.fromisoformat(str(provenance.get("proxy_anchor_date"))) > day:
+        raise ValueError("proxy valuation must disclose its anchor and reason")
+    score = quantity(signal.get("score"), "valuation score", signed=True)
+    held = quantity(signal.get("grid_current"), "grid held")
+    target = quantity(signal.get("grid_target"), "grid target")
+    if held not in (0., .5) or target != (.5 if score <= entry else 0. if score >= exit_ else held):
+        raise ValueError("valuation grid transition mismatch")
+    action, reason = (("ADD_GRID", "enter_valuation_only") if target > held else
+                      ("EXIT_GRID", "exit_valuation") if target < held else
+                      ("HOLD", "hold_grid" if held else "hold_flat"))
+    if (signal.get("grid_action") != action or signal.get("grid_transition_reason") != reason
+            or signal.get("grid_entry_source_current") != ("valuation_only" if held else "none")
+            or signal.get("grid_entry_source_target") != ("valuation_only" if target else "none")
+            or signal.get("grid_target_confirmed", True) is not True
+            or signal.get("total_units_target_confirmed", True) is not True
+            or signal.get("signal_complete") is not True or signal.get("incomplete_components")
+            or signal.get("signal_completeness", "complete") != "complete"):
+        raise ValueError("valuation grid state or source differs")
+    stamps = [datetime.fromisoformat(str(signal.get(k))) for k in
+              ("signal_calculation_started_at", "signal_generated_at")]
+    if (any(t.utcoffset() is None for t in stamps) or not stamps[0] <= stamps[1] <= _validation_clock()):
+        raise ValueError("invalid valuation grid generation clock")
+    begin, end = [t.astimezone(BEIJING) for t in stamps]
+    if mode == "realtime":
+        if not all(_continuous_session(t, day) for t in (begin, end)):
+            raise ValueError("valuation preview is outside the trading session")
+        timing = "intraday_hypothetical_if_now_close"
+    elif mode == "close_confirmed" and begin >= datetime.combine(day, time(15), BEIJING):
+        timing = ("retrospective_replay" if end.date() > day or signal.get("signal_generation_timing") == "retrospective_replay"
+                  else "close_confirmed")
+    else:
+        raise ValueError("wrong publication phase for valuation")
+    if (signal.get("signal_generation_timing") != timing
+            or signal.get("persistence_eligible") is not (mode == "close_confirmed")):
+        raise ValueError("valuation signal phase inconsistent")
+    route = signal.get("v14_route_state")
+    if route not in {"future", "short_put", "recovery_future", "assigned_etf", "cash_wait"}:
+        raise ValueError("unrecognized core route")
+    model_target = .5 if route in {"future", "recovery_future"} else 0.
+    if route != "future" or signal.get("core_units_current") != .5 or signal.get("v14_action") == "EXIT_RECOVERY_AT_BREAKEVEN":
+        status, note = "not_ordinary", "本期非连续普通底仓，按原路线处理，不另作校准"
+    elif signal.get("roll_confirmed") or signal.get("core_current") != signal.get("core_target"):
+        status, note = "contract_transition", "按换约计划处理，不重复校准"
+    else:
+        status, note = "missing_economic_account", "缺分账净权益或实际底仓手数，实盘偏离与调量未判定"
+    text = ("普通底仓校准：收盘低于45%或高于55%时，次日开盘调向50%，边界不动，无整数解保留。"
+            f"模型核心目标 {model_target:g} 倍。{note}。不联动保护张数。")
+    cal = signal.get("core_calibration")
+    if (cal != dict(revision="icim_ordinary_band_20261221_v1", lower=.45, upper=.55, target_weight=.5,
+                    model_target=model_target, status=status, target_lots=None)
+            or isinstance(cal.get("model_target"), bool) or signal.get("core_units_target") != model_target
+            or signal.get("core_calibration_text") != text):
+        raise ValueError("unverified calibration, model route or economic lots")
+
+
 def validate_fear_publication(payload: dict[str, Any]) -> None:
     """A missing feed cannot be promoted to a complete publication or marker."""
     signals = payload.get("signals") or {}
+    if str(payload.get("market_date", ""))[:10] >= str(VALUATION_ONLY_FROM):
+        if (payload.get("status") != "ok" or payload.get("signal_completeness", "complete") != "complete"
+                or payload.get("incomplete_components") or set(signals) != {"IC", "IM"}
+                or payload.get("grid_policy_revision") != VALUATION_ONLY_GRID
+                or any(k.startswith(("fear_", "jiu_", "pending_fear_")) for k in payload)):
+            raise ValueError("valuation-only signals cannot use a Fear checkpoint")
+        for product, signal in signals.items():
+            if (not isinstance(signal, dict) or signal.get("product") != product
+                    or (signal.get("signal_generation_timing") == "retrospective_replay"
+                        and payload.get("signal_timing") != "retrospective_replay")):
+                raise ValueError("wrong product or undisclosed valuation replay")
+            validate_valuation_grid(product, signal, date.fromisoformat(payload["market_date"]),
+                                    payload["publication_mode"])
+        return
     missing = []
     for product, signal in signals.items():
         if isinstance(signal, dict) and signal.get("grid_decision_status") in {"expired_preopen_no_trade", "confirmed_preopen"}:
@@ -839,7 +936,7 @@ def pending_close_payload(payload: dict[str, Any]) -> bool:
     if (not fields <= payload.keys() or payload.get("publication_mode") != "close_confirmed"
             or payload.get("status") != "partial" or payload.get("signal_completeness") != "partial"
             or payload.get("market_date") != payload.get("completed_day")
-            or payload.get("market_date", "") < "2026-12-02"
+            or not "2026-12-02" <= payload.get("market_date", "") < str(VALUATION_ONLY_FROM)
             or any(re.fullmatch(r"[a-f0-9]{64}", str(payload.get(key))) is None
                    for key in (*fields, "digest"))
             or payload["pending_fear_parent_digest"] != payload["digest"]

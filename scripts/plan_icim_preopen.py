@@ -56,7 +56,7 @@ def plan(event, cron, key, created, now, *, expiry=False, owner='', submitted_ob
     if day != clock.date() or accepted.time() < earliest or clock.time() >= latest:
         return {"eligible": "false", "execution_day": day.isoformat()}
     target = trading_morning({"market_date": day.isoformat()}, day)
-    if target is None:
+    if target is None or target >= exchange.VALUATION_ONLY_FROM:
         return {"eligible": "false", "execution_day": day.isoformat()}
     return {"eligible": "true", "execution_day": day.isoformat(),
             "target_day": target.isoformat(), "expiry": str(expiry).lower()}
