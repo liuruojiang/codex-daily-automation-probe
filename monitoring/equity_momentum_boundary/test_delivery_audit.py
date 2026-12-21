@@ -114,11 +114,14 @@ class WorkflowDeliveryAuditTests(unittest.TestCase):
         return result.group(1)
 
     def test_replay_push_is_main_and_exact_request_path_only(self):
-        block = re.search(r"(?ms)^  push:\n(.*?)(?=^  schedule:)", self.workflow)
+        # Stop at the next sibling or top-level key, regardless of the clock source.
+        block = re.search(r"(?ms)^  push:\n(.*?)(?=^ {0,2}\S|\Z)", self.workflow)
         self.assertIsNotNone(block)
-        self.assertIn("branches: [main]", block.group(1))
-        paths = re.findall(r"^      - (.+)$", block.group(1), re.M)
-        self.assertEqual(paths, ["monitoring/equity_momentum_boundary/replay_request.json"])
+        self.assertEqual(block.group(1).rstrip().splitlines(), [
+            "    branches: [main]",
+            "    paths:",
+            "      - monitoring/equity_momentum_boundary/replay_request.json",
+        ])
 
     def test_only_this_workflow_and_branch_are_serialized_without_cancellation(self):
         block = re.search(r"(?ms)^concurrency:\n(.*?)(?=^jobs:)", self.workflow)
