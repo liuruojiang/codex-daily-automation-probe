@@ -29,7 +29,8 @@ from urllib.request import Request, urlopen
 
 import pandas as pd
 
-from advisory import build_advisory, render_advisory_html, render_advisory_text
+from advisory import build_advisory
+from weekly_view import brief_rows
 
 
 MONITOR_NAME = "Weekly Equity Momentum Boundary Monitor"
@@ -596,124 +597,32 @@ def build_report() -> dict[str, Any]:
     }
 
 
-def _pct(value: Any) -> str:
-    value = _safe_float(value)
-    return "N/A" if value is None else f"{value * 100:.2f}%"
-
-
-def _num(value: Any, digits: int = 3) -> str:
-    value = _safe_float(value)
-    return "N/A" if value is None else f"{value:.{digits}f}"
-
-
-def _core_rows(report: dict[str, Any]) -> list[tuple[str, str, str, str, str, str]]:
-    rows = []
-    state_labels = {"mid-regime": "中间区间", "elevated": "偏边界", "boundary": "边界"}
-    for key in ("cape_boundary_10y", "cape_boundary_20y", "dividend_yield_boundary_10y", "dividend_yield_boundary_20y"):
-        item = report["core"].get(key, {})
-        window_years = item.get("window_years")
-        window_text = f"{window_years}Y" if window_years is not None else "N/A"
-        state = state_labels.get(item.get("state"), item.get("state", item.get("status", "N/A")))
-        rows.append(
-            (
-                item.get("value_label", key),
-                window_text,
-                item.get("as_of", "N/A"),
-                _num(item.get("valuation_ma12")),
-                _num(item.get("term_spread_ma12")),
-                f"{_num(item.get('boundary_score_0_to_2'))} / {item.get('extreme_components', 'N/A')} extremes / {state}",
-            )
-        )
-    return rows
-
-
-def render_text(report: dict[str, Any]) -> str:
-    lines = [
-        f"{report['monitor']} | {report['overall_state']}",
-        f"生成时间（UTC）：{report['generated_at_utc']}",
-        "研究监控，不是交易信号；任何跨资产推广都需要单独验证。",
-        "",
-        render_advisory_text(report.get("advisory") or build_advisory(report)),
-        "",
-        "核心论文式指标（12个月均值；边界分数 0—2）",
-        "指标 | 窗口 | 数据月 | 估值/股息率MA12 | 期限利差MA12 | 分数/极端组件/状态",
-    ]
-    lines.extend(" | ".join(row) for row in _core_rows(report))
-    lines.extend(
-        [
-            "",
-            "补充状态指标",
-        ]
-    )
-    for key, item in report.get("supplemental", {}).items():
-        if key == "sp500_price_momentum":
-            lines.append(
-                f"S&P500 {item.get('as_of', 'N/A')}: price={_num(item.get('price'), 2)}, "
-                f"1M={_pct(item.get('momentum_1m'))}, 3M={_pct(item.get('momentum_3m'))}, "
-                f"6M={_pct(item.get('momentum_6m'))}, 12M={_pct(item.get('momentum_12m'))}, "
-                f"20D年化波动={_pct(item.get('realized_vol_20d_annualized'))}, "
-                f"近月反转={item.get('recent_reversal_flag', 'N/A')}"
-            )
-        else:
-            lines.append(
-                f"{key} {item.get('as_of', 'N/A')}: value={_num(item.get('value'), 3)}, "
-                f"1周变化={_num(item.get('weekly_change'), 3)}, "
-                f"1年分位={_pct(item.get('one_year_percentile'))}"
-            )
-    lines.extend(["", "数据来源与质量"])
-    for source in report.get("sources", []):
-        detail = f" | {source['detail']}" if source.get("detail") else ""
-        lines.append(f"- {source['name']}: {source['status']} | as_of={source.get('as_of', 'N/A')} | {source['url']}{detail}")
-    for warning in report.get("warnings", []):
-        lines.append(f"- WARNING: {warning}")
-    lines.extend(
-        [
-            "",
-            "方法说明：论文的期限利差原始序列使用长期债券利率减短期国债利率；本报告优先用 FRED GS10−TB3MS，FRED 不可用时改用官方 Federal Reserve H.15 10Y−3M，并在来源与警告中明确标注 proxy/fallback。",
-            f"论文链接：{PAPER_URL}",
-        ]
-    )
+def render_text(report: dict[str, Any], previous=None) -> str:
+    rows = brief_rows(report, previous)
+    lines = [f"{label}　{value}" for label, value in rows]
+    # The journal and snapshot restore verify this exact line.
+    lines.append(f"生成时间（UTC）：{report['generated_at_utc']}")
     return "\n".join(lines) + "\n"
 
 
-def render_html(report: dict[str, Any]) -> str:
-    rows = "".join(
-        "<tr>" + "".join(f"<td>{escape(str(cell))}</td>" for cell in row) + "</tr>" for row in _core_rows(report)
-    )
-    supplemental_rows: list[str] = []
-    for key, item in report.get("supplemental", {}).items():
-        if key == "sp500_price_momentum":
-            text = (
-                f"price={_num(item.get('price'), 2)}; 1M={_pct(item.get('momentum_1m'))}; "
-                f"3M={_pct(item.get('momentum_3m'))}; 6M={_pct(item.get('momentum_6m'))}; "
-                f"12M={_pct(item.get('momentum_12m'))}; 20D年化波动={_pct(item.get('realized_vol_20d_annualized'))}; "
-                f"近月反转={item.get('recent_reversal_flag', 'N/A')}"
-            )
-        else:
-            text = f"value={_num(item.get('value'))}; 1周变化={_num(item.get('weekly_change'))}; 1年分位={_pct(item.get('one_year_percentile'))}"
-        supplemental_rows.append(f"<tr><td>{escape(key)}</td><td>{escape(str(item.get('as_of', 'N/A')))}</td><td>{escape(text)}</td></tr>")
-    warnings = "".join(f"<li>{escape(warning)}</li>" for warning in report.get("warnings", [])) or "<li>无</li>"
-    sources = "".join(
-        f"<li>{escape(source['name'])}: {escape(str(source['as_of']))} — <a href=\"{escape(source['url'])}\">{escape(source['url'])}</a></li>"
-        for source in report.get("sources", [])
-    )
-    return f"""<!doctype html>
-<html><body style="font-family:Arial,sans-serif;color:#222">
-<h2>{escape(report['monitor'])} | {escape(report['overall_state'])}</h2>
-<p>生成时间（UTC）：{escape(report['generated_at_utc'])}<br>
-研究监控，不是交易信号；跨资产推广需要单独验证。</p>
-{render_advisory_html(report.get('advisory') or build_advisory(report))}
-<h3>核心论文式指标</h3>
-<table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse">
-<thead><tr><th>指标</th><th>窗口</th><th>数据月</th><th>估值/股息率 MA12</th><th>期限利差 MA12</th><th>分数 / 极端组件 / 状态</th></tr></thead>
-<tbody>{rows}</tbody></table>
-<h3>补充状态指标</h3>
-<table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse">
-<thead><tr><th>指标</th><th>日期</th><th>读数</th></tr></thead><tbody>{''.join(supplemental_rows)}</tbody></table>
-<h3>数据质量</h3><ul>{warnings}</ul><ul>{sources}</ul>
-<p>期限利差核心口径优先采用 FRED GS10−TB3MS；FRED 不可用时采用官方 Federal Reserve H.15 10Y−3M fallback，并在来源与警告中披露。论文原始口径为长期债券利率减短期国债利率。<br>
-<a href="{PAPER_URL}">论文：Boundaries of Time-Series Momentum</a></p>
-</body></html>"""
+def render_html(report: dict[str, Any], previous=None) -> str:
+    heading, *rows = brief_rows(report, previous)
+    parts = [
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1"></head>'
+        '<body style="margin:0;font:16px/1.65 Arial,sans-serif;color:#19334a">'
+        '<div style="max-width:560px;margin:auto;padding:20px">',
+        f'<div style="color:#12685c;font-weight:bold">{escape(heading[0])}</div>',
+        f'<h2 style="font-size:21px;line-height:1.4;margin:4px 0 16px">{escape(heading[1])}</h2>',
+    ]
+    for label, value in rows:
+        style = "border-top:1px solid #dce4e8;padding:10px 0"
+        if label == "下周观察":
+            style += ";background:#eaf6f3;padding:12px"
+        elif label == "数据说明":
+            style += ";font-size:13px;color:#546575"
+        parts.append(f'<div style="{style}"><b>{escape(label)}</b>　{escape(value)}</div>')
+    return "".join(parts) + "</div></body></html>"
 
 
 def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
@@ -771,8 +680,8 @@ def main(argv: Iterable[str] | None = None) -> int:
             report["previous_snapshot"].update(status="rejected", reason="上期快照内容异常或计算口径不同，已拒绝比较。")
     report["advisory"] = build_advisory(report, previous)
     report["overall_state"] = report["advisory"]["current_core_state"]
-    text_body = render_text(report)
-    html_body = render_html(report)
+    text_body = render_text(report, previous)
+    html_body = render_html(report, previous)
     report_json = json.dumps(report, ensure_ascii=False, indent=2)
     (args.output_dir / "report.json").write_text(report_json, encoding="utf-8", newline="\n")
     (args.output_dir / "report.txt").write_text(text_body, encoding="utf-8", newline="\n")

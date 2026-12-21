@@ -26,11 +26,48 @@ class WeeklyViewTests(unittest.TestCase):
         report["supplemental"]["sp500_price_momentum"]["realized_vol_20d_annualized"] = .2
         report["advisory"] = build_advisory(report, old)
         for render in (render_text, render_html):
+            text = render(report, old)
+            self.assertLess(text.index("近一周"), text.index("月度环境"))
+            self.assertIn("近1个月+0.28%（上期+1.00%）", text)
+            self.assertIn("20日年化波动率20.00%", text)
+            self.assertIn("偏边界（与上期相同）", text)
+            self.assertNotIn("核心论文式指标", text)
+        self.assertIn("较上期+10.00个百分点", render_advisory_text(report["advisory"]))
+
+    def test_rebound_does_not_hide_negative_momentum_or_missing_evidence(self):
+        report = sample()
+        market = report["supplemental"]["sp500_price_momentum"]
+        market.update(weekly_change=100, momentum_1m=-.02, momentum_3m=-.04)
+        report["supplemental"]["vix"]["as_of"] = "2026-09-01"
+        report["warnings"] = ["H.15 fallback uses monthly average", "curl failed with exit code 92"]
+        for render in (render_text, render_html):
             text = render(report)
-            self.assertLess(text.index("本周涨跌"), text.index("月度慢指标"))
-            self.assertIn("较上期-0.72个百分点", text)
-            self.assertIn("较上期+10.00个百分点", text)
-            self.assertIn("本期未更新", text)
+            self.assertIn("反弹", text)
+            self.assertIn("3个月-4.00%", text)
+            self.assertIn("缺少同日有效VIX", text)
+            self.assertNotIn("19.99", text)
+            self.assertIn("H.15", text)
+            self.assertNotIn("curl", text)
+        self.assertLess(len(render_text(report)), 450)
+        market["momentum_12m"] = -.01
+        self.assertIn("偏防守", render_text(report))
+        market["as_of"] = "2026-09-01"
+        self.assertIn("证据不足", render_text(report))
+        self.assertNotIn("反弹", render_text(report))
+        self.assertNotIn("-4.00%", render_text(report))
+
+    def test_lagged_dividend_and_conflicting_signals(self):
+        report = sample()
+        for key, item in report["core"].items():
+            if key.startswith("dividend"):
+                item.update(as_of="2026-08", valuation_percentile=.99)
+        body = render_text(report)
+        self.assertIn("无同期股息率", body)
+        self.assertNotIn("99.0%", body)
+        for item in report["core"].values():
+            item["as_of"] = "2026-10"
+        self.assertIn("指向相反", render_html(report))
+        self.assertIn("暂估", render_text(report))
 
     def test_new_month_same_month_revision_and_missing_baseline_are_distinct(self):
         now = sample()["core"]["cape_boundary_10y"]
@@ -46,6 +83,7 @@ class WeeklyViewTests(unittest.TestCase):
         text = render_advisory_text(build_advisory(report, copy.deepcopy(report)))
         self.assertIn("上期不可比或缺失", text)
         self.assertNotIn("较上期+0.00个百分点", text)
+        self.assertNotIn("（上期+", render_text(report, copy.deepcopy(report)))
 
 
 class DurableSnapshotTests(unittest.TestCase):

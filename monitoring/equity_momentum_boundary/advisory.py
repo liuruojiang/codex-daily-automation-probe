@@ -101,23 +101,34 @@ def build_advisory(report, previous=None):
     vix_aligned = valid_vix(report, market, vix)
     stress = vix_aligned and vix["one_year_percentile"] >= .8
     reversal = number(m1) and number(m12) and m1 * m12 < 0
+    headline = None
     if not usable:
         stance = "证据不足，暂缓新增风险判断"
+        watch = "先补齐有效的价格和月度数据，再评估趋势。"
         conclusion = "核心边界或近期价格数据不完整、过期，暂不能形成可靠的综合风险结论。"
     elif m12 <= 0:
         stance = "偏防守，核查策略退出条件"
+        watch = "看12个月涨幅能否重回正值。"
         conclusion = "12个月价格动量已非正，趋势支持减弱；优先核查既有策略的减仓或退出规则。"
     elif m1 < 0 or m3 < 0:
         stance = "趋势受扰，放缓新增风险"
+        delta = market.get("weekly_change")
+        if m1 < 0 and m3 < 0:
+            lead = "标普500本周反弹，但" if number(delta) and 0 < delta < market["price"] else "标普500"
+            headline = lead + "近1个月和3个月仍下跌，宜放慢加仓节奏。"
+        watch = "若1个月和3个月涨幅均转正且VIX回落，可降低警戒。若12个月涨幅降至零或以下，复核退出条件。"
         conclusion = "12个月动量仍正，但短期或中期动量转负，需警惕趋势延续受阻及反复切换。"
     elif stress and number(vix.get("weekly_change")) and vix["weekly_change"] > 0:
         stance = "趋势仍正，风险警戒升温"
+        watch = "看VIX能否从高位回落，以及近1个月、3个月涨幅能否守住零线。"
         conclusion = "价格动量仍正，但VIX已处自身近一年较高分位且本周上升，新增风险宜更谨慎。"
     elif current_state in ("偏边界", "边界"):
         stance = "趋势仍正，留意极端环境"
+        watch = "看近1个月或3个月涨幅是否转负，留意下次月度数据更新。"
         conclusion = "价格动量仍正，但核心变量处历史尾部；继续跟踪趋势，同时保留风险余量。"
     else:
         stance = "趋势仍正，按既定规则跟踪"
+        watch = "看近1个月或3个月涨幅是否转负。"
         conclusion = "当前价格动量为正，核心指标未触及尾部；现有证据没有提示提高边界警戒等级。"
 
     if usable and missing_dividend:
@@ -230,7 +241,8 @@ def build_advisory(report, previous=None):
         quality.append("VIX日期缺失或超过7天，未据此判定当前波动警戒状态。")
     quality.append("10Y−3M与10Y−2Y需分别解读；曲线变陡或变平本身不直接等于利好或衰退。")
     quality.append("期限利差使用公开代理，FRED与H.15口径差异会影响可比性；详细来源与错误信息见文末。")
-    return {"stance": stance, "conclusion": conclusion, "current_core_state": current_state, "validity": validity, "sections": [
+    return {"stance": stance, "headline": headline or stance, "watch": watch, "conflict": conflict,
+            "conclusion": conclusion, "current_core_state": current_state, "validity": validity, "sections": [
         ("本周市场变化（快指标）", market_lines(report, previous) + evidence), ("相较上期与本周变化", changes),
         ("估值与期限利差（月度慢指标）", monthly_evidence),
         ("可参考的应对建议", suggestions), ("下周观察与改变判断的条件", triggers),

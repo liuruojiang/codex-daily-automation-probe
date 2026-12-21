@@ -82,7 +82,7 @@ class AdvisoryTests(unittest.TestCase):
         self.assertNotIn("<script>", render_html(report))
         for renderer in (render_text, render_html):
             result = renderer(report)
-            self.assertLess(result.index("本周结论"), result.index("核心论文式指标"))
+            self.assertLess(result.index("本周结论"), result.index("标普500"))
 
     def test_cli_writes_advisory_into_json_text_html_and_metadata(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp, patch("monitor.build_report", return_value=sample()):
@@ -91,7 +91,7 @@ class AdvisoryTests(unittest.TestCase):
             report = json.loads((Path(temp) / "report.json").read_text(encoding="utf-8"))
             metadata = json.loads((Path(temp) / "metadata.json").read_text(encoding="utf-8"))
             self.assertIn("advisory", report)
-            self.assertIn("可参考的应对建议", metadata["body"])
+            self.assertIn(report["advisory"]["stance"], metadata["body"])
             self.assertIn("下周观察", metadata["html_body"])
 
     def test_cli_rejects_future_and_corrupt_snapshots(self):

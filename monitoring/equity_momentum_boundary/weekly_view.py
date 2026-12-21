@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from advisory import number
+from advisory import VARIANTS, build_advisory, number
 
 
 def mapping(value):
@@ -89,3 +89,82 @@ def monthly_update(item, old):
     if any(item.get(key) != old.get(key) for key in fields):
         return "更新状态：同月读数修订，未新增月份"
     return "更新状态：本期未更新（参考月及估值读数与上期一致）"
+
+
+def brief_rows(report, previous=None):
+    """One reading order for plain text and mobile email. Full evidence stays in JSON."""
+    advice = report.get("advisory") or {}
+    if "headline" not in advice:
+        advice = build_advisory(report, previous)
+    state = advice["current_core_state"]
+    prior = (previous or {}).get("overall_state")
+    comparison = ("与上期相同" if prior == state else f"上期为{prior}") if prior else "无可比上期"
+    rows = [("本周结论", advice["headline"])]
+    context = mapping(report.get("supplemental"))
+    market = mapping(context.get("sp500_price_momentum"))
+    vix = mapping(context.get("vix"))
+    notes = []
+    market_ok = valid_market(report, market)
+    if market_ok:
+        price, delta = market["price"], market.get("weekly_change")
+        weekly = "近一周涨跌缺失"
+        if number(delta) and number(price - delta) and price - delta > 0:
+            weekly = f"近一周{delta / (price - delta):+.2%}"
+        old = mapping(mapping((previous or {}).get("supplemental")).get("sp500_price_momentum"))
+        one = f"{market['momentum_1m']:+.2%}"
+        if valid_market(previous or {}, old):
+            gap = (observation_date(market["as_of"]) - observation_date(old["as_of"])).days
+            if 0 < gap <= 14:
+                one += f"（上期{old['momentum_1m']:+.2%}）"
+        rows.append(("标普500", f"截至{market['as_of']}，{weekly}。"
+                     f"近1个月{one}，3个月{market['momentum_3m']:+.2%}，12个月{market['momentum_12m']:+.2%}。"))
+    else:
+        rows.append(("标普500", "价格或动量数据缺失、过期或异常。"))
+    volatility = []
+    if valid_vix(report, market, vix):
+        volatility.append(f"VIX为{vix['value']:.2f}（周变动{vix['weekly_change']:+.2f}点，一年分位{vix['one_year_percentile']:.1%}）")
+    else:
+        notes.append("缺少同日有效VIX")
+    vol = market.get("realized_vol_20d_annualized")
+    if market_ok and number(vol) and vol >= 0:
+        volatility.append(f"20日年化波动率{vol:.2%}")
+    if volatility:
+        rows.append(("波动", "，".join(volatility) + "。"))
+
+    current = {k: report["core"][k] for k in VARIANTS if advice["validity"][k]["current"]}
+    if all(k in current for k in VARIANTS[:2]):
+        month = current[VARIANTS[0]]["as_of"]
+        period = month + ("暂估" if month == report["generated_at_utc"][:7] else "")
+        valuations = [current[k]["valuation_percentile"] for k in VARIANTS[:2]]
+        spreads = [current[k]["term_spread_percentile"] for k in VARIANTS[:2]]
+        cape = "CAPE偏高" if min(valuations) >= .9 else "CAPE偏低" if max(valuations) <= .1 else "CAPE"
+        spread = "期限利差未到极端" if all(.1 < p < .9 for p in spreads) else "期限利差"
+
+        def ranks(keys, field):
+            return "、".join(f"{current[k][field]:.1%}" for k in keys)
+
+        metrics = [f"{cape}（{ranks(VARIANTS[:2], 'valuation_percentile')}）",
+                   f"{spread}（{ranks(VARIANTS[:2], 'term_spread_percentile')}）"]
+        dividends = [k for k in VARIANTS[2:] if k in current]
+        if len(dividends) == 2:
+            metrics.append("股息率 " + ranks(dividends, "valuation_percentile"))
+        elif dividends:
+            item = current[dividends[0]]
+            metrics.append(f"股息率仅{item.get('window_years', dividends[0].split('_')[-1][:-1])}年分位有效，为{item['valuation_percentile']:.1%}")
+        else:
+            notes.append("无同期股息率")
+        if advice["conflict"]:
+            notes.append("股息率与CAPE指向相反")
+        rows.append(("月度环境", f"{state}（{comparison}）。{period}，按近10年、20年分位看，" + "，".join(metrics) + "。"))
+    else:
+        rows.append(("月度环境", "CAPE或期限利差数据不足，无法判断边界。"))
+    rows.append(("下周观察", advice["watch"]))
+    credit = mapping(context.get("baa_minus_10y"))
+    if not fresh_observation(report, credit) or not number(credit.get("value")):
+        notes.append("信用利差缺失")
+    if any("H.15 fallback" in w for w in report.get("warnings", [])):
+        notes.append("期限利差采用美联储H.15备用口径")
+    if any(w.startswith("审计修订") for w in report.get("warnings", [])):
+        notes.append("本期经修订重算")
+    rows.append(("数据说明", "，".join(notes) + ("。" if notes else "") + "仅供研究，交易按原策略执行。"))
+    return rows
