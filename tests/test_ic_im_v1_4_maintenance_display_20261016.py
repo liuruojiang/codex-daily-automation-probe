@@ -117,12 +117,13 @@ def test_monthly_execution_holiday_and_bad_snapshot():
     legs = dict(core=core, momentum=dict(contract=None, security_id=None, qty=0.))
     plan = dict(revision="monthly_put_next_close_20261218_v1", decision="2026-12-21",
                 product="IM", execution="2026-12-23", old=legs, new=legs)
-    row = dict(contract=core["contract"], security_id=None, source="fixture", close=400., day=plan["execution"])
+    row = dict(contract=core["contract"], security_id=None, source="中金所官方日行情", close=400., day=plan["execution"])
     event = dict(phase="close", plan=plan, prices=[row])
     signal = dict(market_date=plan["execution"], close_confirmed=True, monthly_put_close_event=event)
     notice.validate_monthly("IM", signal, session)
     assert "合约和数量未变" in notice.reminder("IM", signal, is_session=session)
     for bad in [None, dict(event, phase="open"), dict(event, prices=[]), dict(event, prices=[row,row]),
+                dict(event, prices=[dict(row, source="settlement")]), dict(event, prices=[dict(row, source="Sina")]),
                 dict(event, prices=[dict(row, close=0)]), dict(event, prices=[dict(row, day=plan["decision"])]),
                 dict(event, plan=dict(plan, execution="2026-12-25")), dict(event, plan=dict(plan, decision="2026-12-18"))]:
         changed = dict(signal, monthly_put_close_event=bad)
@@ -150,3 +151,43 @@ def test_monthly_short_open_requires_old_hedge_quote():
     for changed in [dict(plan, required_quotes=quotes[:2]), dict(plan, monthly_cap_open_qty=1.5)]:
         with pytest.raises(ValueError):
             check(changed)
+
+
+@pytest.mark.parametrize("product", ["IC", "IM"])
+def test_ordinary_open_binds_each_changed_identity_to_the_session(product):
+    from datetime import date
+    from ic_im_put_execution_contract import _validate_ordinary
+    import ic_im_v1_4_delivery_contract as contract
+
+    if product == "IC":
+        old, new = "510500P2703M06250", "510500P2703M06500"
+        ids, source = ("10012284", "10012285"), "Sina:dated_open"
+    else:
+        old, new = "MO2703-P-6200", "MO2703-P-6400"
+        ids, source = (None, None), "中金所官方"
+    core = dict(changed=True, old_qty=1., new_qty=1., old_contract=old, new_contract=new,
+                old_security_id=ids[0], new_security_id=ids[1])
+    mom = dict(changed=False, old_qty=0., new_qty=0., old_contract=None, new_contract=None)
+    plan = dict(product=product, signal_day="2026-12-18", execution_day="2026-12-21",
+                legs=dict(core=core, momentum=mom))
+    prices = [dict(contract=code, security_id=sid, price_day=plan["execution_day"],
+                   source=source, openprice=.25) for code, sid in zip((old, new), ids)]
+
+    def check(p=plan, rows=prices):
+        signal = dict(v14_ordinary_put_open_plan=p, v14_ordinary_put_open_prices=rows)
+        _validate_ordinary(product, signal, date(2026, 12, 21),
+                           contract.is_session, contract.adjacent_session)
+
+    check()
+    check(dict(plan, legs=dict(core=dict(core, new_contract=old, new_security_id=ids[0],
+                                         new_qty=2.), momentum=mom)), prices[:1])
+    for bad in [None, dict(plan, execution_day="2026-12-22"), dict(plan, signal_day="2026-12-17"),
+                dict(plan, legs=dict(core=core)), dict(plan, legs=dict(core=dict(core, changed=False), momentum=mom))]:
+        with pytest.raises(ValueError):
+            check(bad)
+    for changed in [prices[0], dict(prices[1], contract="MO2703-C-6200"), dict(prices[1], contract="MO"),
+                    dict(prices[1], kind="future", contract="IM2703", source="中金所官方"),
+                    dict(prices[1], source="settlement"), dict(prices[1], openprice=True),
+                    dict(prices[1], price_day="2026-12-18"), dict(prices[1], security_id="wrong")]:
+        with pytest.raises(ValueError):
+            check(rows=[prices[0], changed])

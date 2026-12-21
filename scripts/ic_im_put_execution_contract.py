@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 from check_ic_im_v1_4_delivery import FIX12_EFFECTIVE_DATE
+import ic_im_option_maintenance_notice as maintenance
 
 REVISION = "put_execution_order_and_short_basis_20261016_v1"
 EFFECTIVE_DATE = date(2026, 10, 16)
@@ -97,7 +98,6 @@ def _plan(product: str, plan: Any, kind: str, day: date, is_session, adjacent_se
                                              security_id=plan.get("old_security_id"), kind="option")))
     else:
         raise ValueError("unknown Put opening event kind")
-    import ic_im_option_maintenance_notice as maintenance
     cap_needed = (kind == "short_put" and product == "IM" and action == "ENTER_SHORT_PUT"
                   and signal >= maintenance.MONTHLY_FROM and qty > new_qty
                   and maintenance._valid_maintenance_day(signal, is_session))
@@ -117,8 +117,51 @@ def _plan(product: str, plan: Any, kind: str, day: date, is_session, adjacent_se
     return execution, expected, new, new_qty
 
 
+def _validate_ordinary(product, signal, day, is_session, adjacent_session):
+    plan = signal.get("v14_ordinary_put_open_plan")
+    if not isinstance(plan, dict) or plan.get("product") != product:
+        raise ValueError("ordinary Put opening lacks its product plan")
+    trigger = _day(plan.get("signal_day"), "ordinary signal day", is_session)
+    if _day(plan.get("execution_day"), "ordinary execution day", is_session) != day or adjacent_session(trigger) != day:
+        raise ValueError("ordinary Put opening must use the next actual session")
+    legs = plan.get("legs")
+    if not isinstance(legs, dict) or set(legs) != {"core", "momentum"}:
+        raise ValueError("ordinary Put opening plan must include both legs")
+    required = set()
+    for leg in legs.values():
+        if not isinstance(leg, dict):
+            raise ValueError("ordinary Put leg is invalid")
+        for side in ("old", "new"):
+            qty = leg.get(side + "_qty")
+            if (type(qty) not in (int, float) or not math.isfinite(qty) or qty < 0
+                    or (product == "IC" and not float(qty).is_integer())):
+                raise ValueError("ordinary Put quantity is invalid")
+            if qty > 0:
+                key = _identity(product, dict(contract=leg.get(side + "_contract"),
+                                              security_id=leg.get(side + "_security_id"), kind="option"))
+                if leg.get("changed"):
+                    required.add(key)
+        changed = (leg.get("old_contract") != leg.get("new_contract")
+                   or not math.isclose(leg["old_qty"], leg["new_qty"], abs_tol=1e-12))
+        if leg.get("changed") is not changed:
+            raise ValueError("ordinary Put change flag contradicts plan")
+    prices = signal.get("v14_ordinary_put_open_prices")
+    if not required or not isinstance(prices, list) or len(prices) != len(required):
+        raise ValueError("ordinary Put opening requires a quote for each changed identity")
+    for row in prices:
+        if not isinstance(row, dict) or not maintenance.valid_open_evidence(row, day):
+            raise ValueError("ordinary Put opening lacks a valid print and source")
+        key = _identity(product, {"kind": "option", **row})
+        if key not in required:
+            raise ValueError("ordinary Put opening has a duplicate or unplanned quote")
+        required.remove(key)
+
+
 def validate_execution(product: str, signal: dict, *, is_session, adjacent_session) -> None:
     day = date.fromisoformat(signal["market_date"])
+    if (day >= maintenance.PRICE_EVIDENCE_FROM
+            and signal.get("v14_ordinary_put_open_status") == "confirmed_open_research_price"):
+        _validate_ordinary(product, signal, day, is_session, adjacent_session)
     fields = {"v14_execution_revision", "v14_opening_events", "v14_short_put_open_pending",
               "v14_short_put_cost_basis", "v14_short_put_entry_price_day", "v14_short_put_entry_premium"}
     if day < EFFECTIVE_DATE and not any(signal.get(field) is not None for field in fields - {"v14_short_put_entry_premium"}):
@@ -168,6 +211,8 @@ def validate_execution(product: str, signal: dict, *, is_session, adjacent_sessi
                 key = _identity(product, row)
                 if key in observed or _day(row.get("price_day"), "opening price day", is_session) != execution:
                     raise ValueError("opening prices are duplicate or on the wrong day")
+                if day >= maintenance.PRICE_EVIDENCE_FROM and not maintenance.valid_open_evidence(row, day):
+                    raise ValueError("opening price or dated source is invalid")
                 if not isinstance(row.get("source"), str) or not row["source"].strip():
                     raise ValueError("opening price lacks its source")
                 observed[key] = _number(row.get("openprice"), "dated opening price")
