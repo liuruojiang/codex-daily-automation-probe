@@ -430,6 +430,12 @@ def validate_quantities(product: str, signal: dict[str, Any]) -> None:
     for field in fields:
         if field in signal:
             quantity(signal[field], f"{product} {field}", signed=field in signed_fields)
+    if date.fromisoformat(signal["market_date"]) >= VALUATION_ONLY_FROM:
+        # The opening position precedes today's route decision.
+        if signal["core_units_current"] not in (0., .5):
+            raise ValueError(f"{product} current core position is outside the FIX12 routes")
+        route_target = .5 if signal.get("v14_route_state") in {"future", "recovery_future"} else 0.
+        _same(signal["core_units_target"], route_target, f"{product} target core position")
     for when, weight_field in (("current", "momentum_current_weight"), ("target", "momentum_next_weight")):
         momentum = f"momentum_units_{when}"
         if momentum in signal:
@@ -810,15 +816,38 @@ VALUATION_ONLY_FROM = date(2026, 12, 21)
 VALUATION_ONLY_GRID = "icim_valuation_only_20261221_v1"
 
 
+def _validate_valuation_completeness(row, mode, *, header):
+    """Reject contradictory legacy and diagnostic markers even on the report envelope."""
+    if (mode not in ("realtime", "close_confirmed")
+            or any(k.startswith(("fear_", "jiu_", "pending_fear_", "grid_decision_", "grid_pending_",
+                                 "reference_grid_", "reference_total_units_", "grid_unconfirmed_")) for k in row)):
+        raise ValueError("valuation publication has invalid mode or legacy data")
+    # Only the envelope may omit the three per-leg completion/phase flags.
+    close = mode == "close_confirmed"
+    missing = row.get("incomplete_components", [])
+    if (row.get("signal_complete", header) is not True
+            or row.get("close_confirmed", close if header else None) is not close
+            or row.get("persistence_eligible", close if header else None) is not close
+            or row.get("grid_target_confirmed", True) is not True
+            or row.get("total_units_target_confirmed", True) is not True
+            or row.get("signal_completeness", "complete") != "complete"
+            or not isinstance(missing, list) or missing
+            or row.get("diagnostic_only", False) is not False
+            or row.get("calendar_provisional", False) is not False
+            or row.get("v14_action") == "HOLD_FAIL_CLOSED"
+            or row.get("input_evidence_status", "complete") != "complete"):
+        raise ValueError("valuation publication is incomplete or diagnostic")
+
+
 def validate_valuation_grid(product, signal, day, mode):
     """Rebuild both legs of the valuation-only transition without a feed lookup."""
     if day < VALUATION_ONLY_FROM or product not in ("IC", "IM"):
         raise ValueError("wrong date or product for valuation grid")
-    if (signal.get("market_date") != day.isoformat()
-            or signal.get("grid_policy_revision") != VALUATION_ONLY_GRID
-            or "grid_pending_digest" in signal
-            or any(k.startswith(("fear_", "jiu_", "grid_decision_", "reference_grid_")) for k in signal)):
-        raise ValueError("valuation grid has mismatched identity or legacy data")
+    if (not isinstance(signal, dict) or signal.get("product") != product
+            or signal.get("market_date") != day.isoformat()
+            or signal.get("grid_policy_revision") != VALUATION_ONLY_GRID):
+        raise ValueError("valuation grid has mismatched identity")
+    _validate_valuation_completeness(signal, mode, header=False)
     entry, exit_ = (.5, 1.) if product == "IC" else (.9, 1.7)
     rule = signal.get("grid_policy")
     if (rule != dict(entry=entry, exit=exit_, units=.5)
@@ -848,11 +877,7 @@ def validate_valuation_grid(product, signal, day, mode):
                       ("HOLD", "hold_grid" if held else "hold_flat"))
     if (signal.get("grid_action") != action or signal.get("grid_transition_reason") != reason
             or signal.get("grid_entry_source_current") != ("valuation_only" if held else "none")
-            or signal.get("grid_entry_source_target") != ("valuation_only" if target else "none")
-            or signal.get("grid_target_confirmed", True) is not True
-            or signal.get("total_units_target_confirmed", True) is not True
-            or signal.get("signal_complete") is not True or signal.get("incomplete_components")
-            or signal.get("signal_completeness", "complete") != "complete"):
+            or signal.get("grid_entry_source_target") != ("valuation_only" if target else "none")):
         raise ValueError("valuation grid state or source differs")
     stamps = [datetime.fromisoformat(str(signal.get(k))) for k in
               ("signal_calculation_started_at", "signal_generated_at")]
@@ -874,8 +899,7 @@ def validate_valuation_grid(product, signal, day, mode):
                   else "close_confirmed")
     else:
         raise ValueError("wrong publication phase for valuation")
-    if (signal.get("signal_generation_timing") != timing
-            or signal.get("persistence_eligible") is not (mode == "close_confirmed")):
+    if signal.get("signal_generation_timing") != timing:
         raise ValueError("valuation signal phase inconsistent")
     route = signal.get("v14_route_state")
     if route not in {"future", "short_put", "recovery_future", "assigned_etf", "cash_wait"}:
@@ -901,11 +925,10 @@ def validate_fear_publication(payload: dict[str, Any]) -> None:
     """A missing feed cannot be promoted to a complete publication or marker."""
     signals = payload.get("signals") or {}
     if str(payload.get("market_date", ""))[:10] >= str(VALUATION_ONLY_FROM):
-        if (payload.get("status") != "ok" or payload.get("signal_completeness", "complete") != "complete"
-                or payload.get("incomplete_components") or set(signals) != {"IC", "IM"}
-                or payload.get("grid_policy_revision") != VALUATION_ONLY_GRID
-                or any(k.startswith(("fear_", "jiu_", "pending_fear_")) for k in payload)):
+        if (payload.get("status") != "ok" or not isinstance(signals, dict) or set(signals) != {"IC", "IM"}
+                or payload.get("grid_policy_revision") != VALUATION_ONLY_GRID):
             raise ValueError("valuation-only signals cannot use a Fear checkpoint")
+        _validate_valuation_completeness(payload, payload.get("publication_mode"), header=True)
         for product, signal in signals.items():
             if (not isinstance(signal, dict) or signal.get("product") != product
                     or (signal.get("signal_generation_timing") == "retrospective_replay"

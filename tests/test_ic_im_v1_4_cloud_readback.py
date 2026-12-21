@@ -144,3 +144,33 @@ def test_report_must_belong_to_this_collection(tmp_path, monkeypatch):
         report_readback(tmp_path, result, DAY, LEDGER, FINISH, started=later)
     with pytest.raises(ValueError, match='intraday session'):
         report_readback(tmp_path, result, DAY, LEDGER, datetime.fromisoformat(DAY + 'T14:16:10+07:00'))
+
+
+def test_cloud_readback_compares_intraday_lock_to_the_opened_ledger(tmp_path, monkeypatch):
+    from copy import deepcopy
+    from test_ic_im_v1_4_valuation_only_20261221 import modern, NOW
+    import build_ic_im_v1_4_digest as digest
+
+    # Keep the grid and report text controls. Isolate the ledger comparison
+    # from the maintenance calendar, which has its own decision-day tests.
+    result = modern(tmp_path, monkeypatch)
+    monkeypatch.setattr(digest, "validate_success_payload", lambda payload: None)
+    ledger = {k: result[k] for k in ("sequence", "digest", "verified_day")}
+    plan = dict(new=dict(core=dict(contract="MO2703-P-6200", qty=1.5)))
+    ledger["monthly_put_locks"] = {"IM": plan}
+    def read():
+        return report_readback(tmp_path, result, result["market_date"], ledger, NOW)
+
+    with pytest.raises(ValueError, match="opened ledger"):
+        read()
+    result["signals"]["IM"]["monthly_put_locked"] = deepcopy(plan)
+    assert read()["status"] == "verified"
+    for key, wrong in (("contract", "MO2703-P-5900"), ("qty", 99.)):
+        bad = deepcopy(plan)
+        bad["new"]["core"][key] = wrong
+        result["signals"]["IM"]["monthly_put_locked"] = bad
+        with pytest.raises(ValueError, match="opened ledger"):
+            read()
+    del ledger["monthly_put_locks"]
+    with pytest.raises(ValueError, match="opened ledger"):
+        read()

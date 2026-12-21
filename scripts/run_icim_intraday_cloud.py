@@ -37,7 +37,10 @@ def check_ledger(strategy, directory, anchor):
         'import json,sys; import run_ic_im_v1_4_github_digest; '
         'from poe_ic_im_v1_4_server import coordinator; '
         'row=coordinator.store.load_latest(); '
-        'print(json.dumps({k:row[k] for k in ("verified_day","sequence","digest")})); ',
+        'summary={k:row[k] for k in ("verified_day","sequence","digest")}; '
+        'summary["monthly_put_locks"]={p:row["products"][p]["monthly_put_pending"]["plan"] '
+        'for p in ("IC","IM") if row["products"][p].get("monthly_put_pending") is not None}; '
+        'print(json.dumps(summary)); ',
     ]
     result = subprocess.check_output(command, cwd=strategy, env=ledger_environment(directory), timeout=45)
     ledger = json.loads(result.splitlines()[-1])
@@ -161,6 +164,11 @@ def _check_current_result(out, result, ledger, finished, started, raw):
     missing = []
     for product, section in zip(('IC', 'IM'), parts[1:]):
         row = signals[product]
+        if result['market_date'] >= '2026-12-18':
+            # A valid contract and execution date do not identify the earlier decision.
+            expected = ledger.get('monthly_put_locks', {}).get(product)
+            if row.get('monthly_put_locked') != expected:
+                raise ValueError(f'{product} intraday monthly Put differs from the opened ledger')
         pure = result['market_date'] >= '2026-12-21'
         partial = not pure and row.get('fear_greed_index') is None
         first = _instant(row['signal_calculation_started_at' if pure else 'fear_fetch_started_at'])
@@ -320,7 +328,9 @@ def main():
                  started_at=now.isoformat(), sending='skipped', production_writes=False)
     try:
         ledger = check_ledger(root, state, args.anchor)
-        value.update(ledger=ledger, status='ledger_verified')
+        # Keep the plan in memory only. The public handoff retains its original schema.
+        value.update(ledger={k: ledger[k] for k in ('verified_day', 'sequence', 'digest')},
+                     status='ledger_verified')
         if args.phase == 'intraday':
             current = datetime.now(BEIJING)
             admit = current.replace(hour=14, minute=15, second=0, microsecond=0)
