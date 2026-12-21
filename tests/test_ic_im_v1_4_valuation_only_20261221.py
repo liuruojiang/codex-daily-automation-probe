@@ -16,7 +16,7 @@ from test_ic_im_v1_4_cloud_readback import sample, write_report
 
 
 DAY = "2026-12-22"
-NOW = datetime.fromisoformat(DAY + "T14:16:10+08:00")
+NOW = datetime.fromisoformat(DAY + "T14:46:10+08:00")
 BAND = ("普通底仓校准：收盘低于45%或高于55%时，次日开盘调向50%，边界不动，无整数解保留。"
         "模型核心目标 0.5 倍。缺分账净权益或实际底仓手数，实盘偏离与调量未判定。不联动保护张数。")
 
@@ -26,7 +26,7 @@ def modern(tmp_path, monkeypatch):
     monkeypatch.setattr(gate, "_validation_clock", lambda: NOW)
     def convert(s):
         return (s.replace("2026-12-15", DAY).replace("2026-12-14", "2026-12-21")
-                .replace("2026-12-16", "2026-12-23"))
+                .replace("2026-12-16", "2026-12-23").replace("14:15:", "14:45:").replace("14:16:", "14:46:"))
 
     value = json.loads(convert(json.dumps(previous)))
     value["grid_policy_revision"] = gate.VALUATION_ONLY_GRID
@@ -38,7 +38,7 @@ def modern(tmp_path, monkeypatch):
         entry, exit_ = (.5, 1.) if product == "IC" else (.9, 1.7)
         s.update(grid_policy_revision=gate.VALUATION_ONLY_GRID, grid_transition_reason="hold_flat",
                  grid_policy=dict(entry=entry, exit=exit_, units=.5), score=1.25,
-                 signal_calculation_started_at=DAY+"T14:15:01+08:00",
+                 signal_calculation_started_at=DAY+"T14:45:01+08:00",
                  valuation_provenance=dict(mode="proxy", revision="legulegu_daily_v1",
                       market_date=DAY, proxy_anchor_date="2026-08-14", reason="未收到VIP估值快照"),
                  core_calibration=dict(revision="icim_ordinary_band_20261221_v1",

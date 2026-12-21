@@ -136,7 +136,7 @@ def market(codes, day, mode, out, *, member_quotes=None):
         from microcap_top100_mom16_biweekly_live_v2_0 import realtime_core
         core=realtime_core.base_mod
         # The scheduled slot constrains requests, not the last trade of each stock.
-        start=datetime.fromisoformat(day+'T14:15:00+08:00')
+        start=datetime.fromisoformat(day+('T14:45:00+08:00' if day >= '2026-12-22' else 'T14:15:00+08:00'))
         cutoff=datetime.fromisoformat(day+'T15:00:00+08:00')
         check(member_quotes and member_quotes.get('market_date')==day,'missing or wrong-day basket for bought marks')
         collected=datetime.fromisoformat(member_quotes['collected_at'])

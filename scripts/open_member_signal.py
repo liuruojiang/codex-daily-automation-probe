@@ -109,8 +109,9 @@ def validate_clock(document, day, mode, now):
     if document.get("market_date") != day:
         raise ValueError("Wrong market date")
     local = stamp.astimezone(BJ)
-    if mode == "intraday" and (local.date().isoformat() != day or local.hour >= 15):
-        raise ValueError("Intraday collection completed on wrong day or after cutoff")
+    if mode == "intraday" and (local.date().isoformat() != day or local.hour >= 15
+                               or (day >= "2026-12-22" and (local.hour, local.minute) < (14, 45))):
+        raise ValueError("Intraday collection outside scheduled window")
     market_close = datetime.fromisoformat(day + "T15:00:00+08:00")
     if mode == "close_confirmed" and (local < market_close or document.get("close_confirmed") is not True):
         raise ValueError("Unconfirmed closing market observation")
@@ -422,6 +423,11 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
     write_json(out / "quotes.json", quotes)
     if hedge is not None:
         write_json(out / "hedge.json", hedge)
+    if mode == "intraday" and day >= "2026-12-22" and verify_risk:
+        ready = datetime.now(BJ)
+        if ready.date().isoformat() != day or not (14, 45) <= (ready.hour, ready.minute) < (15, 0):
+            raise ValueError("Intraday result outside scheduled window")
+        result["generated_at"] = ready.isoformat()
     write_json(out / "result.json", result)
     return result
 

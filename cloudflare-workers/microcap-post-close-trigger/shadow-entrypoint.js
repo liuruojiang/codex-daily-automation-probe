@@ -1,7 +1,7 @@
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
 import { runNavContinuation } from "./icim-nav-continuation.js";
-import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow, requireLeguleguDailyReceipt, quantCloudSlot, quantCloudRequests, dispatchQuantCloudSlot, icimPreopenSlot, findIcimPreopen, dispatchIcimPreopen, quantReadOnlyRepairSlot, repairQuantReadOnly, quantCutoverAuditSlot, runQuantCutoverAudit, openingFreezeSlot, freezeOpening, sealOpeningQuotes } from "./worker.js";
+import worker, { dispatchLeguleguDaily, dispatchLeguleguShadow, requireLeguleguDailyReceipt, quantCloudSlot, quantCloudRequests, dispatchQuantCloudSlot, icimPreopenSlot, findIcimPreopen, dispatchIcimPreopen, quantReadOnlyRepairSlot, reconcileCloudRepairs, quantCutoverAuditSlot, runQuantCutoverAudit, openingFreezeSlot, freezeOpening, sealOpeningQuotes } from "./worker.js";
 
 const DISPATCH_KEY = "icim-legulegu-shadow-20261207";
 const INSTANCE = DISPATCH_KEY + "-r2";
@@ -94,10 +94,7 @@ export class QuantCloudSlot extends WorkflowEntrypoint {
     }
     const repair = quantReadOnlyRepairSlot(stamp);
     if (repair && event.instanceId === repair.id) {
-      return Promise.all(quantCloudRequests(repair.phase, this.env).map(([workflow, inputs]) =>
-        step.do("Reconcile original no-send run " + workflow, {
-          retries: { limit: 0, delay: "1 second" }, timeout: "2 minutes",
-        }, () => repairQuantReadOnly(this.env, workflow, inputs, repair))));
+      return reconcileCloudRepairs(step, this.env, repair);
     }
     const preopen = icimPreopenSlot(stamp);
     if (preopen && stamp === preopen.scheduledTime && event.instanceId === preopen.id) {

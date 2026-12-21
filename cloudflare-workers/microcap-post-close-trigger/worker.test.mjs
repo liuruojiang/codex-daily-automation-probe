@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("./worker.js", import.meta.url));
-const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt, dispatchQuantCloudSlot, quantCloudSlot, quantCloudRequests, icimPreopenSlot, dispatchIcimPreopen, quantReadOnlyRepairSlot, repairQuantReadOnly, quantCutoverAuditSlot, runQuantCutoverAudit } = await import("data:text/javascript;base64," + source.toString("base64"));
+const { default: worker, dispatchLeguleguDaily, requireLeguleguDailyReceipt, dispatchQuantCloudSlot, quantCloudSlot, quantCloudRequests, icimPreopenSlot, dispatchIcimPreopen, quantReadOnlyRepairSlot, repairQuantReadOnly, reconcileCloudRepairs, quantCutoverAuditSlot, runQuantCutoverAudit } = await import("data:text/javascript;base64," + source.toString("base64"));
 
 const SUBA_PATH = "/repos/liuruojiang/multi-asset-allocation/actions/";
 const SUBA_CRON = "30 9,10 * * MON-FRI";
@@ -491,7 +491,8 @@ test("the activated morning producer uses its existing private owner and exact d
 });
 
 test("Cloud recovery requests only a missing original no-send route", async (t) => {
-  const stamp = Date.parse("2026-12-10T06:25:02Z");
+  const stamp = Date.parse("2026-12-10T06:50:02Z");
+  t.mock.method(Date, "now", () => stamp);
   const slot = quantReadOnlyRepairSlot(stamp);
   const bindings = { ...env, ICIM_CLOUD_INTRADAY_ENABLED: "true" };
   const posts = [];
@@ -580,4 +581,71 @@ test("The audit clock attaches to a live audit and only dispatches the private w
     "https://api.github.com/repos/liuruojiang/multi-asset-allocation/actions/workflows/quant-cutover-watch.yml/dispatches",
     { ref: "main", inputs: { mode: "live" } },
   ]]);
+});
+test("14:40 primary and 14:45 fallback share identity, 14:50 only verifies, old ticks retired", async () => {
+  const calls = [];
+  const bindings = { ICIM_CLOUD_INTRADAY_ENABLED:"true", MICROCAP_CLOUD_INTRADAY_ENABLED:"true",
+    QUANT_COLLECTION_RECOVERY_ENABLED:"true", QUANT_CLOUD_SLOT:{async create(value){calls.push(value);}} };
+  const cron = "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI";
+  for (const minute of ["10","15","25","40","45","55"])
+    await scheduled(cron, "2026-12-22T06:"+minute+":00Z", bindings);
+  await scheduled("*/5 * * * *","2026-12-22T06:50:00Z",bindings);
+  await scheduled("*/5 * * * *","2026-12-26T06:50:00Z",bindings);
+  assert.equal(calls.length,3);
+  assert.deepEqual(calls[0],calls[1]);
+  assert.equal(calls[0].id,"quant-cloud-intraday-2026-12-22");
+  assert.equal(calls[2].id,"quant-cloud-verify-intraday-2026-12-22");
+  assert.equal(quantReadOnlyRepairSlot(calls[2].params.scheduledTime).original,calls[0].params.scheduledTime);
+});
+
+test("expired retries, late API reads, and retired slots cannot POST", async t => {
+  const stamp = Date.parse("2026-12-22T06:50:00Z");
+  const slot = quantReadOnlyRepairSlot(stamp);
+  const bindings = {...env, ICIM_CLOUD_INTRADAY_ENABLED:"true", MICROCAP_CLOUD_INTRADAY_ENABLED:"true"};
+  let posts=0;
+  t.mock.method(Date,"now",()=>stamp+300000);
+  t.mock.method(globalThis,"fetch",async (url,request)=>{
+    if (request.method==="POST") posts++;
+    return Response.json({total_count:0,workflow_runs:[]});
+  });
+  for (const [workflow,inputs] of quantCloudRequests("intraday",bindings)) {
+    for (const now of [stamp-300000,stamp+300000,stamp+600000])
+      await assert.rejects(repairQuantReadOnly(bindings,workflow,inputs,slot,now),/window/);
+    await assert.rejects(repairQuantReadOnly(bindings,workflow,inputs,slot,stamp),/expired/);
+    await assert.rejects(dispatchQuantCloudSlot(bindings,workflow,inputs,slot.original),/expired/);
+    assert.throws(()=>dispatchQuantCloudSlot(bindings,workflow,inputs,slot.original-1800000),/Invalid/);
+  }
+  assert.equal(posts,0);
+});
+
+test("14:50 refuses a same-key 14:10 original instead of posting a duplicate", async t => {
+  const stamp = Date.parse("2026-12-22T06:50:00Z");
+  t.mock.method(Date, "now", () => stamp);
+  const bindings = {...env, ICIM_CLOUD_INTRADAY_ENABLED:"true"};
+  const [route] = quantCloudRequests("intraday", bindings);
+  const run = {id:87, event:"workflow_dispatch", head_branch:"main", path:".github/workflows/"+route[0],
+    repository:{full_name:"liuruojiang/codex-daily-automation-probe"}, created_at:"2026-12-22T06:10:30Z",
+    display_title:"icim-cloud-dispatch:icim-intraday-2026-12-22"};
+  let posts = 0;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (options.method === "POST") { posts++; return new Response(null, {status:204}); }
+    const since = new URL(url).searchParams.get("created").slice(2);
+    const rows = Date.parse(since) <= Date.parse(run.created_at) ? [run] : [];
+    return Response.json({total_count:rows.length, workflow_runs:rows});
+  });
+  await assert.rejects(repairQuantReadOnly(bindings, ...route, quantReadOnlyRepairSlot(stamp)), /dated dispatch/);
+  assert.equal(posts, 0);
+});
+
+test("14:50 waits for the other recovery before surfacing a failed route", async () => {
+  const bindings = {...env, ICIM_CLOUD_INTRADAY_ENABLED:"true", MICROCAP_CLOUD_INTRADAY_ENABLED:"true"};
+  const repair = quantReadOnlyRepairSlot(Date.parse("2026-12-22T06:50:00Z"));
+  let finished = false;
+  const step = {async do(name) {
+    if (name.includes("microcap")) throw Error("read failed");
+    await new Promise(resolve => setImmediate(resolve));
+    finished = true;
+  }};
+  await assert.rejects(reconcileCloudRepairs(step, bindings, repair), AggregateError);
+  assert.equal(finished, true);
 });
