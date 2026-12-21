@@ -191,3 +191,38 @@ def test_early_session_admission(utc, expected):
         slot.early_plan(raw, "icim-close-2026-12-21", stamp, stamp)
     with pytest.raises(ValueError):
         slot.early_plan(raw, "icim-close-2026-12-22", stamp, stamp + slot.timedelta(minutes=25))
+
+
+def test_recovery_proof_precedes_marker_even_on_interruption():
+    job = workflow()["preflight"]
+    steps = job["steps"]
+    marker = next(i for i,s in enumerate(steps) if s.get("id") == "recover_upload")
+    assert steps[marker-1]["with"]["path"] == "link.json"
+    assert "recover_upload.outcome" in job["outputs"]["verified_prior"]
+    assert "always()" not in steps[marker]["if"]
+
+
+@pytest.mark.parametrize("leg", ["IC", "IM"])
+def test_early_delivery_must_consume_real_inputs_for_both_legs(leg):
+    import hashlib
+    from icim_early_inputs import check_consumed
+    day = "2026-12-22"
+    raw = "snapshot"
+    rate = dict(status="ok", source_date=day, page_sha256="a"*64, yield_decimal=.015)
+    def signal():
+        return dict(valuation_provenance=dict(mode="vip_actual", market_date=day, real_data_date=day,
+                    snapshot_sha256=hashlib.sha256(raw.encode()).hexdigest(),
+                    gov10y=dict(mode="official_actual", observed_date=day, used_date=day,
+                                page_sha256=rate["page_sha256"], yield_decimal=rate["yield_decimal"])))
+    result = dict(market_date=day, signals={p:signal() for p in ["IC","IM"]})
+    check_consumed(result,day,raw,rate)
+    with pytest.raises(ValueError):
+        check_consumed(result,day,raw+"changed",rate)
+    proof=result["signals"][leg]["valuation_provenance"]
+    for target, key, value in [(proof,"mode","proxy"), (proof["gov10y"],"mode","frozen_fallback"),
+                               (proof["gov10y"],"used_date","2026-12-21"), (proof["gov10y"],"yield_decimal",.02)]:
+        old=target[key]
+        target[key]=value
+        with pytest.raises(ValueError):
+            check_consumed(result,day,raw,rate)
+        target[key]=old

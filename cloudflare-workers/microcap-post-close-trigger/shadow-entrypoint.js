@@ -126,14 +126,28 @@ export class QuantCloudSlot extends WorkflowEntrypoint {
     return outcomes.map(value => value.value);
   }
 }
-import { routeClock } from "./task-clock.mjs";
+import { routeClock, earlySlotId } from "./task-clock.mjs";
 import { executeSlot } from "./task-dispatch.mjs";
 
 export class RegisteredTaskSlot extends WorkflowEntrypoint {
   async run(event, step) {
+    if (event.payload?.earlyStamp !== undefined) {
+      const stamp=event.payload.earlyStamp;
+      const id=earlySlotId(stamp);
+      if (!id || id!==event.instanceId) throw new NonRetryableError("Invalid early slot identity");
+      // Never replay a POST whose acknowledgement may have been lost.
+      await step.do("Dispatch original early slot", {
+        retries:{limit:0,delay:"1 second"}, timeout:"6 minutes"
+      }, async () => {
+        if (Date.now()<stamp || Date.now()>=stamp+15*60000) throw new NonRetryableError("Expired early slot");
+        await earlyClose(this.env,stamp);
+        return {id};
+      });
+      return {id};
+    }
     return executeSlot(event, this.env, step);
   }
 }
 
 import { earlyClose } from "./worker.js";
-export default { ...worker, scheduled: routeClock({...worker,earlyClose}) };
+export default { ...worker, scheduled: routeClock(worker) };

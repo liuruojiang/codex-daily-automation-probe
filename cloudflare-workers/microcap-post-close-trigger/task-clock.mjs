@@ -244,6 +244,29 @@ export async function pulse(binding,tasks,stamp,check) {
   return {id,mode:"pulse",result:"healthy"};
 }
 
+export function earlySlotId(stamp) {
+  if (!Number.isSafeInteger(stamp) || stamp%MINUTE || stamp<Date.parse("2026-12-22T00:00:00Z")) return null;
+  const time=new Date(stamp);
+  if ([0,6].includes(time.getUTCDay()) ||
+      !["08:45","09:00","09:30","10:00","10:30","11:00","11:30","12:00"].includes(time.toISOString().slice(11,16)))
+    return null;
+  return "cn-early-"+stamp;
+}
+
+export async function ensureEarly(binding,stamp,mode) {
+  const id=earlySlotId(stamp);
+  if (!id) throw Error("Unknown early slot");
+  try {
+    await reserve(binding,id,{earlyStamp:stamp});
+    return {id,mode,result:"created"};
+  } catch {
+    const state=await slotState(binding,id);
+    if (pending(state) || (state.status==="complete" && state.output?.id===id))
+      return {id,mode,result:state.status};
+    throw Error("Check existing early slot "+id+" "+state.status);
+  }
+}
+
 export async function tick(env, schedule, secondary, now = Date.now(), retainFailures = false) {
   const clock = new Date(schedule?.scheduledTime).getTime();
   const offset = secondary ? 2 : 0;
@@ -260,6 +283,15 @@ export async function tick(env, schedule, secondary, now = Date.now(), retainFai
       const item = plan(task,clock-lag*MINUTE);
       if (item && (mode.startsWith("audit") || now < item.stamp + 9*MINUTE))
         start(item.id,mode,ensure(env.TASK_SLOT,item,mode,task));
+    }
+  }
+  // Both clocks reserve one durable dispatch. The secondary has no GitHub credential.
+  for (const lag of secondary ? [2,7] : [0]) {
+    const stamp=clock-lag*MINUTE;
+    const id=earlySlotId(stamp);
+    if (id && now<stamp+9*MINUTE) {
+      const mode=lag ? "rescue" : "primary";
+      start(id,mode,ensureEarly(env.TASK_SLOT,stamp,mode));
     }
   }
   const probe = clock - (secondary ? 2 : 0)*MINUTE;
@@ -315,11 +347,6 @@ export function routeClock(legacy, secondary=false) {
       if (secondary && rows.length) await retainAudit(env.RECOVERY_CLOCK,stamp,rows);
       requireHealthy(rows);
     }));
-    if (!secondary && ![0,6].includes(new Date(stamp).getUTCDay()) &&
-        stamp>=Date.parse("2026-12-22T00:00:00Z") && legacy.earlyClose &&
-        ["08:45","09:00","09:30","10:00","10:30","11:00","11:30","12:00"].includes(utc)) {
-      ctx.waitUntil(legacy.earlyClose(env,stamp));
-    }
     if (!secondary && utc==="06:50" && ![0,6].includes(new Date(stamp).getUTCDay())) return legacy.scheduled({cron:PRIMARY, scheduledTime:stamp},env,ctx);
     if (!secondary && (utc==="23:30" || utc==="01:00")) {
       return legacy.scheduled({
