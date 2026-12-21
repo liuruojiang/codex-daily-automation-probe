@@ -223,7 +223,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: liuruojiang/ic-im-rolling-arbitrage
-          ref: b48c1c864afcc6117e284c4b92cb5b0ba6c1150e
+          ref: 28bb209ea93f38650a9e3a701b5cfa45bfce2a96
           path: strategy
 
       - name: Record exact ICIM strategy revision
@@ -238,7 +238,7 @@ jobs:
         if: steps.delivery_gate.outputs.should_send == 'true'
         run: >-
           python automation/scripts/verify_icim_source_release.py
-          --strategy-root strategy --expected-strategy-sha b48c1c864afcc6117e284c4b92cb5b0ba6c1150e
+          --strategy-root strategy --expected-strategy-sha 28bb209ea93f38650a9e3a701b5cfa45bfce2a96
           --output strategy-artifacts/program-source.json
 
       - name: Install strategy dependencies
@@ -488,7 +488,7 @@ jobs:
         run: |
           python automation/scripts/build_ic_im_v1_4_digest.py \
             --result strategy-artifacts/result.json \
-            --source-provenance strategy-artifacts/program-source.json --expected-source-sha b48c1c864afcc6117e284c4b92cb5b0ba6c1150e \
+            --source-provenance strategy-artifacts/program-source.json --expected-source-sha 28bb209ea93f38650a9e3a701b5cfa45bfce2a96 \
             --expected-source-release 20261221-valuation-basis-band-v2 \
             --out-dir mail-artifacts \
             --subject-prefix "${{ steps.calendar.outputs.catchup == 'true' && '补跑' || steps.delivery_gate.outputs.subject_prefix }}"
