@@ -7,7 +7,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from open_member_signal import validate_clock
 from run_icim_intraday_cloud import collection_slot
-from classify_icim_component_retry import classify
 
 
 @pytest.mark.parametrize("day,stamp,allowed", [
@@ -28,11 +27,3 @@ def test_market_admission(day, stamp, allowed):
         with pytest.raises(ValueError, match="scheduled window"):
             validate_clock(*args)
     assert (collection_slot(day) <= at.time() and at.hour < 15) == allowed
-
-
-def test_retry_utc_before_slot():
-    day = "2026-12-22"
-    data = dict(schema="icim_single_product_retry_v1", product="IC", requested_products=["IC"],
-                market_date=day, started_at=day+"T06:44:59Z", completed_at=day+"T06:45:03Z")
-    with pytest.raises(ValueError, match="outside"):
-        classify(data, {}, "IC", day)

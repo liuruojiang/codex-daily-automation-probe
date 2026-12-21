@@ -1075,6 +1075,16 @@ export function quantReadOnlyRepairSlot(stamp) {
   return null;
 }
 
+export async function reconcileCloudRepairs(step, env, repair) {
+  const outcomes = await Promise.allSettled(quantCloudRequests(repair.phase, env).map(async ([workflow, inputs]) =>
+    step.do("Reconcile original no-send run " + workflow, {
+      retries: { limit: 0, delay: "1 second" }, timeout: "2 minutes",
+    }, () => repairQuantReadOnly(env, workflow, inputs, repair))));
+  const failures = outcomes.filter(row => row.status === "rejected");
+  if (failures.length) throw new AggregateError(failures.map(row => row.reason), "Cloud repair needs reconciliation");
+  return outcomes.map(row => row.value);
+}
+
 export async function repairQuantReadOnly(env, workflow, inputs, slot, now = Date.now()) {
   const allowed = quantCloudRequests(slot.phase, env).some(([name, accepted]) =>
     name === workflow && Object.keys(accepted).length === Object.keys(inputs).length &&
@@ -1090,7 +1100,9 @@ export async function repairQuantReadOnly(env, workflow, inputs, slot, now = Dat
   const { repo, headers } = githubTarget(env, workflow);
   const api = `https://api.github.com/repos/${repo}/actions`;
   const query = new URLSearchParams({ event: "workflow_dispatch", branch: "main", per_page: "100",
-    created: ">=" + new Date(slot.original - 60_000).toISOString() });
+    // Include earlier same-day dispatches during cutover. Reject them below instead of posting twice.
+    created: ">=" + new Date(slot.phase === "intraday"
+      ? Date.parse(beijingDay(slot.original) + "T00:00:00+08:00") : slot.original - 60_000).toISOString() });
   const read = async (url) => {
     const response = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
     if (!response.ok) throw new Error("Original cloud operation could not be read");
