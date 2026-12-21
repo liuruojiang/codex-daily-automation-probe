@@ -200,7 +200,7 @@ test("a ledger that arrives after 22:30 is still attached to the original trade 
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(options.method, "GET");
     if (url.includes("/workflows/ic-im-")) {
-      assert.equal(new URL(url).searchParams.get("created"), ">=2026-12-07T11:59:00Z");
+      assert.equal(new URL(url).searchParams.get("created"), ">=2026-12-07T09:29:00Z");
       return listing("workflow_runs", now < arrival ? [] : [close]);
     }
     if (url.includes("/runs/810001/artifacts?")) return listing("artifacts", [artifact("ic-im-v1-4-r1-ledger", close)]);

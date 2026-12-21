@@ -1199,6 +1199,52 @@ export async function runQuantCutoverAudit(env, slot, now = Date.now()) {
   throw new Error(`Original cloud audit dispatch not confirmed (${response?.status ?? "connection"}); no repeat POST`);
 }
 
+// Check the exact dated delivery and original ledger before releasing the portfolio.
+async function earlyDelivered(env, stamp) {
+  const { repo, headers } = githubTarget(env, ICIM_WORKFLOW);
+  const day = new Date(stamp).toISOString().slice(0,10);
+  const read = async path => {
+    const resp = await fetch("https://api.github.com/repos/"+repo+"/actions/"+path,
+      {headers,signal:AbortSignal.timeout(15000)});
+    if (!resp.ok) throw Error("ICIM delivery lookup failed: "+resp.status);
+    return resp.json();
+  };
+  const since = encodeURIComponent(">="+day+"T09:30:00Z");
+  const runs = await read("workflows/"+ICIM_WORKFLOW+"/runs?branch=main&event=workflow_dispatch&status=success&per_page=100&created="+since);
+  for (const run of runs.workflow_runs) {
+    if (run.display_title !== "icim-dispatch:icim-close-"+day ||
+        run.path !== ".github/workflows/"+ICIM_WORKFLOW || run.repository?.full_name !== repo ||
+        run.conclusion !== "success" || run.head_branch !== "main" ||
+        Date.parse(run.created_at) >= stamp) continue;
+    const result = await read("runs/"+run.id+"/artifacts?per_page=100");
+    const names = result.artifacts.filter(a=>!a.expired && a.workflow_run?.id===run.id &&
+      a.workflow_run.head_sha===run.head_sha).map(a=>a.name);
+    if (names.includes("ic-im-v1-4-r1-ledger") && names.some(n=>
+      n.startsWith("ic-im-v1-4-") && n.includes("-close_confirmed-digest-delivered-"+day+"-") &&
+      /-[a-f0-9]{12}$/.test(n))) return true;
+  }
+  return false;
+}
+
+export async function earlyClose(env, stamp) {
+  const utc = new Date(stamp).toISOString().slice(11,16);
+  if (Date.now() >= stamp+15*60000) return;
+  if (utc==="08:45") {
+    if (env.SUBA_ENABLED==="true") await dispatchSuba(env,stamp);
+    return;
+  }
+  if (env.ICIM_LEGULEGU_DAILY_ENABLED!=="true" || env.ICIM_FIX12_DURABLE_CLOSE_ENABLED!=="true") return;
+  if (utc>="10:00" && await earlyDelivered(env,stamp)) {
+    if (env.PORTFOLIO_ENABLED==="true") await dispatchWorkflow(env,PORTFOLIO_WORKFLOW,{},stamp);
+    return;
+  }
+  if (utc==="12:00") return; // existing 20:00 close owns this tick
+  const inputs = {...INPUTS_BY_WORKFLOW[ICIM_WORKFLOW],early_slot:new Date(stamp).toISOString()};
+  const actions = [dispatchWorkflow(env,ICIM_WORKFLOW,inputs,stamp,stamp+15*60000)];
+  if (utc>="09:30") actions.push(startIcimNav(env,stamp));
+  await Promise.all(actions);
+}
+
 export default {
   async scheduled(controller, env, ctx) {
     const clock = new Date(controller.scheduledTime);

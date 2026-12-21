@@ -135,4 +135,5 @@ export class RegisteredTaskSlot extends WorkflowEntrypoint {
   }
 }
 
-export default { ...worker, scheduled: routeClock(worker) };
+import { earlyClose } from "./worker.js";
+export default { ...worker, scheduled: routeClock({...worker,earlyClose}) };

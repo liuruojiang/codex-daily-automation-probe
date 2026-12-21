@@ -8,7 +8,12 @@ All times below are Beijing / Asia/Shanghai (UTC+8):
 | 07:30 | Every day | ETF / asset allocation | None |
 | 09:00 | Every day | AI HOT | 09:30 via Cloudflare |
 | 16:00 | Monday–Friday | Microcap, close-confirmed | Cloudflare |
-| 17:30, 18:30 | Monday–Friday | Sub-A, current-session close and follow-up mail | Owner dispatch |
+| 16:15 | Monday–Friday | Six-index long close | Registered clocks |
+| 16:30 | Monday–Friday | Sub-D | Registered clocks |
+| 16:45, 17:30, 18:30 | Monday–Friday | Sub-A, current-session close and follow-up mail | Owner dispatch |
+| 17:00 | Monday–Friday | Read-only four-field valuation probe | No delivery |
+| 17:30 through 19:30 every 30 minutes | Monday–Friday | IC/IM early close with same-day official bond and valuations | 20:00 normal fallback |
+| 18:00 through 20:00 every 30 minutes | Monday–Friday | Portfolio after dated IC/IM delivery and complete returns | 20:30 normal fallback |
 | 19:30 | Monday–Friday | IC/IM Legulegu valuation on trading days | None |
 | 20:00 | Monday–Friday | IC/IM v1.4, close-confirmed | Cloudflare |
 | 20:30, 20:50, 21:30, 22:10 | Monday–Friday | A-share portfolio delivery and same-session reconciliation | Owner dispatch |
@@ -70,7 +75,7 @@ an uncertain write or resend an alert after an ambiguous SMTP result.
 
 ### FIX12 account publication
 
-On Beijing trading-week evenings, the original 20:00 IC/IM close and the
+From 2026-12-22 the 17:30–19:30 attempts, the original 20:00 IC/IM close and the
 20:30/20:50 fallback ticks use one durable account-publication instance per
 session. It checks every two minutes through 22:30, then every fifteen minutes
 for the original ledger until 14:00 the next calendar day. It observes the same

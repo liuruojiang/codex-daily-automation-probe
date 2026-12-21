@@ -179,3 +179,15 @@ def test_same_bound_date_feeds_native_strategy_and_valuation_consumer():
     assert '--expected-date "$TARGET_DAY"' in run["run"]
     assert '--expected-market-date "$TARGET_DAY"' in run["run"]
     assert "--now" not in run["run"]
+
+
+@pytest.mark.parametrize("utc, expected", [("09:00","probe"), ("09:30","close"), ("11:30","close")])
+def test_early_session_admission(utc, expected):
+    raw = f"2026-12-22T{utc}:00.000Z"
+    stamp = at(raw)
+    result = slot.early_plan(raw, "icim-close-2026-12-22", stamp, stamp)
+    assert result["early"] == expected and result["route"] == "scheduled"
+    with pytest.raises(ValueError):
+        slot.early_plan(raw, "icim-close-2026-12-21", stamp, stamp)
+    with pytest.raises(ValueError):
+        slot.early_plan(raw, "icim-close-2026-12-22", stamp, stamp + slot.timedelta(minutes=25))
