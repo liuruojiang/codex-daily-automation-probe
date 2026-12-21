@@ -50,6 +50,9 @@ export function registry(raw, extra) {
         !Object.values(t.inputs).includes("{slot}") ||
         !Object.values(t.inputs).every(v => typeof v === "boolean" || typeof v === "string" || Number.isFinite(v)))
       throw Error("Invalid or conflicting task: " + t.id);
+    // Both clocks may still carry the former private binding.
+    if (t.id==="mom-cn-long" && t.workflow==="momentum-close-cn-long.yml" &&
+        t.times["Asia/Shanghai"]?.[0]==="16:30") t.times["Asia/Shanghai"][0]="16:15";
     local(t.calendar,0);
     for (const [zone,times] of Object.entries(t.times)) {
       local(zone,0);
@@ -312,6 +315,11 @@ export function routeClock(legacy, secondary=false) {
       if (secondary && rows.length) await retainAudit(env.RECOVERY_CLOCK,stamp,rows);
       requireHealthy(rows);
     }));
+    if (!secondary && ![0,6].includes(new Date(stamp).getUTCDay()) &&
+        stamp>=Date.parse("2026-12-22T00:00:00Z") && legacy.earlyClose &&
+        ["08:45","09:00","09:30","10:00","10:30","11:00","11:30","12:00"].includes(utc)) {
+      ctx.waitUntil(legacy.earlyClose(env,stamp));
+    }
     if (!secondary && utc==="06:50" && ![0,6].includes(new Date(stamp).getUTCDay())) return legacy.scheduled({cron:PRIMARY, scheduledTime:stamp},env,ctx);
     if (!secondary && (utc==="23:30" || utc==="01:00")) {
       return legacy.scheduled({

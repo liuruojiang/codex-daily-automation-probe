@@ -113,7 +113,7 @@ function artifactIn(payload, name, run) {
 }
 
 async function exactRuns(client, workflow, day) {
-  const since = day + "T11:59:00Z";
+  const since = day + "T09:29:00Z";
   return rows(await client.read("/workflows/" + workflow + "/runs?branch=main&per_page=100&created=" +
     encodeURIComponent(">=" + since)), "workflow_runs");
 }
@@ -321,7 +321,7 @@ async function waitForLedger(step, env, day, scheduledTime, readback, nonRetryab
   const cutoff = scheduledTime + (readback ? CLOSE_WINDOW : LATE_LEDGER_WINDOW);
   // Each observation is durable and uses its recorded clock to choose the next
   // wait when Workflows replay the execution after an interruption.
-  for (let number = 0; number < 155; number++) {
+  for (let number = 0; number < 235; number++) {
     const checked = await step.do("Observe original close ledger " + number, async () => {
       const observedAt = Date.now();
       if (observedAt >= cutoff) return { observedAt, expired: true };

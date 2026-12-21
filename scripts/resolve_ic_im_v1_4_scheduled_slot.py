@@ -137,6 +137,21 @@ def plan_slot(*, event, cron, external, key, created_at, now):
     return result
 
 
+def early_plan(raw, key, created, now):
+    slot = datetime.fromisoformat(raw)
+    if slot.tzinfo is None or slot.utcoffset() != timedelta(0):
+        raise ValueError("Expected UTC slot")
+    local = slot.astimezone(BJ)
+    day = local.date()
+    if (day < date(2026, 12, 22) or local.minute not in (0, 30) or local.second or local.microsecond
+            or not time(17) <= local.time() < DELIVERY_TIME or key != f"icim-close-{day}"
+            or not slot <= created <= now < slot + timedelta(minutes=25)):
+        raise ValueError("Invalid early close slot")
+    route, within = scheduled_session_window({"market_date": day.isoformat()}, now)
+    return {"route": route, "target_date": day.isoformat(), "collection_window_open": str(within is True).lower(),
+            "early": "probe" if local.time() == time(17) else "close"}
+
+
 def main():
     env = os.environ
     event = env.get("GITHUB_EVENT_NAME", "")
@@ -152,8 +167,14 @@ def main():
         created = read_run_created_at(repository=repository, token=token, api_url=api_url,
                                       run_id=env.get("GITHUB_RUN_ID", ""), event=event,
                                       head_sha=env.get("GITHUB_SHA", ""))
-    plan = plan_slot(event=event, cron=env.get("SCHEDULE_CRON", ""), external=external,
-                     key=key, created_at=created, now=datetime.now(BJ))
+    early = env.get("EARLY_SLOT", "")
+    if early:
+        if event != "workflow_dispatch" or not external:
+            raise ValueError("Early close requires an external dispatch")
+        plan = early_plan(early, key, created, datetime.now(BJ))
+    else:
+        plan = plan_slot(event=event, cron=env.get("SCHEDULE_CRON", ""), external=external,
+                         key=key, created_at=created, now=datetime.now(BJ))
     if plan["route"] == "scheduled":
         try:
             plan.update(published_delivery_for_slot(repository, token, api_url, date.fromisoformat(plan["target_date"])))

@@ -4,6 +4,10 @@ run-name: ${{ inputs.dispatch_key != '' && format('icim-dispatch:{0}', inputs.di
 on:
   workflow_dispatch:
     inputs:
+      early_slot:
+        description: Optional preflight or earlier dated close in UTC
+        type: string
+        default: ''
       external_slot:
         description: UTC slot of the registered expiry or close check
         type: string
@@ -67,6 +71,7 @@ jobs:
     timeout-minutes: 8
     outputs:
       run_required: ${{ steps.plan.outputs.run_required }}
+      observations: ${{ steps.valuation.outputs.observations }}
       target_date: ${{ steps.slot.outputs.target_date }}
       route: ${{ steps.slot.outputs.route }}
       delivered_run: ${{ steps.slot.outputs.delivered_run_id }}
@@ -83,6 +88,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           EXTERNAL_SCHEDULE: ${{ inputs.external_schedule && 'true' || 'false' }}
+          EARLY_SLOT: ${{ inputs.early_slot }}
           DISPATCH_KEY: ${{ inputs.dispatch_key }}
           REQUESTED_MODE: ${{ inputs.publication_mode || 'close_confirmed' }}
           CORRECTION: ${{ inputs.correction && 'true' || 'false' }}
@@ -109,10 +115,33 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Read dated valuations without replacing the evening snapshot
+        id: valuation
+        if: steps.slot.outputs.early != '' && steps.slot.outputs.route == 'scheduled' && steps.original_day_gate.outputs.should_send == 'true'
+        timeout-minutes: 6
+        env:
+          EXPECTED_DATE: ${{ steps.slot.outputs.target_date }}
+        run: |
+          SCRATCH=$(mktemp -d)
+          npm install --prefix "$SCRATCH" --no-audit --no-fund --no-package-lock playwright@1.61.0
+          cp automation/scripts/icim_legulegu_shadow.cjs "$SCRATCH/"
+          export RUN_MODE=production-preflight
+          if ! docker run --rm --ipc=host --user "$(id -u):$(id -g)" --env HOME=/tmp \
+            --env RUN_MODE --env EXPECTED_DATE --env SHADOW_OBSERVATIONS=/work/observations.json \
+            --volume "$SCRATCH:/work" --workdir /work \
+            mcr.microsoft.com/playwright:v1.61.0-noble@sha256:57b65fdc9ceabe0ef613124c7bbe2babcf9362c4d85e382fe3b03604e84b428a \
+            node /work/icim_legulegu_shadow.cjs; then
+            echo "Four same-day observations unavailable. Await the next slot." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "observations=$(jq -ce . "$SCRATCH/observations.json")" >> "$GITHUB_OUTPUT"
+
       - name: Decide whether the planned close needs work
         id: plan
         shell: bash
         env:
+          EARLY: ${{ steps.slot.outputs.early }}
+          OBSERVED: ${{ steps.valuation.outputs.observations != '' }}
           ROUTE: ${{ steps.slot.outputs.route }}
           TARGET_DATE: ${{ steps.slot.outputs.target_date }}
           WINDOW_OPEN: ${{ steps.slot.outputs.collection_window_open }}
@@ -122,7 +151,10 @@ jobs:
           SHOULD_SEND: ${{ steps.original_day_gate.outputs.should_send }}
           DELIVERY_STATUS: ${{ steps.original_day_gate.outputs.delivery_status }}
         run: |
-          if [[ "$ROUTE" == 'manual' ]]; then
+          if [[ "$EARLY" == probe || ( "$EARLY" == close && "$OBSERVED" != true ) ]]; then
+            echo 'run_required=false' >> "$GITHUB_OUTPUT"
+            echo "Early slot $EARLY same-day valuation ready=$OBSERVED" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$ROUTE" == 'manual' ]]; then
             echo 'run_required=true' >> "$GITHUB_OUTPUT"
           elif [[ "$ROUTE" == 'non_trading_slot' || "$ROUTE" == 'legacy_external_not_due' ]]; then
             echo 'run_required=false' >> "$GITHUB_OUTPUT"
@@ -157,6 +189,7 @@ jobs:
     env:
       TZ: Asia/Shanghai
       PLANNED_BJ: "20:00 Asia/Shanghai"
+      EARLY_PLANNED: ${{ inputs.early_slot }}
       GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Check out automation repository
@@ -429,6 +462,8 @@ jobs:
         env:
           ICIM_REQUIRE_MIGRATION: "1"
           ICIM_STATE_DIR: state
+          EARLY_SLOT: ${{ inputs.early_slot }}
+          OBSERVATIONS: ${{ needs.preflight.outputs.observations }}
           ICIM_LEGULEGU_DAILY_SNAPSHOT: ${{ secrets.ICIM_LEGULEGU_DAILY_SNAPSHOT }}
           ICIM_CHINABOND_SNAPSHOT_FILE: strategy-artifacts/chinabond.json
           TARGET_DAY: ${{ steps.calendar.outputs.target_day }}
@@ -440,6 +475,11 @@ jobs:
           timeout --foreground 90s python -u strategy/ic_im_chinabond.py \
             --expected-date "$TARGET_DAY" \
             --output strategy-artifacts/chinabond.json || echo "ChinaBond fetch unavailable; use disclosed frozen fallback"
+          if [[ -n "$EARLY_SLOT" ]]; then
+            fresh=$(PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_early_inputs.py)
+            test -n "$fresh"
+            export ICIM_LEGULEGU_DAILY_SNAPSHOT="$fresh"
+          fi
           set +e
           timeout --foreground 65m python -u strategy/run_ic_im_v1_4_github_digest.py \
             --state-dir state \
@@ -676,7 +716,7 @@ jobs:
             echo "- Publication mode: ${{ steps.publication_mode.outputs.mode }}"
             echo "- Publication mode basis: ${{ steps.publication_mode.outputs.basis }}"
             echo "- Resolved at: ${{ steps.publication_mode.outputs.beijing_time }}"
-            echo "- Planned: ${PLANNED_BJ}"
+            echo "- Planned: ${EARLY_PLANNED:-$PLANNED_BJ}"
             echo "- Market date bound by the slot: ${{ steps.calendar.outputs.target_day }}"
             echo "- Cross-midnight catch-up: ${{ steps.calendar.outputs.catchup }}"
             echo "- Trading day: ${{ steps.calendar.outputs.trade_day }}"
