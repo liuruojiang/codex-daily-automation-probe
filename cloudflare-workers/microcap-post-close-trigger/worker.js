@@ -564,7 +564,7 @@ const ICIM_WORKFLOW = "ic-im-v1-4-daily-digest.yml";
 const ICIM_CLOUD_WORKFLOW = "ic-im-v1-4-delivery-readiness.yml";
 const QUANT_CLOUD_CRON = "0,5,10,15,20,25,40,45,55 1,2,3,6,7,12,13,14 * * MON-FRI";
 const QUANT_CLOUD_SLOTS = Object.freeze({
-  "01:00": "source_prepare", "02:00": "prepare", "03:00": "1100", "03:40": "1140", "06:10": "intraday",
+  "01:00": "source_prepare", "02:00": "prepare", "03:00": "1100", "03:40": "1140", "06:40": "intraday",
   "12:55": "2055", "14:20": "2220",
 });
 const QUANT_WATCH_MORNING = Object.freeze({
@@ -669,7 +669,7 @@ async function reconcileDispatch(env, workflow, key, scheduledTime, inputs) {
   return false;
 }
 
-async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workflow], scheduledTime) {
+async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workflow], scheduledTime, expires = Infinity) {
   const { repo, headers } = githubTarget(env, workflow);
   const key = dispatchKey(workflow, inputs, scheduledTime);
   if (workflow === SUBA_WORKFLOW) {
@@ -694,6 +694,7 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
   const url = "https://api.github.com/repos/"+repo+"/actions/workflows/"+workflow+"/dispatches";
   let lastError;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    if (Date.now() >= expires) throw Error("Intraday dispatch window has expired");
     let response;
     try {
       response = await fetch(url, {
@@ -1066,9 +1067,9 @@ export function quantReadOnlyRepairSlot(stamp) {
   if (clock.getUTCDay() < 1 || clock.getUTCDay() > 5) return null;
   const day = clock.toISOString().slice(0, 10);
   const minute = clock.toISOString().slice(11, 16);
-  if (minute === "02:15" || minute === "06:25") {
+  if (minute === "02:15" || minute === "06:50") {
     const phase = minute === "02:15" ? "prepare" : "intraday";
-    const original = Date.parse(day + (phase === "prepare" ? "T02:00:00Z" : "T06:10:00Z"));
+    const original = Date.parse(day + (phase === "prepare" ? "T02:00:00Z" : "T06:40:00Z"));
     return { phase, original, id: `quant-cloud-verify-${phase}-${day}` };
   }
   return null;
@@ -1079,9 +1080,12 @@ export async function repairQuantReadOnly(env, workflow, inputs, slot, now = Dat
     name === workflow && Object.keys(accepted).length === Object.keys(inputs).length &&
     Object.entries(accepted).every(([key, value]) => inputs[key] === value));
   if (!allowed || !["microcap-member-daily.yml", ICIM_CLOUD_WORKFLOW].includes(workflow) ||
-      now < slot.original + 13 * 60_000 || now >= slot.original + 35 * 60_000) {
+      !Number.isSafeInteger(now) || quantCloudSlot(slot.original)?.phase !== slot.phase ||
+      now < slot.original + (slot.phase === "intraday" ? 10 : 13) * 60_000 ||
+      now >= slot.original + (slot.phase === "intraday" ? 15 : 35) * 60_000) {
     throw new Error("Original no-send recovery window or route differs");
   }
+  const expires = slot.phase === "intraday" ? slot.original + 15 * 60_000 : Infinity;
   const key = dispatchKey(workflow, inputs, slot.original);
   const { repo, headers } = githubTarget(env, workflow);
   const api = `https://api.github.com/repos/${repo}/actions`;
@@ -1100,7 +1104,7 @@ export async function repairQuantReadOnly(env, workflow, inputs, slot, now = Dat
   const matches = data.workflow_runs.filter(run => run.display_title === title);
   if (matches.length > 1) throw new Error("Ambiguous original no-send run");
   if (matches.length === 0) {
-    await dispatchWorkflow(env, workflow, inputs, slot.original);
+    await dispatchWorkflow(env, workflow, inputs, slot.original, expires);
     return { key, status: "requested_missing_original_once" };
   }
   const [run] = matches;
@@ -1119,6 +1123,7 @@ export async function repairQuantReadOnly(env, workflow, inputs, slot, now = Dat
   if (current.run_attempt !== 1 || current.status !== "completed" || current.conclusion !== run.conclusion) {
     return { ...result, status: "original_already_changed" };
   }
+  if (Date.now() >= expires) throw Error("Intraday retry window has expired");
   const response = await fetch(`${api}/runs/${run.id}/rerun-failed-jobs`, {
     method: "POST", headers, signal: AbortSignal.timeout(20000),
   });
@@ -1128,7 +1133,8 @@ export async function repairQuantReadOnly(env, workflow, inputs, slot, now = Dat
 
 export function dispatchQuantCloudSlot(env, workflow, inputs, scheduledTime) {
   if (!quantCloudSlot(scheduledTime)) throw new Error("Invalid original quant cloud slot");
-  return dispatchWorkflow(env, workflow, inputs, scheduledTime);
+  return dispatchWorkflow(env, workflow, inputs, scheduledTime,
+    quantCloudSlot(scheduledTime).phase === "intraday" ? scheduledTime + 8 * 60_000 : Infinity);
 }
 
 export function quantCutoverAuditSlot(stamp) {
@@ -1189,6 +1195,13 @@ export default {
       const audit = quantCutoverAuditSlot(controller.scheduledTime);
       if (audit) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, audit.id, controller.scheduledTime));
     }
+    if (controller.cron === "*/5 * * * *") {
+      const stamp = controller.scheduledTime;
+      const repair = env.QUANT_COLLECTION_RECOVERY_ENABLED === "true" && quantReadOnlyRepairSlot(stamp);
+      if (repair?.phase === "intraday" && quantCloudRequests(repair.phase, env).length > 0)
+        ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, repair.id, stamp));
+      return;
+    }
     if (controller.cron === QUANT_CLOUD_CRON) {
       const stamp = controller.scheduledTime;
       if (env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && env.ASHARE_GITHUB_TOKEN &&
@@ -1203,14 +1216,15 @@ export default {
       const freeze = env.MICROCAP_OPEN_FREEZE_ENABLED === "true" && openingFreezeSlot(stamp);
       if (freeze) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, freeze.id, stamp));
       const repair = env.QUANT_COLLECTION_RECOVERY_ENABLED === "true" && quantReadOnlyRepairSlot(stamp);
-      if (repair && quantCloudRequests(repair.phase, env).length > 0) {
+      if (repair?.phase === "prepare" && quantCloudRequests(repair.phase, env).length > 0) {
         ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, repair.id, stamp));
       }
       if (env.ICIM_PREOPEN_ENABLED === "true" && env.ICIM_PREOPEN_OWNER === "cloud") {
         const preopen = icimPreopenSlot(stamp);
         if (preopen) ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, preopen.id, preopen.scheduledTime));
       }
-      const original = quantCloudSlot(stamp) ? stamp : stamp - 5 * 60_000;
+      const aligned = Math.floor(stamp / 60_000) * 60_000;
+      const original = quantCloudSlot(aligned) ? aligned : aligned - 5 * 60_000;
       const slot = quantCloudSlot(original);
       if (slot && quantCloudRequests(slot.phase, env).length > 0) {
         ctx.waitUntil(startDatedWorkflow(env.QUANT_CLOUD_SLOT, slot.id, original));

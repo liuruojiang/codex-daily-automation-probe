@@ -312,6 +312,7 @@ export function routeClock(legacy, secondary=false) {
       if (secondary && rows.length) await retainAudit(env.RECOVERY_CLOCK,stamp,rows);
       requireHealthy(rows);
     }));
+    if (!secondary && utc==="06:50" && ![0,6].includes(new Date(stamp).getUTCDay())) return legacy.scheduled({cron:PRIMARY, scheduledTime:stamp},env,ctx);
     if (!secondary && (utc==="23:30" || utc==="01:00")) {
       return legacy.scheduled({
         cron:utc==="23:30"?"30 23 * * *":"0 1 * * *",scheduledTime:stamp,

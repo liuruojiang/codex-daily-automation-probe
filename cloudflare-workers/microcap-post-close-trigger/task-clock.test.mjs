@@ -201,9 +201,11 @@ test("all previous daily routes run once, other cron expressions pass through un
     await handle({cron:PRIMARY,scheduledTime:initial+minute*60000+1500},{},context);
   }
   await handle({cron:"0 8,12 * * MON-FRI",scheduledTime:initial+8*3600000},{},context);
+  const friday=initial-86400000+410*60000;
+  await handle({cron:PRIMARY,scheduledTime:friday+1000},{},context);
   await Promise.all(pending);
   assert.deepEqual(seen,[["0 1 * * *",initial+3600000],["30 23 * * *",initial+1410*60000],
-    ["0 8,12 * * MON-FRI",initial+8*3600000]]);
+    ["0 8,12 * * MON-FRI",initial+8*3600000],[PRIMARY,friday]]);
 });
 
 test("two lists, same destination on disjoint times, exact minute and rescue with no duplicate dispatch",async()=>{

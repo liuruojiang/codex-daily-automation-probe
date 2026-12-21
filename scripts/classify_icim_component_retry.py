@@ -10,7 +10,7 @@ import re
 
 
 BEIJING = timezone(timedelta(hours=8))
-WINDOW_START, WINDOW_END = time(14, 15), time(15)
+WINDOW_END = time(15)
 SHA256 = re.compile(r'[0-9a-f]{64}')
 
 
@@ -38,8 +38,9 @@ def classify(result, hashes, product, market_date):
             or day(result.get('market_date')) != market_date):
         raise ValueError('Retry evidence belongs to a different product or session')
     start, end = (shanghai(result[field]) for field in ('started_at', 'completed_at'))
+    slot = time(14, 45 if market_date >= date(2026, 12, 22) else 15)
     if (start.date() != market_date or end.date() != market_date
-            or not WINDOW_START <= start.time() <= end.time() < WINDOW_END):
+            or not slot <= start.time() <= end.time() < WINDOW_END):
         raise ValueError('Retry occurred outside the original intraday session')
     before = hashes.get('before')
     anchor = result.get('ledger_before')

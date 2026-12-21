@@ -150,7 +150,7 @@ def _check_current_result(out, result, ledger, finished, started, raw):
     end = _instant(result['report_generated_at'])
     # Header and signal timestamps have only whole-second precision.
     second = begin.replace(microsecond=0)
-    slot = finished.replace(hour=14, minute=15, second=0, microsecond=0)
+    slot = finished.replace(hour=14, minute=collection_slot(finished.date().isoformat()).minute, second=0, microsecond=0)
     if (not slot <= begin <= finished
             or not second <= end <= finished or (started is not None and begin < _instant(started))):
         raise ValueError('IC/IM report falls outside this collection')
@@ -195,6 +195,10 @@ def _check_current_result(out, result, ledger, finished, started, raw):
     # and the hidden-target rules for partial reports. It neither sends nor persists.
     validate_success_payload(result)
 
+
+
+def collection_slot(day):
+    return time(14, 45 if day >= '2026-12-22' else 15)
 
 
 def report_readback(out, result, day, ledger, finished, *, started=None):
@@ -256,7 +260,7 @@ def intraday_inputs(result, report, expected):
         provenance = signal.get('valuation_provenance') or {}
         rate = provenance.get('gov10y') or {}
         if (not section.startswith(name + ' 1.4 / ') or at.date().isoformat() != result['market_date']
-                or not time(14, 15) <= at.time() < time(15)
+                or not collection_slot(result["market_date"]) <= at.time() < time(15)
                 or provenance.get('market_date') != result['market_date']
                 or provenance.get('mode') != 'proxy' or rate.get('mode') != 'frozen_fallback'
                 or provenance.get('revision') != 'legulegu_daily_v1'
@@ -333,13 +337,13 @@ def main():
                      status='ledger_verified')
         if args.phase == 'intraday':
             current = datetime.now(BEIJING)
-            admit = current.replace(hour=14, minute=15, second=0, microsecond=0)
+            admit = current.replace(hour=14, minute=collection_slot(args.session).minute, second=0, microsecond=0)
             if current.date().isoformat() != args.session or (admit - current).total_seconds() > 600:
                 raise ValueError('IC/IM cloud preparation is outside the current intraday slot')
             while (remaining := (admit - datetime.now(BEIJING)).total_seconds()) > 0:
                 sleep(min(remaining, 15))
             start = datetime.now(BEIJING)
-            if start.date().isoformat() != args.session or not time(14, 15) <= start.time() < time(15):
+            if start.date().isoformat() != args.session or not collection_slot(args.session) <= start.time() < time(15):
                 raise ValueError('IC/IM native collection is outside the authorized intraday window')
             value['collection_started_at'] = start.isoformat()
             remaining = (start.replace(hour=15, minute=0, second=0, microsecond=0) - start).total_seconds()
