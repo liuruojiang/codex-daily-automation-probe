@@ -675,9 +675,11 @@ async function dispatchWorkflow(env, workflow, inputs = INPUTS_BY_WORKFLOW[workf
   if (workflow === SUBA_WORKFLOW) {
     inputs = { validation_only: false, recover_current_session: key };
   } else if (workflow === PORTFOLIO_WORKFLOW) {
+    const early = inputs.early_slot;
     inputs = inputs.readback_closeout
       ? { date: key, readback_closeout: true, readback_slot: inputs.readback_slot }
       : { date: key, [inputs.deliver_suba ? "deliver_suba" : "deliver_portfolio"]: true };
+    if (early) inputs.early_slot=early;
   } else if (workflow === PRIVATE_SOURCE_WORKFLOW) {
     inputs = { session: key, mode: "source_prepare" };
   } else if (key) {
@@ -1204,45 +1206,73 @@ async function earlyDelivered(env, stamp) {
   const { repo, headers } = githubTarget(env, ICIM_WORKFLOW);
   const day = new Date(stamp).toISOString().slice(0,10);
   const read = async path => {
-    const resp = await fetch("https://api.github.com/repos/"+repo+"/actions/"+path,
-      {headers,signal:AbortSignal.timeout(15000)});
-    if (!resp.ok) throw Error("ICIM delivery lookup failed: "+resp.status);
-    return resp.json();
+    for (let attempt=0; ; ++attempt) {
+      try {
+        const resp = await fetch("https://api.github.com/repos/"+repo+"/actions/"+path,
+          {headers,signal:AbortSignal.timeout(15000)});
+        if (resp.ok) return await resp.json();
+        if (resp.status<500) throw Object.assign(Error("ICIM delivery lookup failed: "+resp.status),{permanent:true});
+        throw Error("ICIM delivery lookup failed: "+resp.status);
+      } catch (error) {
+        if (attempt || error.permanent) throw error;
+        await sleep(500);
+      }
+    }
   };
   const since = encodeURIComponent(">="+day+"T09:30:00Z");
-  const runs = await read("workflows/"+ICIM_WORKFLOW+"/runs?branch=main&event=workflow_dispatch&status=success&per_page=100&created="+since);
+  const runs = await read("workflows/"+ICIM_WORKFLOW+"/runs?branch=main&event=workflow_dispatch&per_page=100&created="+since);
+  const marker = new RegExp("^ic-im-v1-4-r1-[0-9a-f]{12}-close_confirmed-digest-delivered-"+day+"-[0-9a-f]{12}$");
+  const restored=[], originals=new Map();
   for (const run of runs.workflow_runs) {
     if (run.display_title !== "icim-dispatch:icim-close-"+day ||
         run.path !== ".github/workflows/"+ICIM_WORKFLOW || run.repository?.full_name !== repo ||
-        run.conclusion !== "success" || run.head_branch !== "main" ||
-        Date.parse(run.created_at) >= stamp) continue;
+        !["success","failure"].includes(run.conclusion) || run.head_branch !== "main" ||
+        !(Date.parse(run.created_at)>=Date.parse(day+"T09:30:00Z") && Date.parse(run.created_at)<stamp)) continue;
     const result = await read("runs/"+run.id+"/artifacts?per_page=100");
-    const names = result.artifacts.filter(a=>!a.expired && a.workflow_run?.id===run.id &&
-      a.workflow_run.head_sha===run.head_sha).map(a=>a.name);
-    if (names.includes("ic-im-v1-4-r1-ledger") && names.some(n=>
-      n.startsWith("ic-im-v1-4-") && n.includes("-close_confirmed-digest-delivered-"+day+"-") &&
-      /-[a-f0-9]{12}$/.test(n))) return true;
+    const artifacts = result.artifacts.filter(a=>a.expired===false && a.workflow_run?.id===run.id &&
+      a.workflow_run.head_sha===run.head_sha);
+    const names = artifacts.map(a=>a.name);
+    if (names.includes("ic-im-v1-4-r1-ledger")) {
+      if (names.some(n=>marker.test(n) && names.includes(n+"-smtp-accepted") && names.includes(n+"-send-intent"))) return true;
+      originals.set(String(run.id),artifacts);
+    }
+    for (const name of names.filter(n=>marker.test(n))) {
+      for (const link of names) {
+        const m=/^icim-verified-receipt-([1-9][0-9]*)-([1-9][0-9]*)$/.exec(link);
+        if (m) restored.push({name,run:m[1],artifact:m[2]});
+      }
+    }
   }
-  return false;
+  return restored.some(({name,run,artifact})=>{
+    const source=originals.get(run);
+    return source?.some(a=>a.name===name+"-send-intent") &&
+      source.some(a=>a.name===name+"-smtp-accepted" && String(a.id)===artifact);
+  });
+}
+
+async function dispatchEarlyReport(env,stamp,utc) {
+  const early_slot = new Date(stamp).toISOString();
+  const deadline = stamp+15*60000;
+  if (utc>="10:00" && await earlyDelivered(env,stamp)) {
+    if (env.PORTFOLIO_ENABLED==="true") await dispatchWorkflow(env,PORTFOLIO_WORKFLOW,{early_slot},stamp,deadline);
+    return;
+  }
+  if (utc==="12:00") return;
+  await dispatchWorkflow(env,ICIM_WORKFLOW,{...INPUTS_BY_WORKFLOW[ICIM_WORKFLOW],early_slot},stamp,deadline);
 }
 
 export async function earlyClose(env, stamp) {
   const utc = new Date(stamp).toISOString().slice(11,16);
-  if (Date.now() >= stamp+15*60000) return;
+  if (Date.now()<stamp || Date.now()>=stamp+15*60000) throw Error("Expired early dispatch");
   if (utc==="08:45") {
     if (env.SUBA_ENABLED==="true") await dispatchSuba(env,stamp);
     return;
   }
   if (env.ICIM_LEGULEGU_DAILY_ENABLED!=="true" || env.ICIM_FIX12_DURABLE_CLOSE_ENABLED!=="true") return;
-  if (utc>="10:00" && await earlyDelivered(env,stamp)) {
-    if (env.PORTFOLIO_ENABLED==="true") await dispatchWorkflow(env,PORTFOLIO_WORKFLOW,{},stamp);
-    return;
-  }
-  if (utc==="12:00") return; // existing 20:00 close owns this tick
-  const inputs = {...INPUTS_BY_WORKFLOW[ICIM_WORKFLOW],early_slot:new Date(stamp).toISOString()};
-  const actions = [dispatchWorkflow(env,ICIM_WORKFLOW,inputs,stamp,stamp+15*60000)];
+  const actions = [dispatchEarlyReport(env,stamp,utc)];
   if (utc>="09:30") actions.push(startIcimNav(env,stamp));
-  await Promise.all(actions);
+  const failures=(await Promise.allSettled(actions)).filter(r=>r.status==="rejected");
+  if (failures.length) throw failures[0].reason;
 }
 
 export default {

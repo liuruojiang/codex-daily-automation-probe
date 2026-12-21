@@ -144,3 +144,11 @@ def test_preview_and_close_reporting_has_no_smtp_or_formal_publication_dependenc
     delivery_proof = producer["outputs"]["delivery_proof"]
     for name in ("send_intent", "upload_ledger", "send_gmail", "smtp_receipt", "delivered_marker"):
         assert f"steps.{name}.outcome == 'success'" in delivery_proof
+
+
+def test_read_only_probe_waits_without_masking_failures():
+    jobs = dict(preflight="success", regression="skipped", send="skipped")
+    for expected in ("probe_ready", "waiting_valuation"):
+        assert status.close_result(jobs, "scheduled", "", expected) == (expected, "preflight")
+        assert status.close_result({**jobs, "preflight":"failure"}, "scheduled", "", expected) == ("failed","preflight")
+    assert status.close_result(jobs, "scheduled", "") == ("unconfirmed", "preflight")

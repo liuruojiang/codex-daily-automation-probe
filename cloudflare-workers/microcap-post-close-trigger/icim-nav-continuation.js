@@ -378,7 +378,7 @@ export async function runNavContinuation(event, step, env, nonRetryable) {
   let retryAttempt = 0;
   let recovery = null;
   let pending = null;
-  for (let poll = 0; poll < 155; poll += 1) {
+  for (let poll = 0; poll < 235; poll += 1) {
     const state = await step.do("Observe original producer " + poll, readPolicy, async () => {
       const observedAt = Date.now();
       if (observedAt >= productionCutoff) return { observedAt, result: "expired" };

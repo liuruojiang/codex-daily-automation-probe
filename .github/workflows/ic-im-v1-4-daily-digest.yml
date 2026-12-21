@@ -72,6 +72,8 @@ jobs:
     outputs:
       run_required: ${{ steps.plan.outputs.run_required }}
       observations: ${{ steps.valuation.outputs.observations }}
+      early_status: ${{ steps.plan.outputs.early_status }}
+      verified_prior: ${{ steps.original_day_gate.outputs.delivery_status == 'delivered' || steps.recover_upload.outcome == 'success' }}
       target_date: ${{ steps.slot.outputs.target_date }}
       route: ${{ steps.slot.outputs.route }}
       delivered_run: ${{ steps.slot.outputs.delivered_run_id }}
@@ -106,7 +108,23 @@ jobs:
             --publication-mode close_confirmed --delivery-date "$TARGET_DATE" \
             --recovery-dir recovered-delivery-marker
 
+      - name: Bind the recovered marker to the verified SMTP receipt
+        if: steps.original_day_gate.outputs.recover_marker == 'true'
+        id: recovery_link
+        run: |
+          jq -ce '{receipt_run_id,receipt_artifact_id}' recovered-delivery-marker/delivery.json > link.json
+          jq -er '"name=icim-verified-receipt-\(.receipt_run_id)-\(.receipt_artifact_id)"' link.json >> "$GITHUB_OUTPUT"
+      - name: Preserve original receipt identity for portfolio release
+        if: steps.recovery_link.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.recovery_link.outputs.name }}
+          path: link.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Recover accepted SMTP marker without sending
+        id: recover_upload
         if: steps.original_day_gate.outputs.recover_marker == 'true'
         uses: actions/upload-artifact@v7
         with:
@@ -151,7 +169,12 @@ jobs:
           SHOULD_SEND: ${{ steps.original_day_gate.outputs.should_send }}
           DELIVERY_STATUS: ${{ steps.original_day_gate.outputs.delivery_status }}
         run: |
-          if [[ "$EARLY" == probe || ( "$EARLY" == close && "$OBSERVED" != true ) ]]; then
+          if [[ "$ROUTE" == scheduled && "$SHOULD_SEND" == true && ( "$EARLY" == probe || ( "$EARLY" == close && "$OBSERVED" != true ) ) ]]; then
+            if [[ "$OBSERVED" == true ]]; then
+              echo 'early_status=probe_ready' >> "$GITHUB_OUTPUT"
+            else
+              echo 'early_status=waiting_valuation' >> "$GITHUB_OUTPUT"
+            fi
             echo 'run_required=false' >> "$GITHUB_OUTPUT"
             echo "Early slot $EARLY same-day valuation ready=$OBSERVED" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$ROUTE" == 'manual' ]]; then
@@ -489,6 +512,9 @@ jobs:
             --network-budget-per-product 180 \
             --expected-market-date "$TARGET_DAY" 2>&1 | tee strategy-run.log
           status=${PIPESTATUS[0]}
+          if [[ -n "$EARLY_SLOT" && "$status" == 0 ]]; then
+            PYTHONPATH="$GITHUB_WORKSPACE/strategy" python -B automation/scripts/icim_early_inputs.py --check || exit 1
+          fi
           echo "exit_code=${status}" >> "${GITHUB_OUTPUT}"
           python - <<'PY'
           import json, os
@@ -758,7 +784,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           MARKET_DATE: ${{ needs.preflight.outputs.target_date || needs.send.outputs.target_date }}
           ROUTE: ${{ needs.preflight.outputs.route }}
-          DELIVERY_PROOF: ${{ needs.preflight.outputs.delivered_run != '' && 'already_delivered' || needs.send.outputs.delivery_proof }}
+          DELIVERY_PROOF: ${{ (needs.preflight.outputs.delivered_run != '' || needs.preflight.outputs.verified_prior == 'true') && 'already_delivered' || needs.send.outputs.delivery_proof }}
+          EARLY_STATUS: ${{ needs.preflight.outputs.early_status }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           REGRESSION_RESULT: ${{ needs.regression.result }}
           SEND_RESULT: ${{ needs.send.result }}

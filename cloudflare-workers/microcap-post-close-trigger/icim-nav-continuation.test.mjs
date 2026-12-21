@@ -309,3 +309,18 @@ test("a known missing predecessor preserves attempts until its exact checkpoint 
   checkpointReady = true;
   assert.deepEqual(await retryDecision(env, day, run, fetcher), { result: "retry_setup", previousDay: priorDay });
 });
+
+test('a 17:30 start still observes the producer next morning',async()=>{
+  let now=time-150*60000;
+  const result=await runNavContinuation({instanceId:'icim-fix12-close-'+day,payload:{scheduledTime:time}},{
+    do(label){
+      if(label.startsWith('Observe original close ledger'))return {observedAt:now,ledger:{run:810001}};
+      if(label.startsWith('Submit or attach'))return {observedAt:now,result:{request:'accepted',run:810002}};
+      assert.ok(label.startsWith('Observe original producer'));
+      return {observedAt:now,result:now>=time+13*3600000?'published':'observe'};
+    },
+    sleep(_,delay){now+=delay}
+  },env,msg=>new Error(msg));
+  assert.equal(result.result,'published');
+  assert.ok(now>=Date.parse('2026-12-08T01:00Z'));
+});

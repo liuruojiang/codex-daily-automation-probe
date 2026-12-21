@@ -146,10 +146,13 @@ def readiness_result(results, route, qualification):
     return "incomplete", "readiness"
 
 
-def close_result(results, route, delivered):
+def close_result(results, route, delivered, early_status=""):
     for stage in ("preflight", "regression", "send"):
         if results[stage] in {"failure", "cancelled"}:
             return "failed", stage
+    if (early_status in {"probe_ready", "waiting_valuation"} and route == "scheduled"
+            and results == dict(preflight="success", regression="skipped", send="skipped") and not delivered):
+        return early_status, "preflight"
     if delivered == "already_delivered":
         return delivered, "preflight"
     if delivered == "delivered" and results["send"] == "success":
@@ -188,7 +191,7 @@ def report_status(env, api, kind, root, now):
     if kind == "readiness":
         status, stage = readiness_result(results, env["ROUTE"], env["QUALIFICATION"])
     else:
-        status, stage = close_result(results, env["ROUTE"], env["DELIVERY_PROOF"])
+        status, stage = close_result(results, env["ROUTE"], env["DELIVERY_PROOF"], env.get("EARLY_STATUS", ""))
     report = {"schema": "icim_close_delivery_status_v1", "kind": kind, "status": status,
               "stage": stage, "market_date": date_value or None, "recorded_at": now.isoformat(),
               "strategy_sha": pin, "automation_sha": env["GITHUB_SHA"], "run_id": run_id,
