@@ -55,7 +55,11 @@ with patch.object(calendar.subprocess, "run", return_value=SimpleNamespace(stdou
 for end in range(december.index("2026-12-24")+1, len(december)):
     prefix = december[:end]
     bound = date.fromisoformat(prefix[-1])
-    assert read(prefix, bound) == tuple(map(date.fromisoformat, prefix))
+    actual = read(prefix, bound)
+    assert actual == tuple(map(date.fromisoformat, prefix))
+    successor = calendar.checkpoint_successor(bound, actual)
+    assert successor.isoformat() == december[end]
+    daily.validate_next_session({"as_of_date":str(bound), "next_trade_date":str(successor)}, successor, sessions)
     reject(prefix, t)
     for missing in range(end-1):
         reject(prefix[:missing] + prefix[missing+1:], bound)
@@ -66,6 +70,14 @@ reject(december[:-2] + [str(t)], r)
 reject(december + ["2027-01-01"], t)
 reject(december + ["2027-01-05"], r)
 reject(december, date(2028, 1, 3))
+assert calendar.checkpoint_successor(t, sessions) == r
+assert calendar.checkpoint_successor(sessions[-1], sessions) is None
+try:
+    calendar.checkpoint_successor(date(2026, 12, 30), tuple(d for d in actual if d.day != 28))
+except ValueError:
+    pass
+else:
+    raise AssertionError("An interior gap cannot support a checkpoint declaration")
 print("PASS verified 243 sessions, partial and conflicting calendars, T/R and 15:00 rollover")
 
 # Exercise the actual Worker's empty-index branch against every date in the

@@ -380,9 +380,10 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
                        period_status="awaiting_handoff" if period_overdue else "current")
         next_cp.update(strategy_sha=PIN,handoff_mode=MODE,previous_checkpoint_sha256=result["checkpoint_sha256"])
         for obsolete in ("recovery_controller","handoff_from","member_risk"):next_cp.pop(obsolete,None)
-        next_days = [value.isoformat() for value in sessions if value.isoformat() > day]
-        if next_days:
-            next_cp["next_trade_date"] = next_days[0]
+        from scripts.exchange_calendar import checkpoint_successor
+        successor = checkpoint_successor(target, sessions)
+        if successor:
+            next_cp["next_trade_date"] = successor.isoformat()
         else:
             next_cp.pop("next_trade_date", None)
         for key, name in (("period", "period.json"), ("turnover", "turnover.csv"), ("history", "history.csv"), ("version_state", "version_state.json"), ("prices", "member_prices.json")):
@@ -410,8 +411,9 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
             write_json(directory / "member_prices.json", dict(schema="member_price_basis_v1", as_of_date=day, rows=observed_prices))
             observation = dict(cp, schema="member_daily_component_observation_v1", component_only=True,
                                as_of_date=day, generated_at=now.isoformat(), publishable_shared_checkpoint=False)
-            future = [value.isoformat() for value in sessions if value.isoformat() > day]
-            if future: observation["next_trade_date"] = future[0]
+            from scripts.exchange_calendar import checkpoint_successor
+            successor = checkpoint_successor(target, sessions)
+            if successor: observation["next_trade_date"] = successor.isoformat()
             else: observation.pop("next_trade_date", None)
             for key, name in (("period", "period.json"), ("turnover", "turnover.csv"), ("history", "history.csv"),
                               ("version_state", "version_state.json"), ("prices", "member_prices.json")):
