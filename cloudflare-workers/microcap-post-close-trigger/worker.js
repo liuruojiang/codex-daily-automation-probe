@@ -324,6 +324,17 @@ export async function archiveOpeningPacket(env, scheduledTime, request = fetch, 
   return dispatchOpeningProof(env, day, frozen, request, false);
 }
 
+// Dispatch hints only, checked against every day of the pinned exchange
+// calendar in CI. Only the private verifier may establish R and compare the
+// signed outcome with the prior night. A missing artifact index cannot do so.
+const OPENING_RECHECK_DAYS = new Set([
+  "2027-01-04", "2027-01-15", "2027-01-29", "2027-02-16", "2027-02-26", "2027-03-12",
+  "2027-03-26", "2027-04-09", "2027-04-23", "2027-05-07", "2027-05-21", "2027-06-04",
+  "2027-06-18", "2027-07-02", "2027-07-16", "2027-07-30", "2027-08-13", "2027-08-27",
+  "2027-09-10", "2027-09-24", "2027-10-11", "2027-10-22", "2027-11-05", "2027-11-19",
+  "2027-12-03", "2027-12-17", "2027-12-31",
+]);
+
 // A check never writes an archive. Only a completed freeze can supply a receipt.
 // 09:25 READY normally sleeps until 09:35. At 09:40 alert on missing output too.
 export async function checkOpeningHealth(env, stamp, request = fetch) {
@@ -338,7 +349,7 @@ export async function checkOpeningHealth(env, stamp, request = fetch) {
     if (Array.isArray(prior) && Array.isArray(target) && target.every(code => prior.includes(code))) return;
   }
   if (!frozen && early) return;
-  if (frozen?.state === "ABSENT") {
+  if (frozen?.state === "ABSENT" && (early || !OPENING_RECHECK_DAYS.has(day))) {
     const {repo, headers} = githubTarget(env, PORTFOLIO_WORKFLOW);
     try {
       const response = await request("https://api.github.com/repos/" + repo +
