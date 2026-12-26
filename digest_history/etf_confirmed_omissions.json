@@ -17344,6 +17344,19 @@
       "zh_summary": "发帖者列母亲收入、资产和退休在即的情况，询问退休准备及资产安排。",
       "evidence_level": "站方新主题 Atom 楼主正文，原帖回复受限",
       "verify_next": "以支出、既有福利和账户约束为准，核对提款压力。"
+    },
+    {
+      "origin_report_date": "2026-12-26",
+      "origin_run_id": "51864484592",
+      "title": "Gold Is Heading for Its Worst Year Since 2013—2 Ways to Play It in 2027",
+      "zh_title": "黄金敞口的两种结构：实物 GLD 与每日反向 GLL",
+      "source": "Yahoo Finance ETF Headlines",
+      "url": "https://www.marketbeat.com/articles/gold-is-heading-for-its-worst-year-since-2013-2-ways-to-play-it-in-2027/",
+      "published": "2026-12-25T23:20:00+08:00",
+      "summary": "报道比较持有实物黄金的 GLD 和以黄金期货指数为基准且每日重置的反向两倍 GLL，讨论利率、美元和央行需求。原文导语与标题的历史年份不一致。",
+      "zh_summary": "报道比较持有实物黄金的 GLD 和以黄金期货指数为基准且每日重置的反向两倍 GLL，讨论利率、美元和央行需求。原文导语与标题的历史年份不一致。",
+      "evidence_level": "MarketBeat 署名正文，页面日期加原 RSS 时间戳",
+      "verify_next": "核对产品基准、费用、路径依赖与原文统计口径。"
     }
   ]
 }
