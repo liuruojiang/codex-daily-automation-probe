@@ -3,6 +3,7 @@ from datetime import date, datetime
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -48,9 +49,41 @@ with patch.object(calendar.subprocess, "run", return_value=SimpleNamespace(stdou
     for stamp in ("2027-01-01T16:00:00+08:00", "2027-01-04T06:59:59+00:00"):
         assert calendar.latest_completed_session(datetime.fromisoformat(stamp)) == t
     assert calendar.latest_completed_session(datetime.fromisoformat("2027-01-04T15:00:00+08:00")) == r
+# Truncation is not a holiday. A clean earlier prefix is usable only through
+# its last observed session. An interior hole or extra weekend must fail even
+# if the provider has also dropped Dec 31.
+for end in range(december.index("2026-12-24")+1, len(december)):
+    prefix = december[:end]
+    bound = date.fromisoformat(prefix[-1])
+    actual = read(prefix, bound)
+    assert actual == tuple(map(date.fromisoformat, prefix))
+    successor = calendar.checkpoint_successor(bound, actual)
+    assert successor.isoformat() == december[end]
+    daily.validate_next_session({"as_of_date":str(bound), "next_trade_date":str(successor)}, successor, sessions)
+    reject(prefix, t)
+    for missing in range(end-1):
+        reject(prefix[:missing] + prefix[missing+1:], bound)
+reject([d for d in december[:-1] if d != "2026-12-28"], date(2026, 12, 28))
+reject(december[:-1] + ["2026-12-26"], date(2026, 12, 26))
 reject(december[:-1], r)
 reject(december[:-2] + [str(t)], r)
 reject(december + ["2027-01-01"], t)
 reject(december + ["2027-01-05"], r)
 reject(december, date(2028, 1, 3))
+assert calendar.checkpoint_successor(t, sessions) == r
+assert calendar.checkpoint_successor(sessions[-1], sessions) is None
+try:
+    calendar.checkpoint_successor(date(2026, 12, 30), tuple(d for d in actual if d.day != 28))
+except ValueError:
+    pass
+else:
+    raise AssertionError("An interior gap cannot support a checkpoint declaration")
 print("PASS verified 243 sessions, partial and conflicting calendars, T/R and 15:00 rollover")
+
+# Exercise the actual Worker's empty-index branch against every date in the
+# exchange year. Only the native calendar determines the expected R sessions.
+openings = [str(nxt) for day, nxt in zip(sessions, sessions[1:])
+            if nxt.year == 2027 and daily.due(day, sessions)]
+assert len(openings) == 27 and openings[0] == str(r)
+subprocess.run(["node", str(Path(__file__).with_name("check_microcap_opening_dates.mjs")),
+                json.dumps(openings)], check=True)

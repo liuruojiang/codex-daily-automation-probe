@@ -6,7 +6,7 @@ from microcap_open import PIN
 
 # Direct child of PIN. The only change is scripts/exchange_calendar.py.
 # CI verifies the parent and the entire diff before adoption.
-CALENDAR_EXECUTION = "beef73ff949ac88c1139745c2ff5dbaab4cf0b98"
+CALENDAR_EXECUTION = "5836150f93fbb1eaf061b89bc401d3808121d59c"
 
 
 def read_runtime(path):
