@@ -2,10 +2,10 @@ name: Delivery regression gate
 
 on:
   pull_request:
-    paths: ['.github/workflows/**', 'scripts/**', 'tests/**', 'cloudflare-workers/**', 'config/microcap_local_maintenance.json', 'config/microcap_scoped_rebalance.json']
+    paths: ['.github/workflows/**', 'scripts/**', 'tests/**', 'cloudflare-workers/**', 'config/microcap_local_maintenance.json', 'config/microcap_scoped_rebalance.json', 'config/microcap_member_runtime.json']
   push:
     branches: [main]
-    paths: ['.github/workflows/**', 'scripts/**', 'tests/**', 'cloudflare-workers/**']
+    paths: ['.github/workflows/**', 'scripts/**', 'tests/**', 'cloudflare-workers/**', 'config/microcap_member_runtime.json']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -38,17 +38,27 @@ jobs:
         id: member
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
-          import json,re
-          value=json.load(open('automation/config/microcap_member_runtime.json'))['strategy_sha']
-          assert re.fullmatch('[0-9a-f]{40}',value)
-          print('sha='+value)
+          import sys
+          sys.path.insert(0, "automation/scripts")
+          from microcap_member_runtime import read_runtime
+          core, execution = read_runtime("automation/config/microcap_member_runtime.json")
+          print(f"sha={execution}\ncore={core}")
           PY
       - uses: actions/checkout@v6
         with:
           repository: liuruojiang/microcap
           ref: ${{ steps.member.outputs.sha }}
           path: member
+          fetch-depth: 2
           persist-credentials: false
+      - name: Verify calendar-only runtime against the exact checkpoint core
+        working-directory: member
+        env:
+          CORE: ${{ steps.member.outputs.core }}
+        run: |
+          test "$(git show -s --format=%P HEAD)" = "$CORE"
+          test "$(git diff --name-only "$CORE" HEAD)" = scripts/exchange_calendar.py
+          python -B ../automation/tests/check_microcap_calendar_runtime.py
       - run: python -m pip install numpy 'pandas<3' requests matplotlib 'akshare==1.18.46' 'pytest>=8,<9'
       - name: Test native member transport and next-session guards
         working-directory: member

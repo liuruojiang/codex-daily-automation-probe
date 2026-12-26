@@ -128,7 +128,7 @@ jobs:
         id: pin
         run: |
           python -B - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os, re
+          import os
           from datetime import date, datetime
           from zoneinfo import ZoneInfo
           e = os.environ
@@ -138,15 +138,18 @@ jobs:
           prefix = "microcap-nav-validation-" if validation else "microcap-nav-replay-"
           assert e["DISPATCH_KEY"] == prefix + e["TARGET"]
           assert validation or day >= date(2026, 12, 4)
-          sha = json.load(open("automation/config/microcap_member_runtime.json"))["strategy_sha"]
-          assert re.fullmatch("[0-9a-f]{40}", sha)
+          import sys
+          sys.path.insert(0, "automation/scripts")
+          from microcap_member_runtime import read_runtime
+          sha, execution = read_runtime("automation/config/microcap_member_runtime.json")
+          print("execution=" + execution)
           name = "a-share-microcap-daily-net-validation-v1" if validation else "a-share-microcap-daily-net-v1"
           print(f"sha={sha}\nname={name}-{day}")
           PY
       - uses: actions/checkout@v6
         with:
           repository: liuruojiang/microcap
-          ref: ${{ steps.pin.outputs.sha }}
+          ref: ${{ steps.pin.outputs.execution }}
           path: microcap
       - run: python -m pip install numpy 'pandas<3' requests matplotlib 'akshare==1.18.46'
       - name: Restore exact published daily checkpoints for portfolio NAV
@@ -198,17 +201,11 @@ jobs:
           python-version: '3.11'
       - name: Read exact strategy runtime
         id: runtime
-        run: |
-          python - <<'PY' >> "$GITHUB_OUTPUT"
-          import json,re
-          value=json.load(open('automation/config/microcap_member_runtime.json'))['strategy_sha']
-          assert re.fullmatch('[0-9a-f]{40}',value)
-          print('sha='+value)
-          PY
+        run: python -B automation/scripts/microcap_member_runtime.py >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         with:
           repository: liuruojiang/microcap
-          ref: ${{ steps.runtime.outputs.sha }}
+          ref: ${{ steps.runtime.outputs.execution }}
           path: microcap
       - name: Install daily runtime
         run: python -m pip install numpy 'pandas<3' requests matplotlib 'akshare==1.18.46'

@@ -29,7 +29,9 @@ def build(root, previous, current, day, strategy, checkpoint_artifact, source_ru
             or source_run <= 0 or (not validation and day < FIRST_SESSION)):
         raise ValueError("Missing exact daily trade date or checkpoint authority")
     actual = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
-    if actual != strategy:
+    from microcap_member_runtime import read_runtime
+    core, execution = read_runtime(Path(__file__).resolve().parents[1] / "config/microcap_member_runtime.json")
+    if actual != execution or strategy != core:
         raise ValueError("Executed strategy differs from the checkpoint producer")
     sys.path.insert(0, str(root.resolve()))
     from open_member_signal import calculate_native, load_checkpoint, native_modules

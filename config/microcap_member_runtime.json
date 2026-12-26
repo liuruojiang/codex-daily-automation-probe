@@ -1,5 +1,6 @@
 {
   "schema": "member_daily_runtime_v1",
   "strategy_sha": "e1e014b9af50eadaa9b52d6f881e3e0855ac4846",
-  "core_strategy_sha": "e1e014b9af50eadaa9b52d6f881e3e0855ac4846"
+  "core_strategy_sha": "e1e014b9af50eadaa9b52d6f881e3e0855ac4846",
+  "execution_strategy_sha": "beef73ff949ac88c1139745c2ff5dbaab4cf0b98"
 }
