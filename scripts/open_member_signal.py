@@ -147,8 +147,13 @@ def native_modules():
 def apply_opening_fees(out, opening_events):
     """Charge R's realized stock exposure and preserve the original NAV base."""
     discounts = pd.Series(1.0, index=out.index)
+    seen = set()
     for event in opening_events.itertuples():
         day = pd.Timestamp(event.execution_date)
+        # Each execution day has one aggregate turnover row for all filled pairs.
+        if day in seen:
+            raise ValueError("Duplicate opening turnover on " + str(day.date()))
+        seen.add(day)
         rate = float(event.two_side_cost_rate)
         exposure = float(out.at[day, "current_execution_scale"])
         if not 0 <= rate < 1 or not math.isfinite(exposure) or exposure < 0:
@@ -160,12 +165,21 @@ def apply_opening_fees(out, opening_events):
             raise ValueError("Opening fee exceeds the admissible NAV fraction")
         discounts.at[day] *= 1 - effective_fee
     charged = discounts.ne(1.0)
+    if "opening_fee" in out:
+        raise ValueError("Opening fees already accounted for")
     if not charged.any():
+        out["opening_fee"] = 0.0
         return
     # All three pinned native adapters publish these as net aliases.
     for alias, canonical in (("return", "return_net"), ("nav", "nav_net")):
         if not out[alias].equals(out[canonical]):
             raise ValueError("Native net alias contract changed: " + alias)
+    # Report the incremental fee separately. The NAV discount below is applied once.
+    cost = pd.to_numeric(out.loc[charged, "total_cost"], errors="raise")
+    if not (np.isfinite(cost) & (cost >= 0) & (cost < 1)).all():
+        raise ValueError("Invalid original cost on opening day")
+    out["opening_fee"] = 1 - discounts
+    out.loc[charged, "total_cost"] = 1 - (1 - cost) * discounts[charged]
     out.loc[charged, "return_net"] = (1 + out.loc[charged, "return_net"]) * discounts[charged] - 1
     out.loc[charged, "return"] = out.loc[charged, "return_net"]
     first = charged[charged].index[0]
@@ -188,10 +202,14 @@ def calculate_native(version, module, history, turnover):
         # No synthetic/stale hedge price is supplied to the unhedged strategy.
         gross = module.build_microcap_log_wls_gross(history[["microcap"]])
         out = module.apply_no_target_vol(module.apply_cost(gross, turnover))
-    if len(opening_events):
-        apply_opening_fees(out, opening_events)
+    apply_opening_fees(out, opening_events)
     renderer = module.overlay_mod if version == "v2.0" else module
-    return renderer._build_signal_row(out, {}), out
+    row = renderer._build_signal_row(out, {})
+    # These are realized model fees for the observed day. The original
+    # next_session_* estimates and all decision fields keep their meaning.
+    row["opening_fee"] = float(out["opening_fee"].iloc[-1])
+    row["total_cost"] = float(out["total_cost"].iloc[-1])
+    return row, out
 
 
 def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, calendar_sessions=None,
@@ -397,12 +415,17 @@ def build(root, checkpoint_path, quotes, hedge, day, mode, out, *, now=None, cal
         try:
             observed_prices = [{"symbol": str(row["symbol"]).zfill(6), "previous_raw_close": float(row["raw_close"]),
                                 "previous_raw_date": day} for row in quotes["rows"]]
+            # The quote document covers the prior basket. After a rotation, the
+            # unhedged continuation needs the same post-fill basis as its NAV.
+            if marks:
+                observed_prices = [dict(symbol=k, previous_raw_close=float(v), previous_raw_date=day)
+                                   for k, v in marks.items()]
             if any(not math.isfinite(row["previous_raw_close"]) or row["previous_raw_close"] <= 0 for row in observed_prices):
                 raise ValueError("Invalid component observation raw-price basis")
             directory = out / "component_observation"
             directory.mkdir()
-            for key in ("period", "turnover"):
-                (directory / (key + files[key][0].suffix)).write_bytes(files[key][1])
+            (directory / "period.json").write_bytes(encode(period))
+            (directory / "turnover.csv").write_bytes(turn)
             (directory / "history.csv").write_bytes(append_history_bytes(files['history'][1], extended, day))
             # Hedge-dependent states retain their actual original dates.
             component_states = dict(prior_states)
