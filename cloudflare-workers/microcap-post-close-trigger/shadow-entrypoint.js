@@ -127,10 +127,24 @@ export class QuantCloudSlot extends WorkflowEntrypoint {
   }
 }
 import { routeClock, earlySlotId } from "./task-clock.mjs";
+import { closeScanId, recoverCloses, withCloseScan } from "./close-recovery.mjs";
 import { executeSlot } from "./task-dispatch.mjs";
 
 export class RegisteredTaskSlot extends WorkflowEntrypoint {
   async run(event, step) {
+    if (event.payload?.closeScan !== undefined) {
+      const stamp = event.payload.closeScan;
+      if (closeScanId(stamp)!==event.instanceId || !this.env.TASK_REGISTRY)
+        throw new NonRetryableError("Invalid close scan identity");
+      return step.do("Reconcile unpaid close tickets", {
+        retries:{limit:0,delay:"1 second"}, timeout:"3 minutes"
+      }, async () => {
+        const result=await recoverCloses(this.env,stamp);
+        if (result.status==="partial" || result.status==="skipped")
+          console.error(JSON.stringify({event:"close_recovery_incomplete",stamp,...result}));
+        return {stamp,...result};
+      });
+    }
     if (event.payload?.earlyStamp !== undefined) {
       const stamp=event.payload.earlyStamp;
       const id=earlySlotId(stamp);
@@ -150,4 +164,4 @@ export class RegisteredTaskSlot extends WorkflowEntrypoint {
 }
 
 import { earlyClose } from "./worker.js";
-export default { ...worker, scheduled: routeClock(worker) };
+export default { ...worker, scheduled: withCloseScan(routeClock(worker)) };
