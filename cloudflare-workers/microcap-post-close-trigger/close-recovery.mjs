@@ -164,7 +164,9 @@ export async function recoverCloses(env,stamp,request=fetch,now=Date.now()) {
     if (tasks && (!task?.enabled || task.target!=="allocation" || task.workflow!==workflow)) return;
     const {midnight,time}=marketClock(key,stamp);
     const candidates=[];
-    for (const age of [0,1,2+turn%6]) {
+    // Spring Festival can leave the last Chinese close current for eleven days.
+    const rotation = key==="cn-long" || key==="subd-cn" ? 13 : 6;
+    for (const age of [0,1,2+turn%rotation]) {
       const day=iso(midnight-age*DAY).slice(0,10);
       const due=await markers("due",key,day);
       stats.checked++;
