@@ -95,6 +95,22 @@ test("empty scan: five local calendars, three dates each, no paid or run lookups
   assert.deepEqual([...older].sort(),["2026-12-25","2026-12-26","2026-12-27","2026-12-28","2026-12-29","2026-12-30","2026-12-31","2027-01-01"]);
 });
 
+test("February 4 close stays discoverable before China reopens February 15 without extra reads",async()=>{
+  const keys=["cn-long","subd-cn"], date="2027-02-04";
+  const found=[];
+  for (let i=0;i<13;i++) {
+    const x=fixture(Date.parse("2027-02-14T21:05:00Z")+i*15*M);
+    for (const k of keys)
+      x.marker(k,date,"due",x.run(k,{created_at:"2027-02-04T09:20:00Z"}));
+    assert.equal((await x.scan()).checked,15);
+    for (const [path,body] of x.posts) {
+      assert.equal(body.inputs.date,date);
+      found.push(path);
+    }
+  }
+  assert.deepEqual(found.sort(),keys.map(route).sort());
+});
+
 test("multiple paid observations in matching runs, one run lookup per workflow",async()=>{
   const x=fixture();
   for (const k of KEYS) for(const d of [day,"2027-01-01"]) {
