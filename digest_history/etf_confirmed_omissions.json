@@ -19541,6 +19541,19 @@
       "zh_summary": "楼主比较已有债券的票息与折价和待发行债券的票息不确定性。仅楼主可核。",
       "evidence_level": "站方 Atom 楼主正文",
       "verify_next": "比较同久期实际到期收益率、现金到账时点、再投资和持有成本。"
+    },
+    {
+      "origin_report_date": "2027-01-01",
+      "origin_run_id": "53055688854",
+      "title": "Saving vs. Spending: What the Research Says | Rational Reminder 442",
+      "zh_title": "储蓄与支出如何随人生阶段变化",
+      "source": "Rational Reminder",
+      "url": "https://www.youtube.com/watch?v=xhTeybPd20g",
+      "published": "2026-12-31T18:30:01+08:00",
+      "summary": "节目说明用生命周期消费平滑解释为何固定储蓄率不一定适合所有年龄，并讨论收入路径、强制养老金缴费与支出效用。",
+      "evidence_level": "节目方完整说明与章节，未收听音频",
+      "verify_next": "按收入风险、储蓄下限、养老金制度及股票回报情景验证退休资金路径。",
+      "zh_summary": "节目说明用生命周期消费平滑解释为何固定储蓄率不一定适合所有年龄，并讨论收入路径、强制养老金缴费与支出效用。"
     }
   ]
 }
